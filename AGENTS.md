@@ -15,6 +15,17 @@ Read this first. Keep work evidence-based, small, and reviewable.
 - Before running any tests, invoke the `code-quality-audit` Skill and complete the applicable mandatory checks fixed in `docs/current/ops/QUALITY_GATE_JA.md` and `scripts/pre_release_local.ps1`. Python typing uses mypy; exploratory ty/deptry/ad-hoc tsc and the proposed energy-plan boundary are excluded from the release gate for the documented reasons. Triage findings before test execution; fix only verified issues.
 - Ruffはlint（`python -m ruff check .`）だけに使用する。formatterの実行、format checkの追加、Ruffによる一括整形は行わない。
 
+## CodebaseMemory Lifecycle
+
+- CodebaseMemory is on-demand only. Keep its Codex MCP registration disabled. Use `C:\tools\nodejs\codebase-memory-mcp.cmd cli` for necessary queries; batch related queries in one short operation when supported.
+- Keep `auto_index=false`, `auto_watch=false`, `watcher_enabled=false`, `watch_non_git=false`, and `ui_enabled=false`. Do not start idle servers, automatic indexing, watchers, or persistent background daemons. A temporary daemon started by a necessary CLI call is allowed only for that operation and must be stopped afterward.
+- The approved roots are `C:\VSC\SolerControler` and `C:\VSC\SolerControler-hems-mock`. Respect native `allow-root` and each root's `.cbmignore`; do not register their parent directory or unrelated repositories. Preserve implementation, entry points, directly related tests, and current contracts within the selected scope.
+- Check daemon/session ownership before use and serialize operations across sessions. If another task is using CodebaseMemory, wait. Do not restart it merely because an MCP connection closed.
+- Confirm `index_status=ready` and freshness before relying on a graph. After implementation, test, active-rule, or `.cbmignore` changes, explicitly refresh the affected approved index; automatic refresh is disabled. Verify the relevant symbols, CLI, and tests are present. Follow the shared-graph rules above and do not refresh again solely because an artifact-only commit advanced `HEAD`.
+- After the operation, stop only CodebaseMemory processes created by that operation, including any daemon it started. Preserve processes owned by another active task and confirm the owned processes have exited.
+- If the tool is unavailable or the target is outside the approved roots, record the tool/scope gap and continue with targeted `rg` and source reads. Do not enable persistent MCP registration, a background server, or broader roots as a workaround.
+- Detailed scope and shared-artifact handling: `docs/current/agent/codebase_memory_shared_graph_usage_ja.md`.
+
 ## Change Style
 
 - Make the smallest meaningful change that fixes the verified cause.
