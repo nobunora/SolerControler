@@ -16,6 +16,21 @@
 4. binary artifact を手編集しない。
 5. artifact-only commit を追いかけるためだけの再 index を行わない。
 
+## 対象範囲とオンデマンド運用（2026-11-22）
+
+CodebaseMemory 0.12.1を使用する。CodexのMCP登録は無効のまま、必要時だけCLIから索引を更新・照会する。`auto_index=false`、`auto_watch=false`に加え、`watcher_enabled=false`で監視スレッド自体を無効にする。`watch_non_git=false`、`ui_enabled=false`も維持し、作業後に自分が起動した一時daemonを停止する。他の作業が所有するプロセスは停止しない。
+
+対象はnativeの`allow-root`へ明示登録した本体とHEMS作業ツリーの2ルートに限定する。親ディレクトリ全体を登録しない。既存の他プロジェクトの索引は削除せず、今回の自動処理の対象にも加えない。
+
+| 索引 | ファイル範囲 |
+|---|---|
+| SolarController本体 | [`.cbmignore`](../../../.cbmignore)でapp / scripts / tests / static / templates / config / .github、docs/current、ルートの起動・依存・ビルド設定を許可 |
+| HEMS作業ツリー | 当該ツリーの`.cbmignore`でapp/echonet、scripts/echonet_probe.py、test_echonet_*.py、docs/current/echonetと必要なルート設定だけを許可 |
+
+artifacts、依存キャッシュ、DB、CSV・取得原本、完了済み調査、HEMSと無関係なアプリコードをHEMS索引へ取り込まない。実装と直接関連テストは残す。必要なscripts/docsを省くfastモードを共有正本の代わりにせず、今回の限定範囲はfullモードで索引化する。
+
+明示索引にも`index_max_files=2000`、`index_max_source_mb=64`の上限を設定する。上限超過時は完全な更新として扱わず、対象範囲を確認する。索引がreadyであることに加え、必要なsymbol/CLI/testが存在し、除外した領域が検索されないことを確認する。これらは索引の運用確認であり、アプリ動作テストや本番受入の代わりではない。
+
 ---
 
 ## 1. 今回の共有 artifact による効果
