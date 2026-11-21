@@ -1,11 +1,12 @@
 {
     "schema_version": 2,
-    "commit": "f824e301ccd953ed46c8ccbefddf0e98a0eb6d9f",
-    "indexed_at": "2026-11-21T15:35:18Z",
+    "commit": "01bf23f3481f14b03a15d9cd9bd02d98288ca1a0",
+    "indexed_at": "2026-11-21T17:18:31Z",
     "project": "solar-resilience-release-20261118",
-    "nodes": 10789,
-    "edges": 44049,
-    "original_size": 30801920,
-    "compressed_size": 5164909,
-    "compression_level": 9
+    "nodes": 8927,
+    "edges": 36710,
+    "original_size": 32702464,
+    "compressed_size": 5629234,
+    "compression_level": 9,
+    "reconcile_basis": "git-clean-head"
 }
