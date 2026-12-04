@@ -9,7 +9,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from app.forced_charge import MonitorClock, MonitorDevicePort
@@ -227,7 +227,7 @@ def _emit_03_terminal_audit(
 # immediate SOC check, then standby=5 on target/failure before 06:55; a forced
 # read-back mismatch gets one standby attempt and preserves the original error.
 # Guarded by test_03_mismatch_is_not_reapplied_and_does_not_gate_07.
-def _monitor_partial_forced_and_stop(plan_path: Path, *, clock: MonitorClock | None = None, device_port: MonitorDevicePort | None = None, status_port: object | None = None, charge_rate_info: dict[str, Any] | None = None) -> None:
+def _monitor_partial_forced_and_stop(plan_path: Path, *, clock: MonitorClock | None = None, device_port: MonitorDevicePort | None = None, status_port: object | None = None, charge_rate_info: dict[str, Any] | None = None, resume_only: bool = False, resume_dispatch: Callable[..., bool] | None = None) -> None:
     del status_port
     clock = clock or _SystemMonitorClock(); device = device_port or _RunnerMonitorDevicePort()
     zone = ZoneInfo("Asia/Tokyo")
@@ -273,20 +273,27 @@ def _monitor_partial_forced_and_stop(plan_path: Path, *, clock: MonitorClock | N
                    "device_measured_at": None if reading.observed_at is None else reading.observed_at.isoformat(),
                    "target_soc_percent": target, "action": action})
     try:
+        if resume_only and must_stop_forced_monitoring(now()):
+            standby("03-resume-cutoff-standby")
+            _emit_03_terminal_audit(plan, stop_reason="monitor_cutoff", latest=None, standby_attempted=standby_attempted, standby_outcome=standby_outcome)
+            return
         initial = device.read_soc(paths); latest = initial.value_percent
         log_soc(initial)
         # Literal contract: every configured target begins the forced/readback path.
         # No new KP settings write may start after 06:50: reserve the final
         # five minutes for an already-running operation to terminate cleanly.
         if not may_start_03_io(now()) or must_stop_forced_monitoring(now()):
+            if resume_only:
+                standby("03-resume-cutoff-standby")
             _emit_03_terminal_audit(plan, stop_reason="monitor_cutoff", latest=initial, standby_attempted=standby_attempted, standby_outcome=standby_outcome)
             return
-        if latest is None:
+        if latest is None and not resume_only:
             raise RuntimeError("initial realtime SOC unavailable")
         failure_phase = "forced"
-        device.apply_profile(profile="forced", dynamic_forced_profile=True, label="03-forced-start")
+        if not resume_only:
+            device.apply_profile(profile="forced", dynamic_forced_profile=True, label="03-forced-start")
         failure_phase = "monitor"
-        if latest >= target:
+        if latest is not None and latest >= target:
             print(f"[cloud_job_runner] 03-monitor stop reason=target_reached latest={latest:.2f}% target={target:.2f}%", flush=True)
             standby("03-immediate-standby"); _emit_03_terminal_audit(plan, stop_reason="target_reached", latest=initial, standby_attempted=standby_attempted, standby_outcome=standby_outcome); return
         if must_stop_forced_monitoring(now()):
@@ -318,11 +325,17 @@ def _monitor_partial_forced_and_stop(plan_path: Path, *, clock: MonitorClock | N
     # ただし06:45/06:50/06:55の時刻所有権は常に優先する。
     # Guarded by test_03_single_monitor_soc_failure_keeps_forced_charge_until_direct_soc_recovers
     # and test_03_three_consecutive_monitor_soc_failures_switch_to_standby.
-    consecutive_soc_failures = 0
+    consecutive_soc_failures = 1 if resume_only and initial.value_percent is None else 0
     try:
         # Separated runtime passes the same CSV-derived estimator result from
         # its calculation owner. The legacy default and SOC/time guards stay intact.
         rate_info = charge_rate_info if charge_rate_info is not None else estimate_forced_charge_rate_percent_per_hour(paths)
+        if not resume_only and resume_dispatch is not None and latest is not None:
+            try:
+                if resume_dispatch(now=now(), initial_soc=latest, target_soc=target):
+                    return
+            except Exception as exc:
+                print(json.dumps({"message": "03-monitor-handoff-fallback", "error_type": type(exc).__name__}), flush=True)
         estimator = ForcedChargeCompletionEstimator(rate_percent_per_hour=float(rate_info["percent_per_hour"]), confirm_before_minutes=settings.completion_confirm_before_minutes)
         def log_next_check(delay: int, soc: float | None) -> None:
             log_event({"message": "03-monitor-next-check", "next_check_seconds": delay,

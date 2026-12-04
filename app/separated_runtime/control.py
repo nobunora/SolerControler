@@ -9,7 +9,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.runtime import cloud_job
-from app.runtime.night_soc_time_contract import seconds_until_control_cutoff
+from app.runtime.charge_resume_dispatch import dispatch_from_env
+from app.runtime.night_soc_time_contract import (
+    may_start_final_standby, must_stop_forced_monitoring, seconds_until_control_cutoff,
+)
 from app.runtime.kpnet_unknown_guard import KpNetUnknownTaskTerminal, install_unknown_write_guard
 from app.kpnet.settings_roundtrip import run_settings_roundtrip
 from app.separated_runtime.plan import PublishedPlan
@@ -60,8 +63,36 @@ def run_slot(slot: str, *, store: Any = None, clock: Any = None, device_port: An
         # excuse to consume yesterday's plan. The legacy safe standby is retained.
         cloud_job._run_03_prep_fail_safe_standby()
         raise
+    def dispatch(**kwargs: Any) -> bool:
+        return dispatch_from_env(plan_version=plan.version_id, **kwargs)
     cloud_job._monitor_partial_forced_and_stop(path, clock=clock, device_port=device_port,
-                                             charge_rate_info=plan.charge_rate_info)
+                                             charge_rate_info=plan.charge_rate_info, resume_dispatch=dispatch)
+
+
+def run_resume(request: str, *, store: Any = None, clock: Any = None, device_port: Any = None) -> None:
+    """Resume only the immutable adopted plan; never start forced charging again."""
+    now = cloud_job._tokyo_now() if clock is None else clock.now(ZoneInfo("Asia/Tokyo"))
+    payload = json.loads(request)
+    if not isinstance(payload, dict) or payload.get("date") != now.date().isoformat():
+        raise ValueError("resume request date mismatch")
+    if now.hour < 3 or seconds_until_control_cutoff(now) <= 0:
+        return
+    if not may_start_final_standby(now):
+        return
+    if must_stop_forced_monitoring(now):
+        cloud_job._run_03_prep_fail_safe_standby()
+        return
+    cloud_job._before_03_external_io(now=now)
+    reader = store if store is not None else FirestorePlanStore()
+    plan = reader.fetch_version(payload.get("plan_version", ""), target_date=now.date().isoformat(),
+                                timeout_seconds=min(30, seconds_until_control_cutoff(now)))
+    after_read = cloud_job._tokyo_now() if clock is None else clock.now(ZoneInfo("Asia/Tokyo"))
+    cloud_job._before_03_external_io(now=after_read)
+    plan = _validate_current_plan(plan, after_read, require_evidence=device_port is None)
+    path = cloud_job._night_plan_path()
+    plan.restore(path)
+    cloud_job._monitor_partial_forced_and_stop(path, clock=clock, device_port=device_port,
+                                             charge_rate_info=plan.charge_rate_info, resume_only=True)
 
 
 def main() -> int:
@@ -93,6 +124,19 @@ def main() -> int:
             if summary["status"] != "passed":
                 return 1
         else:
+            if os.getenv("CHARGE_RESUME_DEADLINE_REQUEST") == "true":
+                now = cloud_job._tokyo_now()
+                if slot != "03":
+                    raise ValueError("deadline guard is restricted to the 03 owner")
+                if must_stop_forced_monitoring(now) and may_start_final_standby(now):
+                    cloud_job._run_03_prep_fail_safe_standby()
+                return 0
+            resume_request = os.getenv("CHARGE_RESUME_REQUEST", "")
+            if resume_request:
+                if slot != "03":
+                    raise ValueError("resume is restricted to the 03 owner")
+                run_resume(resume_request)
+                return 0
             if slot == "03":
                 cloud_job._wait_for_03_platform_retry()
             run_slot(slot)

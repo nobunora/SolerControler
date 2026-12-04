@@ -13,7 +13,7 @@ function browserGroup() {
   return { storage: new Map(), listeners: [], held: false, now: Date.parse("2026-11-05T07:00:00Z") };
 }
 
-function openPage(storage = new Map(), statuses = [], postStatus = 200, group = null) {
+function openPage(storage = new Map(), statuses = [], postStatus = 200, group = null, storageFault = null) {
   const elements = new Map();
   const requests = [];
   const timers = [];
@@ -74,6 +74,7 @@ function openPage(storage = new Map(), statuses = [], postStatus = 200, group = 
   if (group) {
     context.localStorage = {
       getItem: (key) => group.storage.get(key) ?? null,
+      removeItem(key) { group.storage.delete(key); },
       setItem(key, value) {
         group.storage.set(key, String(value));
         for (const listener of group.listeners) if (listener.owner !== context) listener.handler({ key });
@@ -89,6 +90,17 @@ function openPage(storage = new Map(), statuses = [], postStatus = 200, group = 
   }
   context.window = context;
   context.globalThis = context;
+  if (storageFault === "access") {
+    Object.defineProperty(context, "sessionStorage", { get() { throw new Error("SecurityError"); } });
+  } else if (storageFault === "before-submit") {
+    context.sessionStorage.setItem = () => { throw new Error("QuotaExceededError"); };
+  } else if (storageFault === "after-submit") {
+    const originalSet = context.sessionStorage.setItem;
+    context.sessionStorage.setItem = (key, value) => {
+      if (value === execution) throw new Error("QuotaExceededError");
+      originalSet(key, value);
+    };
+  }
   vm.createContext(context);
   for (const [filename, source] of sources) vm.runInContext(source, context, { filename });
   return {
@@ -120,6 +132,39 @@ async function settle() { await new Promise((resolve) => setImmediate(resolve));
 
 async function verifyActualImportRecovery() {
   let checks = 0;
+  const denied = openPage(new Map(), [], 200, null, "access");
+  await settle();
+  assert.equal(denied.button.disabled, true);
+  assert.match(denied.status.textContent, /保存領域/);
+  assert.equal(denied.postCount(), 0);
+  checks += 1;
+
+  const mobileFallback = openPage(new Map(), [{ status: "succeeded" }], 200, browserGroup(), "access");
+  await settle();
+  mobileFallback.button.listeners.click();
+  await settle();
+  assert.equal(mobileFallback.postCount(), 1);
+  assert.equal(mobileFallback.navigations.length, 1);
+  checks += 1;
+
+  const beforeSubmit = openPage(new Map(), [], 200, null, "before-submit");
+  await settle();
+  beforeSubmit.button.listeners.click();
+  await settle();
+  assert.equal(beforeSubmit.postCount(), 0);
+  assert.equal(beforeSubmit.button.disabled, false);
+  assert.match(beforeSubmit.status.textContent, /開始していません/);
+  checks += 1;
+
+  const afterSubmit = openPage(new Map(), [{ status: "succeeded" }], 200, null, "after-submit");
+  await settle();
+  afterSubmit.button.listeners.click();
+  await settle();
+  assert.equal(afterSubmit.postCount(), 1);
+  assert.equal(afterSubmit.polls().length, 1);
+  assert.equal(afterSubmit.navigations.length, 1);
+  checks += 1;
+
   const storage = new Map();
   const beforeReload = openPage(storage, [{ status: "running" }]);
   await settle();

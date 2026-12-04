@@ -311,6 +311,18 @@ pending日と理由を最終報告へ必ず列挙し、衛星値の補完・0埋
 
 ## 3. Windowsで途中終了した場合の再開
 
+### 03時監視再開の限定した追加構成（2026-12-04）
+
+利用者が監視Job分離と運用開始を明示承認した場合は、同commitの制御反映と必須live probe成功後に、
+`configure_charge_resume_from_env.ps1`のprepare→レビュー→apply→verify→配送専用probeを使用する。
+詳細は[監視再開の運用設計](../architecture/CHARGE_RESUME_ROLLOUT_JA.md)に従う。
+既存image-only wrapperはqueue/IAM/Schedulerを作成できないため、この専用wrapperだけを追加構成の入口とする。
+03 Jobへ予約用環境と限定IAMを追加し、専用queueと06:45の独立停止Schedulerを作る。
+23/07・予報計算・Webへの制御資格情報・DB書込み・leaseは追加しない。
+同commitの全必須preflight、固定control digest、実測速度の入力SHA、private stateを必須とする。
+applyのrunning/failedや配送probeの受付不明は再実行せず、同じtask/executionを照合する。
+配送probeは08:00〜21:59の期限切れ03リクエストだけを使用し、実機試験の代わりにはしない。
+
 まず元のstateを読み、exact Cloud Build/Cloud Run executionの終端・設定復元をread-only確認します。`status=complete`は全工程完了の判定であり、中断stateを再開する前提ではありません。`failed`、`running`、`skipped_manual`は成功扱いにしません。dashboard/forecast scopeの`settings_roundtrip=skipped_not_applicable`だけは、そのscopeの正規の非該当状態です。
 
 元のcommit/layout/scope/状態ファイルを保持して再開します。`-Resume`はJSON内の明示的な`success`工程だけをスキップし、Cloud側の現在状態から成功を推測しません。0節と2.3節のidentity/receipt照合も必要です。元の明示scopeがdashboardなら、再開でも同じscopeを指定します。

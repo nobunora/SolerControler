@@ -2145,9 +2145,21 @@
       if (!button || !status) return;
       const storageKey = "dashboardActualImport";
       const noticeKey = "dashboardActualImportNotice";
-      if (window.sessionStorage) {
-        const notice = window.sessionStorage.getItem(noticeKey);
-        if (notice) { status.textContent = notice; window.sessionStorage.removeItem(noticeKey); }
+      let importStorage;
+      for (const name of ["sessionStorage", "localStorage"]) {
+        try {
+          const candidate = window[name];
+          if (candidate) { candidate.getItem(storageKey); importStorage = candidate; break; }
+        } catch { /* Some mobile browsers deny access to session storage. */ }
+      }
+      if (!importStorage) {
+        button.disabled = true;
+        status.textContent = "ブラウザの保存領域を利用できないため、取込みを開始していません。サイトの保存設定を確認してください。";
+        return;
+      }
+      {
+        const notice = importStorage.getItem(noticeKey);
+        if (notice) { status.textContent = notice; importStorage.removeItem(noticeKey); }
       }
       const dateInput = document.getElementById("importActualsDate");
       let dateExplicit = false;
@@ -2185,16 +2197,16 @@
             continue;
           }
           if (result.status === "succeeded") {
-            window.sessionStorage.removeItem(storageKey);
+            importStorage.removeItem(storageKey);
             const notice = missingReviewNotice(result.missing_review);
-            if (notice) window.sessionStorage.setItem(noticeKey, notice);
+            if (notice) importStorage.setItem(noticeKey, notice);
             status.textContent = "取込み完了。最新データを表示します。";
             return { status: "completed", execution };
           }
           if (result.status === "partial") {
             status.textContent = `指定日の保存・表示更新は完了しました。指定外の関連日 ${(result.pending_dates || []).join("、")} は再生成していません。${missingReviewNotice(result.missing_review)}`;
-            window.sessionStorage.setItem(noticeKey, status.textContent);
-            window.sessionStorage.removeItem(storageKey);
+            importStorage.setItem(noticeKey, status.textContent);
+            importStorage.removeItem(storageKey);
             return { status: "completed", execution };
           }
           if (["failed", "busy"].includes(result.status)) {
@@ -2207,7 +2219,7 @@
             // A terminal receipt with a known save outcome allows another explicit
             // user action. Unknown/busy receipts must never unlock or resubmit.
             if (result.status === "failed" && savedOutcomeKnown && finished) {
-              window.sessionStorage.removeItem(storageKey);
+              importStorage.removeItem(storageKey);
               button.disabled = false;
               return { status: "failed" };
             }
@@ -2224,7 +2236,12 @@
           : "最新実績を取り込んでいます。予測は保存したまま更新します。";
         try {
           if (!execution) {
-            window.sessionStorage.setItem(storageKey, "unknown");
+            try { importStorage.setItem(storageKey, "unknown"); }
+            catch {
+              button.disabled = false;
+              status.textContent = "ブラウザに受付状態を保存できないため、取込みは開始していません。保存領域を確認してください。";
+              return { status: "rejected" };
+            }
             refreshDateDefault();
             const response = await fetch("/api/dashboard/actual-import", {
               method: "POST", credentials: "same-origin",
@@ -2234,7 +2251,7 @@
             // These server responses are returned before a job is submitted.
             // Let the user correct the request; an unknown submission stays locked.
             if ([400, 401, 403].includes(response.status)) {
-              window.sessionStorage.removeItem(storageKey);
+              importStorage.removeItem(storageKey);
               button.disabled = false;
               status.textContent = response.status === 401
                 ? "認証が必要です。画面を再読込みしてログインしてください。取込みは開始されていません。"
@@ -2244,15 +2261,16 @@
             if (!response.ok) throw new Error("import_submission_unknown");
             execution = (await response.json()).execution;
             if (typeof execution !== "string") throw new Error("import_submission_unknown");
-            window.sessionStorage.setItem(storageKey, execution);
             accepted(execution);
+            try { importStorage.setItem(storageKey, execution); }
+            catch { /* Keep polling the accepted execution; unknown still prevents resends. */ }
           }
           return await monitor(execution);
         } catch {
           status.textContent = "取込み結果を確認できません。重複実行を避けるため再送していません。";
         }
       }
-      const pending = window.sessionStorage ? window.sessionStorage.getItem(storageKey) : null;
+      const pending = importStorage.getItem(storageKey);
       const schedule = scheduleActualImport(run, () => button.disabled, pending);
       button.addEventListener("click", () => { if (!button.disabled) schedule.start(); });
       if (pending === "unknown") {

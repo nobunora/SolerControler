@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import math
 import time
 from typing import Any, cast
@@ -106,6 +107,19 @@ class FirestorePlanStore:
             raise RuntimeError("published control plan could not be read")
         document = json.loads(response.json()["fields"]["payload"]["stringValue"])
         return PublishedPlan.from_document(document, target_date=target_date)
+
+    def fetch_version(self, version: str, *, target_date: str, timeout_seconds: float = 60) -> PublishedPlan:
+        if not re.fullmatch(r"[0-9a-f]{64}", version):
+            raise ValueError("invalid immutable plan version")
+        response = self.session.get(self.base + "/control_plan_versions/" + version,
+                                    timeout=(10, timeout_seconds), max_allowed_time=timeout_seconds)
+        if response.status_code != 200:
+            raise RuntimeError("immutable control plan could not be read")
+        plan = PublishedPlan.from_document(json.loads(response.json()["fields"]["payload"]["stringValue"]),
+                                           target_date=target_date)
+        if plan.version_id != version:
+            raise ValueError("immutable plan version mismatch")
+        return plan
 
     def publish(self, plan: PublishedPlan, *, deadline: float | None = None) -> None:
         deadline = time.monotonic() + 60.0 if deadline is None else deadline
