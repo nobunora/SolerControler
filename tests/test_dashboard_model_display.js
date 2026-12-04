@@ -74,9 +74,15 @@ async function harness(payload = fixture()) {
     constructor(...args) { super(...(args.length ? args : ["2026-07-20T12:00:00Z"])); }
   }
   const requests = [];
+  const session = new Map();
   const context = {
     console, URLSearchParams, Intl, Date: Clock, Chart, setTimeout: () => 0, clearTimeout() {},
     fetch: async (url) => { requests.push(String(url)); throw new Error("unexpected HTTP"); },
+    sessionStorage: {
+      getItem: (key) => session.get(key) ?? null,
+      setItem: (key, value) => session.set(key, String(value)),
+      removeItem: (key) => session.delete(key),
+    },
     document: {
       getElementById: (id) => ids.has(id) ? element(id) : null,
       querySelector: (selector) => selector === "#learningParamsTable tbody" ? element(selector) : null,

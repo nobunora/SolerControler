@@ -313,7 +313,7 @@ async function tests() {
   for (const explicit of [false, true]) {
     const importView = await harness();
     const posts = [];
-    importView.context.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+    Object.assign(importView.context.sessionStorage, { getItem: () => null, setItem() {}, removeItem() {} });
     importView.context.fetch = async (url, options) => {
       posts.push({ url, body: JSON.parse(options.body) });
       return { ok: false }; // Stop after the one submission; never run a real job.
@@ -334,11 +334,11 @@ async function tests() {
   for (const responseStatus of [400, 401, 403, 502, 503]) {
     const importView = await harness();
     const stored = new Map();
-    importView.context.sessionStorage = {
+    Object.assign(importView.context.sessionStorage, {
       getItem: (key) => stored.get(key) || null,
       setItem: (key, value) => stored.set(key, value),
       removeItem: (key) => stored.delete(key),
-    };
+    });
     let posts = 0;
     importView.context.fetch = async () => { posts += 1; return { ok: false, status: responseStatus }; };
     const button = importView.elements.get("importActualsBtn");
