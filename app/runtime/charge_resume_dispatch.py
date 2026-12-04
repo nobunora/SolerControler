@@ -63,6 +63,8 @@ def dispatch_resume(
     # A conflict or timeout is not evidence that this newly requested handoff
     # exists and will execute. In those cases the original worker stays alive.
     if response.status_code not in (200, 201) or response.json().get("name") != name:
+        print(json.dumps({"message": "03-monitor-handoff-fallback", "reason": "task_not_confirmed",
+                          "http_status": response.status_code, "action": "continue_existing_monitor"}), flush=True)
         return False
     print(json.dumps({"message": "03-monitor-handoff", "plan_version": plan_version,
                       "wake_at": at.isoformat(), "deadline_guard_at": cutoff.isoformat(),

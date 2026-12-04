@@ -26,6 +26,20 @@ function Read-Cloud {
     return Get-Content -LiteralPath $privateOutput -Raw | ConvertFrom-Json -AsHashtable
 }
 function Save-State { $script:state | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $StatePath -Encoding utf8 }
+function Assert-DeadlineGuard {
+    param([hashtable]$Guard, [string]$JobResource, [string]$ServiceAccount)
+    $body = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Guard.httpTarget.body)) | ConvertFrom-Json -AsHashtable
+    $containers = @($body.overrides.containerOverrides)
+    $entries = @($containers[0].env)
+    if ($Guard.schedule -ne '45 6 * * *' -or $Guard.timeZone -ne 'Asia/Tokyo' -or $Guard.state -ne 'ENABLED' -or
+        $Guard.httpTarget.uri -ne "https://run.googleapis.com/v2/${JobResource}:run" -or
+        $Guard.httpTarget.oauthToken.serviceAccountEmail -ne $ServiceAccount -or
+        $containers.Count -ne 1 -or $entries.Count -ne 1 -or
+        $entries[0].name -ne 'CHARGE_RESUME_DEADLINE_REQUEST' -or $entries[0].value -ne 'true' -or
+        $containers[0].ContainsKey('args') -or $containers[0].ContainsKey('command')) {
+        throw 'Deadline guard body, identity or schedule did not match; handoff must remain disabled.'
+    }
+}
 if ($Stage -eq 'prepare') {
     if (Test-Path -LiteralPath $StatePath) { throw 'Use a new state path.' }
     $rate = Get-Content -LiteralPath $RateEvidencePath -Raw | ConvertFrom-Json
@@ -116,6 +130,7 @@ if ($Stage -eq 'verify') {
     $queue = Read-Cloud @('tasks', 'queues', 'describe', $state.queue, '--project', $projectId, '--location', $region, '--format=json')
     $job = Read-Cloud @('run', 'jobs', 'describe', $state.job, '--project', $projectId, '--region', $region, '--format=json')
     $guard = Read-Cloud @('scheduler', 'jobs', 'describe', 'solar-charge-deadline', '--project', $projectId, '--location', $region, '--format=json')
+    Assert-DeadlineGuard -Guard $guard -JobResource $jobResource -ServiceAccount $state.service_account
     $envMap = @{}
     foreach ($item in $job.spec.template.spec.template.spec.containers[0].env) { if ($item.ContainsKey('value')) { $envMap[$item.name] = $item.value } }
     if ($queue.retryConfig.maxAttempts -ne 1 -or $queue.rateLimits.maxConcurrentDispatches -ne 1 -or
@@ -168,6 +183,8 @@ Write-CloudStep 'deadline_guard' @('scheduler', 'jobs', 'create', 'http', 'solar
     '--schedule=45 6 * * *', '--time-zone=Asia/Tokyo', '--http-method=POST', '--uri', "https://run.googleapis.com/v2/${jobResource}:run",
     '--oauth-service-account-email', $state.service_account, '--oauth-token-scope=https://www.googleapis.com/auth/cloud-platform',
     '--headers=Content-Type=application/json', '--message-body-from-file', $guardBody, '--max-retry-attempts=0', '--quiet')
+$guard = Read-Cloud @('scheduler', 'jobs', 'describe', 'solar-charge-deadline', '--project', $projectId, '--location', $region, '--format=json')
+Assert-DeadlineGuard -Guard $guard -JobResource $jobResource -ServiceAccount $state.service_account
 $rateText = $state.fastest_rate.ToString('R', [Globalization.CultureInfo]::InvariantCulture)
 $envUpdate = "CHARGE_RESUME_QUEUE=$queueResource,CHARGE_RESUME_JOB_RESOURCE=$jobResource,CHARGE_RESUME_TASK_SERVICE_ACCOUNT=$($state.service_account),CHARGE_RESUME_FASTEST_PERCENT_PER_HOUR=$rateText,CHARGE_RESUME_MARGIN_SECONDS=300,CHARGE_RESUME_DEADLINE_GUARD=configured"
 Write-CloudStep 'activate' @('run', 'jobs', 'update', $state.job, '--region', $region, '--project', $projectId, '--update-env-vars', $envUpdate, '--quiet')

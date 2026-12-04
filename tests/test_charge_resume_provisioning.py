@@ -1,8 +1,11 @@
 """Run the actual PowerShell prepare boundary with fake cloud commands only."""
 import json
+import base64
 from pathlib import Path
 import shutil
 import subprocess
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,3 +41,31 @@ exit 0
     assert state["create_guard"] is True
     assert state["steps"] == {}
     assert state["fastest_rate"] == 56.25
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_native_deadline_body_must_be_exact_before_activation(tmp_path, valid):
+    job = "projects/fixture/locations/fixture/jobs/control"
+    account = "fixture@fixture.iam.gserviceaccount.com"
+    payload = {"overrides": {"containerOverrides": [{"env": [{
+        "name": "CHARGE_RESUME_DEADLINE_REQUEST" if valid else "CLOUD_JOB_SLOT", "value": "true"}]}]}}
+    guard = {"schedule": "45 6 * * *", "timeZone": "Asia/Tokyo", "state": "ENABLED",
+             "httpTarget": {"uri": "https://run.googleapis.com/v2/" + job + ":run",
+                            "oauthToken": {"serviceAccountEmail": account},
+                            "body": base64.b64encode(json.dumps(payload).encode()).decode()}}
+    fixture_path = tmp_path / "guard.json"
+    fixture_path.write_text(json.dumps(guard), encoding="utf-8")
+    test_script = tmp_path / "check.ps1"
+    test_script.write_text("""
+param($Source, $Fixture)
+$ErrorActionPreference='Stop'
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($Source,[ref]$null,[ref]$null)
+$node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-DeadlineGuard'},$true)
+Invoke-Expression $node.Extent.Text
+$guard=Get-Content -LiteralPath $Fixture -Raw | ConvertFrom-Json -AsHashtable
+Assert-DeadlineGuard -Guard $guard -JobResource 'projects/fixture/locations/fixture/jobs/control' -ServiceAccount 'fixture@fixture.iam.gserviceaccount.com'
+""", encoding="utf-8")
+    result = subprocess.run(["pwsh", "-NoProfile", "-File", str(test_script),
+                             str(ROOT / "scripts/configure_charge_resume_from_env.ps1"), str(fixture_path)],
+                            capture_output=True, text=True)
+    assert (result.returncode == 0) == valid, result.stdout + result.stderr

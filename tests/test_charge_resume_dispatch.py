@@ -51,8 +51,11 @@ def test_payload_is_resume_only_and_plan_version_is_frozen():
 
 
 @pytest.mark.parametrize("codes", [(403,), (409,), (500,)])
-def test_unconfirmed_reservation_never_allows_detach(codes):
+def test_unconfirmed_reservation_never_allows_detach(codes, capsys):
     assert not dispatch(Session(codes))
+    event = json.loads(capsys.readouterr().out)
+    assert event["http_status"] == codes[0]
+    assert event["action"] == "continue_existing_monitor"
 
 
 def test_timeout_does_not_create_another_task_automatically():
