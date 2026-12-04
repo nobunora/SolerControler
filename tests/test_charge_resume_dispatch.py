@@ -62,6 +62,24 @@ def test_timeout_does_not_create_another_task_automatically():
     assert len(session.requests) == 1
 
 
+@pytest.mark.parametrize("elapsed_minutes", [0, 4, 59, 60])
+def test_start_readback_time_is_not_added_to_scheduled_wake(elapsed_minutes):
+    from datetime import timedelta
+
+    session = Session()
+    accepted = dispatch_resume(now=NOW + timedelta(minutes=elapsed_minutes), reference_at=NOW,
+        initial_soc=20, target_soc=80, plan_version="a" * 64,
+        queue="projects/fixture/locations/fixture/queues/resume",
+        job="projects/fixture/locations/fixture/jobs/control",
+        service_account="fixture@fixture.iam.gserviceaccount.com",
+        fastest_rate=50, margin_seconds=300, session=session)
+    if elapsed_minutes >= 59:
+        assert not accepted and session.requests == []
+    else:
+        assert accepted
+        assert session.requests[0]["scheduleTime"].endswith("18:59:48+00:00")
+
+
 class Clock:
     def now(self, _zone):
         return NOW

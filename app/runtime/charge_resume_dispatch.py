@@ -17,6 +17,7 @@ def dispatch_resume(
     *, now: datetime, initial_soc: float, target_soc: float, plan_version: str,
     queue: str, job: str, service_account: str, fastest_rate: float,
     margin_seconds: float, session: Any = None,
+    reference_at: datetime | None = None,
 ) -> bool:
     """Detach only after the primary task is confirmed and a fixed guard is configured.
 
@@ -25,11 +26,16 @@ def dispatch_resume(
     """
     cutoff = now.replace(hour=FORCED_MONITOR_CUTOFF.hour, minute=FORCED_MONITOR_CUTOFF.minute,
                          second=0, microsecond=0)
-    reservation = reserve_time(now=now, monitor_cutoff=cutoff, plan_version=plan_version,
+    reference = now if reference_at is None else reference_at
+    if reference > now or reference.date() != now.date():
+        return False
+    reservation = reserve_time(now=reference, monitor_cutoff=cutoff, plan_version=plan_version,
                                start_soc=initial_soc, target_soc=target_soc,
                                rate_percent_per_hour=fastest_rate, startup_margin_seconds=margin_seconds)
     latest_wake = cutoff - timedelta(minutes=5)
     if reservation is None or latest_wake <= now + timedelta(seconds=margin_seconds):
+        return False
+    if (reservation.wake_at - now).total_seconds() <= 60:
         return False
     if not (queue.startswith("projects/") and "/locations/" in queue and "/queues/" in queue
             and job.startswith("projects/") and "/locations/" in job and "/jobs/" in job
@@ -64,7 +70,8 @@ def dispatch_resume(
     return True
 
 
-def dispatch_from_env(*, now: datetime, initial_soc: float, target_soc: float, plan_version: str) -> bool:
+def dispatch_from_env(*, now: datetime, initial_soc: float, target_soc: float, plan_version: str,
+                      reference_at: datetime | None = None) -> bool:
     queue = os.getenv("CHARGE_RESUME_QUEUE", "")
     if not queue:
         return False
@@ -79,7 +86,7 @@ def dispatch_from_env(*, now: datetime, initial_soc: float, target_soc: float, p
                                plan_version=plan_version, queue=queue,
                                job=os.environ["CHARGE_RESUME_JOB_RESOURCE"],
                                service_account=os.environ["CHARGE_RESUME_TASK_SERVICE_ACCOUNT"],
-                               fastest_rate=rate, margin_seconds=margin)
+                               fastest_rate=rate, margin_seconds=margin, reference_at=reference_at)
     except Exception as exc:
         print(json.dumps({"message": "03-monitor-handoff-fallback", "error_type": type(exc).__name__,
                           "action": "continue_existing_monitor"}), flush=True)

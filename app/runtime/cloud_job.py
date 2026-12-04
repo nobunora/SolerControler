@@ -277,6 +277,7 @@ def _monitor_partial_forced_and_stop(plan_path: Path, *, clock: MonitorClock | N
             standby("03-resume-cutoff-standby")
             _emit_03_terminal_audit(plan, stop_reason="monitor_cutoff", latest=None, standby_attempted=standby_attempted, standby_outcome=standby_outcome)
             return
+        initial_reference = now() if resume_dispatch is not None else None
         initial = device.read_soc(paths); latest = initial.value_percent
         log_soc(initial)
         # Literal contract: every configured target begins the forced/readback path.
@@ -332,7 +333,7 @@ def _monitor_partial_forced_and_stop(plan_path: Path, *, clock: MonitorClock | N
         rate_info = charge_rate_info if charge_rate_info is not None else estimate_forced_charge_rate_percent_per_hour(paths)
         if not resume_only and resume_dispatch is not None and latest is not None:
             try:
-                if resume_dispatch(now=now(), initial_soc=latest, target_soc=target):
+                if resume_dispatch(now=now(), initial_soc=latest, target_soc=target, reference_at=initial_reference):
                     return
             except Exception as exc:
                 print(json.dumps({"message": "03-monitor-handoff-fallback", "error_type": type(exc).__name__}), flush=True)

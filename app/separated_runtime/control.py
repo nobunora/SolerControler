@@ -66,7 +66,8 @@ def run_slot(slot: str, *, store: Any = None, clock: Any = None, device_port: An
     def dispatch(**kwargs: Any) -> bool:
         return dispatch_from_env(plan_version=plan.version_id, **kwargs)
     cloud_job._monitor_partial_forced_and_stop(path, clock=clock, device_port=device_port,
-                                             charge_rate_info=plan.charge_rate_info, resume_dispatch=dispatch)
+                                             charge_rate_info=plan.charge_rate_info,
+                                             resume_dispatch=dispatch if os.getenv("CHARGE_RESUME_QUEUE") else None)
 
 
 def run_resume(request: str, *, store: Any = None, clock: Any = None, device_port: Any = None) -> None:
