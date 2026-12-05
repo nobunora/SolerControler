@@ -30,10 +30,10 @@ def step(state=MonitorState(), **changes):
     return resume_step(state, **args)
 
 
-def test_wake_at_95_percent_of_target_not_required_increase():
+def test_wake_at_98_percent_of_target_not_required_increase():
     planned = reservation()
-    assert planned.wake_soc == 76
-    assert planned.wake_at == START.replace(hour=4, minute=47)
+    assert planned.wake_soc == pytest.approx(78.4)
+    assert planned.wake_at == START.replace(hour=4, minute=51, second=48)
     assert planned.target_soc == 80
 
 
@@ -43,7 +43,7 @@ def test_no_long_wait_for_already_reached_or_small_remaining(initial, target):
     if initial >= target or target - initial == 1:
         assert planned is None
     else:
-        assert planned.wake_soc == 95
+        assert planned.wake_soc == 98
 
 
 def test_unreachable_target_wakes_before_cutoff():
@@ -117,7 +117,7 @@ def test_stop_is_not_complete_without_readback_and_not_blindly_repeated(readback
     assert step(state, soc=80)[0] == ("finished" if state.finished else "reconcile")
 
 
-def test_model_grid_wakes_before_nominal_95_percent_without_target_change():
+def test_model_grid_wakes_before_nominal_98_percent_without_target_change():
     checked = 0
     for start, target, rate in product(range(0, 101, 10), range(0, 101, 10), (10, 30, 50)):
         planned = reservation(start_soc=start, target_soc=target, rate_percent_per_hour=rate)
@@ -125,7 +125,7 @@ def test_model_grid_wakes_before_nominal_95_percent_without_target_change():
             checked += 1
             elapsed_hours = (planned.wake_at - START).total_seconds() / 3600
             assert START < planned.wake_at < CUTOFF
-            assert start + elapsed_hours * rate < 0.95 * target
+            assert start + elapsed_hours * rate < 0.98 * target
             assert planned.target_soc == target
     assert checked == 165
 
@@ -138,7 +138,7 @@ def test_faster_than_estimate_demonstrates_no_physical_stop_guarantee():
 
 def test_explicit_faster_rate_wakes_earlier():
     planned = reservation(rate_percent_per_hour=50)
-    assert planned.wake_at == START.replace(hour=4, minute=2, second=12)
+    assert planned.wake_at == START.replace(hour=4, minute=5, second=4)
     assert planned.monitor_cutoff == CUTOFF
     assert planned.wake_at < START + timedelta(hours=(80 - 20) / 50)
 
@@ -148,7 +148,7 @@ def test_utc_input_and_month_boundary_keep_tokyo_night():
 
     start = START.replace(month=2)
     planned = reservation(now=start.astimezone(timezone.utc), monitor_cutoff=start.replace(hour=6, minute=45))
-    assert planned.wake_at == start.replace(hour=4, minute=47)
+    assert planned.wake_at == start.replace(hour=4, minute=51, second=48)
     assert planned.monitor_cutoff == start.replace(hour=6, minute=45)
 
 

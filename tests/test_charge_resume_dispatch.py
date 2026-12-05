@@ -46,7 +46,7 @@ def test_payload_is_resume_only_and_plan_version_is_frozen():
     payloads = [json.loads(body["overrides"]["containerOverrides"][0]["env"][0]["value"]) for body in bodies]
     assert len(payloads) == 1 and "recovery" not in payloads[0]
     assert all(payload["plan_version"] == "a" * 64 for payload in payloads)
-    assert session.requests[0]["scheduleTime"].endswith("19:02:12+00:00")
+    assert session.requests[0]["scheduleTime"].endswith("19:05:04+00:00")
     assert session.requests[0]["httpRequest"]["oauthToken"]["serviceAccountEmail"].startswith("fixture@")
 
 
@@ -65,7 +65,7 @@ def test_timeout_does_not_create_another_task_automatically():
     assert len(session.requests) == 1
 
 
-@pytest.mark.parametrize("elapsed_minutes", [0, 4, 61, 62])
+@pytest.mark.parametrize("elapsed_minutes", [0, 4, 63, 65])
 def test_start_readback_time_is_not_added_to_scheduled_wake(elapsed_minutes):
     from datetime import timedelta
 
@@ -76,11 +76,11 @@ def test_start_readback_time_is_not_added_to_scheduled_wake(elapsed_minutes):
         job="projects/fixture/locations/fixture/jobs/control",
         service_account="fixture@fixture.iam.gserviceaccount.com",
         fastest_rate=50, margin_seconds=300, session=session)
-    if elapsed_minutes >= 62:
+    if elapsed_minutes >= 65:
         assert not accepted and session.requests == []
     else:
         assert accepted
-        assert session.requests[0]["scheduleTime"].endswith("19:02:12+00:00")
+        assert session.requests[0]["scheduleTime"].endswith("19:05:04+00:00")
 
 
 class Clock:
@@ -118,6 +118,20 @@ def test_handoff_or_existing_monitor_fallback(tmp_path, accepted, expected):
                                     charge_rate_info={"percent_per_hour": 30},
                                     resume_dispatch=lambda **_kwargs: accepted)
     assert device.calls == expected
+
+
+def test_resumed_worker_can_repark_without_another_forced_or_standby_write(tmp_path):
+    device = Device([20])
+    calls = []
+    def reserve(**kwargs):
+        calls.append(kwargs)
+        return True
+    _monitor_partial_forced_and_stop(plan_file(tmp_path), clock=Clock(), device_port=device,
+        charge_rate_info={"percent_per_hour": 30}, resume_only=True, resume_dispatch=reserve)
+    assert device.calls == []
+    assert len(calls) == 1
+    assert calls[0]["initial_soc"] == 20
+    assert calls[0]["target_soc"] == 80
 
 
 @pytest.mark.parametrize("readings", [[80], [74, 79, 80], [None, None, 80], [None, None, None]])

@@ -331,9 +331,10 @@ def _monitor_partial_forced_and_stop(plan_path: Path, *, clock: MonitorClock | N
         # Separated runtime passes the same CSV-derived estimator result from
         # its calculation owner. The legacy default and SOC/time guards stay intact.
         rate_info = charge_rate_info if charge_rate_info is not None else estimate_forced_charge_rate_percent_per_hour(paths)
-        if not resume_only and resume_dispatch is not None and latest is not None:
+        if resume_dispatch is not None and latest is not None:
             try:
-                if resume_dispatch(now=now(), initial_soc=latest, target_soc=target, reference_at=initial_reference):
+                if resume_dispatch(now=now(), initial_soc=latest, target_soc=target,
+                                   reference_at=initial.observed_at or initial_reference):
                     return
             except Exception as exc:
                 print(json.dumps({"message": "03-monitor-handoff-fallback", "error_type": type(exc).__name__}), flush=True)

@@ -99,6 +99,8 @@ def measure_night_curves(path: Path | None) -> dict[str, Any]:
         groups.setdefault((at.date().isoformat(), float(target)), []).append((at, float(value)))
     curves = []
     dates = []
+    targets = []
+    starts_at = []
     for key, points in sorted(groups.items()):
         points = sorted(set(points))
         if terminals.get(key) != 1 or len(points) < 3 or points[-1][1] < key[1]:
@@ -109,9 +111,12 @@ def measure_night_curves(path: Path | None) -> dict[str, Any]:
         if len(curve) <= 256 and curve[-1][0] <= 14400:
             curves.append(curve)
             dates.append(key[0])
+            targets.append(key[1])
+            starts_at.append(points[0][0].isoformat())
     if not curves or len(curves) > 31:
         raise ValueError("no bounded complete night curves")
-    return {"schema_version": 1, "curves": curves, "dates": dates, "execution_count": len(curves),
+    return {"schema_version": 1, "curves": curves, "dates": dates, "targets": targets,
+            "starts_at": starts_at, "execution_count": len(curves),
             "source_sha256": [hashlib.sha256(path.read_bytes()).hexdigest()],
             "source": "completed-night-realtime-SOC-curves",
             "limitation": "shortest observed path, not a guaranteed physical lower bound"}

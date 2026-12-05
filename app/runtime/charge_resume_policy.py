@@ -18,6 +18,11 @@ from app.runtime.night_soc_time_contract import (
 
 Ack = Literal["confirmed", "failed", "unknown"]
 Action = Literal["poll", "stop", "expired", "reconcile", "finished"]
+WAKE_SOC_FRACTION = 0.98
+NIGHT_SIGMA_MARGIN = 0.5
+NIGHT_PROGRESS_BANDWIDTH_SECONDS = 2400
+FIRST_NIGHT_CHECK_SECONDS = 3600
+MIN_HANDOFF_SECONDS = 120
 
 
 def _finite(value: float, name: str, low: float, high: float) -> None:
@@ -66,7 +71,7 @@ def reserve_time(
         return None
     if target_soc <= start_soc:
         return None
-    wake_soc = 0.95 * target_soc
+    wake_soc = WAKE_SOC_FRACTION * target_soc
     if wake_soc <= start_soc:
         return None
     # Clamp to before cutoff, also when the target cannot be reached that night.
@@ -79,18 +84,10 @@ def reserve_time(
                        now + timedelta(seconds=delay), cutoff)
 
 
-def fastest_night_rate(curves: object, *, start_soc: float, target_soc: float) -> float:
-    """Equivalent rate for the shortest observed complete night path to 95%.
-
-    Interpolate each actual SOC/time path, not a fastest instantaneous slope.
-    No extrapolation: insufficient or invalid evidence keeps monitoring alive.
-    """
-    _finite(start_soc, "start SOC", 0, 100)
-    _finite(target_soc, "target SOC", 0, 100)
-    goal = target_soc * 0.95
-    if not isinstance(curves, list) or not 1 <= len(curves) <= 31 or goal <= start_soc:
-        raise ValueError("night curves do not support a handoff")
-    durations = []
+def validate_night_curves(curves: object) -> list[list[tuple[float, float]]]:
+    if not isinstance(curves, list) or not 1 <= len(curves) <= 31:
+        raise ValueError("bounded night curves required")
+    result = []
     for curve in curves:
         if not isinstance(curve, list) or not 2 <= len(curve) <= 256:
             raise ValueError("invalid night curve")
@@ -104,7 +101,29 @@ def fastest_night_rate(curves: object, *, start_soc: float, target_soc: float) -
             if points and (seconds <= points[-1][0] or soc < points[-1][1]):
                 raise ValueError("non-monotone night curve")
             points.append((seconds, soc))
-        if not points[0][1] <= start_soc < goal <= points[-1][1]:
+        result.append(points)
+    return result
+
+
+def adaptive_night_duration(
+    curves: object, *, start_soc: float, current_soc: float, target_soc: float, elapsed_seconds: float,
+) -> float:
+    """Conditional mean minus uncertainty, selected by held-out runtime search.
+
+    Weight nights whose progress resembles this night's measured SOC/time.
+    A sparse checkpoint may re-park the job; the final job still monitors the
+    original target. Missing coverage never permits extrapolation or a handoff.
+    """
+    _finite(start_soc, "start SOC", 0, 100)
+    _finite(current_soc, "current SOC", 0, 100)
+    _finite(target_soc, "target SOC", 0, 100)
+    _finite(elapsed_seconds, "elapsed seconds", 0, 14400)
+    goal = target_soc * WAKE_SOC_FRACTION
+    if not start_soc <= current_soc < goal:
+        raise ValueError("night curves do not support a handoff")
+    samples = []
+    for points in validate_night_curves(curves):
+        if not points[0][1] <= start_soc <= current_soc < goal <= points[-1][1]:
             continue
 
         def crossing(level: float, *, last: bool) -> float:
@@ -116,12 +135,18 @@ def fastest_night_rate(curves: object, *, start_soc: float, target_soc: float) -
                     return t0 + (t1 - t0) * (level - s0) / (s1 - s0)
             raise ValueError("curve does not cover SOC")
 
-        duration = crossing(goal, last=False) - crossing(start_soc, last=True)
+        past_duration = crossing(current_soc, last=True) - crossing(start_soc, last=True)
+        duration = crossing(goal, last=False) - crossing(current_soc, last=True)
         if duration > 0:
-            durations.append(duration)
-    if not durations:
-        raise ValueError("no complete night path covers requested SOC")
-    return (goal - start_soc) * 3600 / min(durations)
+            error = (past_duration - elapsed_seconds) / NIGHT_PROGRESS_BANDWIDTH_SECONDS
+            weight = max(0.02, math.exp(-0.5 * min(error * error, 100)))
+            samples.append((duration, weight))
+    if len(samples) < 2:
+        raise ValueError("two complete night paths must cover requested SOC")
+    total_weight = sum(weight for _, weight in samples)
+    mean = sum(duration * weight for duration, weight in samples) / total_weight
+    variance = sum(weight * (duration - mean) ** 2 for duration, weight in samples) / total_weight
+    return max(0.0, mean - NIGHT_SIGMA_MARGIN * math.sqrt(variance))
 
 
 def handoff_action(

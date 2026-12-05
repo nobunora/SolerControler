@@ -47,7 +47,7 @@ if ($Stage -eq 'curves') {
     if ($preflight.repository_commit -ne $head -or $preflight.status -ne 'passed' -or
         @($preflight.checks | Where-Object status -ne 'success').Count -ne 0) { throw 'Passed same-commit preflight required.' }
     $curveText = (Get-Content -LiteralPath $RateEvidencePath -Raw | ConvertFrom-Json | ConvertTo-Json -Depth 20 -Compress)
-    $validator = 'import json,sys; from app.runtime.charge_resume_policy import fastest_night_rate; d=json.load(open(sys.argv[1],encoding="utf-8-sig")); assert d["schema_version"]==1 and 0<len(d["curves"])<=31; [fastest_night_rate([c],start_soc=c[0][1],target_soc=c[-1][1]) for c in d["curves"]]'
+    $validator = 'import json,sys; from app.runtime.charge_resume_policy import validate_night_curves; d=json.load(open(sys.argv[1],encoding="utf-8-sig")); assert d["schema_version"]==1 and 2<=len(d["curves"])<=31; validate_night_curves(d["curves"])'
     & python -c $validator $RateEvidencePath
     if ($LASTEXITCODE -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($curveText) -gt 30000) { throw 'Invalid or oversized night curves.' }
     $current = Read-Cloud @('run', 'jobs', 'describe', 'solar-battery-03', '--project', $projectId, '--region', $region, '--format=json')

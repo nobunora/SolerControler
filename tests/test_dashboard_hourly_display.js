@@ -346,7 +346,7 @@ async function tests() {
     await new Promise(setImmediate);
     assert.equal(posts, 1, "rejection must never automatically resubmit");
     const rejectedBeforeSubmission = [400, 401, 403].includes(responseStatus);
-    assert.equal(button.disabled, !rejectedBeforeSubmission);
+    assert.equal(button.disabled, false, "an unknown outcome permits read-only reconciliation, never a repeated POST");
     assert.equal(stored.get("dashboardActualImport"), rejectedBeforeSubmission ? undefined : "unknown");
     assert.match(importView.elements.get("importActualsStatus").textContent,
       rejectedBeforeSubmission ? /開始されていません/ : /重複実行/);

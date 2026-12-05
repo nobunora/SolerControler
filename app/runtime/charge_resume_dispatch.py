@@ -9,7 +9,9 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
-from app.runtime.charge_resume_policy import fastest_night_rate, reserve_time
+from app.runtime.charge_resume_policy import (
+    FIRST_NIGHT_CHECK_SECONDS, MIN_HANDOFF_SECONDS, WAKE_SOC_FRACTION, adaptive_night_duration, reserve_time,
+)
 from app.runtime.night_soc_time_contract import FORCED_MONITOR_CUTOFF
 
 
@@ -18,15 +20,20 @@ def dispatch_resume(
     queue: str, job: str, service_account: str, fastest_rate: float,
     margin_seconds: float, session: Any = None,
     reference_at: datetime | None = None,
+    charge_started_at: datetime | None = None, charge_start_soc: float | None = None,
 ) -> bool:
     """Detach only after the primary task is confirmed and a fixed guard is configured.
 
     Creation failures/unknown outcomes retain the existing monitor. Any task
     already created can only resume monitoring: it must never force-start.
+    The legacy fastest_rate parameter also accepts the adaptive projection's
+    equivalent rate; it is not a physical fastest-rate assertion.
     """
     cutoff = now.replace(hour=FORCED_MONITOR_CUTOFF.hour, minute=FORCED_MONITOR_CUTOFF.minute,
                          second=0, microsecond=0)
-    reference = now if reference_at is None else reference_at
+    if reference_at is not None and reference_at.utcoffset() is None:
+        return False
+    reference = now if reference_at is None else reference_at.astimezone(now.tzinfo)
     if reference > now or reference.date() != now.date():
         return False
     reservation = reserve_time(now=reference, monitor_cutoff=cutoff, plan_version=plan_version,
@@ -35,7 +42,7 @@ def dispatch_resume(
     latest_wake = cutoff - timedelta(minutes=5)
     if reservation is None or latest_wake <= now + timedelta(seconds=margin_seconds):
         return False
-    if (reservation.wake_at - now).total_seconds() <= 60:
+    if (reservation.wake_at - now).total_seconds() <= MIN_HANDOFF_SECONDS:
         return False
     if not (queue.startswith("projects/") and "/locations/" in queue and "/queues/" in queue
             and job.startswith("projects/") and "/locations/" in job and "/jobs/" in job
@@ -47,7 +54,9 @@ def dispatch_resume(
         credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
         session = cast(Any, AuthorizedSession)(credentials, refresh_timeout=5)
     at = min(reservation.wake_at, latest_wake)
-    payload = json.dumps({"date": now.date().isoformat(), "plan_version": plan_version}, separators=(",", ":"))
+    payload = json.dumps({"date": now.date().isoformat(), "plan_version": plan_version,
+                          "charge_started_at": (charge_started_at or reference).isoformat(),
+                          "charge_start_soc": initial_soc if charge_start_soc is None else charge_start_soc}, separators=(",", ":"))
     run_body = {"overrides": {"containerOverrides": [{"env": [
         {"name": "CHARGE_RESUME_REQUEST", "value": payload}]}]}}
     encoded = base64.b64encode(json.dumps(run_body).encode()).decode()
@@ -68,12 +77,16 @@ def dispatch_resume(
         return False
     print(json.dumps({"message": "03-monitor-handoff", "plan_version": plan_version,
                       "wake_at": at.isoformat(), "deadline_guard_at": cutoff.isoformat(),
-                      "fastest_rate_percent_per_hour": fastest_rate, "margin_seconds": margin_seconds}), flush=True)
+                      "equivalent_projection_rate_percent_per_hour": fastest_rate,
+                      "wake_soc_fraction": WAKE_SOC_FRACTION, "margin_seconds": margin_seconds,
+                      "charge_started_at": (charge_started_at or reference).isoformat(),
+                      "charge_start_soc": initial_soc if charge_start_soc is None else charge_start_soc}), flush=True)
     return True
 
 
 def dispatch_from_env(*, now: datetime, initial_soc: float, target_soc: float, plan_version: str,
-                      reference_at: datetime | None = None) -> bool:
+                      reference_at: datetime | None = None, charge_started_at: str | None = None,
+                      charge_start_soc: float | None = None) -> bool:
     queue = os.getenv("CHARGE_RESUME_QUEUE", "")
     if not queue:
         return False
@@ -83,15 +96,33 @@ def dispatch_from_env(*, now: datetime, initial_soc: float, target_soc: float, p
         evidence = json.loads(os.environ["CHARGE_RESUME_NIGHT_CURVES_JSON"])
         if evidence.get("schema_version") != 1:
             raise ValueError("unsupported night-curve evidence")
-        rate = fastest_night_rate(evidence.get("curves"), start_soc=initial_soc, target_soc=target_soc)
+        if reference_at is not None and reference_at.utcoffset() is None:
+            raise ValueError("aware SOC timestamp required")
+        reference = reference_at.astimezone(now.tzinfo) if reference_at else now
+        origin = datetime.fromisoformat(charge_started_at) if charge_started_at else reference
+        if origin.utcoffset() is None:
+            raise ValueError("invalid charge origin")
+        origin = origin.astimezone(now.tzinfo)
+        if origin.date() != now.date() or origin.hour < 3:
+            raise ValueError("invalid charge origin")
+        start_soc = initial_soc if charge_start_soc is None else charge_start_soc
+        elapsed = (reference - origin).total_seconds()
+        duration = adaptive_night_duration(evidence.get("curves"), start_soc=start_soc,
+            current_soc=initial_soc, target_soc=target_soc, elapsed_seconds=elapsed)
         margin = float(os.getenv("CHARGE_RESUME_MARGIN_SECONDS", "300"))
+        if elapsed == 0:
+            duration = min(duration, FIRST_NIGHT_CHECK_SECONDS + margin)
+        if duration <= margin:
+            return False
+        rate = (target_soc * WAKE_SOC_FRACTION - initial_soc) * 3600 / duration
         if not math.isfinite(rate) or rate <= 0 or not math.isfinite(margin) or margin < 300:
             raise ValueError("invalid measured rate or startup margin")
         return dispatch_resume(now=now, initial_soc=initial_soc, target_soc=target_soc,
                                plan_version=plan_version, queue=queue,
                                job=os.environ["CHARGE_RESUME_JOB_RESOURCE"],
                                service_account=os.environ["CHARGE_RESUME_TASK_SERVICE_ACCOUNT"],
-                               fastest_rate=rate, margin_seconds=margin, reference_at=reference_at)
+                               fastest_rate=rate, margin_seconds=margin, reference_at=reference,
+                               charge_started_at=origin, charge_start_soc=start_soc)
     except Exception as exc:
         print(json.dumps({"message": "03-monitor-handoff-fallback", "error_type": type(exc).__name__,
                           "action": "continue_existing_monitor"}), flush=True)

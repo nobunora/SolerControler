@@ -92,8 +92,12 @@ def run_resume(request: str, *, store: Any = None, clock: Any = None, device_por
     plan = _validate_current_plan(plan, after_read, require_evidence=device_port is None)
     path = cloud_job._night_plan_path()
     plan.restore(path)
+    def dispatch(**kwargs: Any) -> bool:
+        return dispatch_from_env(plan_version=plan.version_id,
+            charge_started_at=payload.get("charge_started_at"), charge_start_soc=payload.get("charge_start_soc"), **kwargs)
     cloud_job._monitor_partial_forced_and_stop(path, clock=clock, device_port=device_port,
-                                             charge_rate_info=plan.charge_rate_info, resume_only=True)
+                                             charge_rate_info=plan.charge_rate_info, resume_only=True,
+                                             resume_dispatch=dispatch if os.getenv("CHARGE_RESUME_QUEUE") and payload.get("charge_started_at") else None)
 
 
 def main() -> int:
