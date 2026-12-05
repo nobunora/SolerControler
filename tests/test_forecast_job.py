@@ -7,7 +7,8 @@ from app.runtime import forecast_job
 
 def test_forecast_job_ingests_csv_actuals_before_plan_and_forecast_persistence(monkeypatch, tmp_path) -> None:
     calls: list[tuple[list[str], dict[str, str]]] = []
-    monkeypatch.setattr(forecast_job, "_target_date", lambda: "2026-09-03")
+    dates = iter(["2026-09-03"])
+    monkeypatch.setattr(forecast_job, "_target_date", lambda: next(dates))
     monkeypatch.setenv("ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setenv("KP_NIGHT_PLAN_PATH", str(tmp_path / "legacy-plan.json"))
     monkeypatch.setattr(forecast_job, "ideal_max_archive_prefix", lambda: "gs://unit-test/maximum")

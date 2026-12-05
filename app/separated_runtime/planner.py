@@ -176,11 +176,12 @@ def recover_adopted_forecast_projection(receipt_path: Path) -> None:
 def main() -> int:
     # Downloaded CSVs are model inputs; this role does not produce KPI PNGs.
     os.environ["KP_CSV_PLOT_ENABLED"] = "false"
-    path = forecast_job.generate_forecast_plan()
+    target_date = forecast_job._target_date()
+    path = forecast_job.generate_forecast_plan(target_date=target_date)
     artifacts = Path(os.getenv("ARTIFACTS_DIR", "artifacts"))
     rate = estimate_forced_charge_rate_percent_per_hour(find_latest_kpnet_csv_paths(artifacts))
     raw = path.read_bytes()
-    plan = PublishedPlan.from_bytes(raw, target_date=forecast_job._target_date(), charge_rate_info=rate,
+    plan = PublishedPlan.from_bytes(raw, target_date=target_date, charge_rate_info=rate,
                                    producer_source_revision=os.environ.get("PLAN_SOURCE_REVISION", ""), inputs_verified=True)
     client = open_firestore()
     # HISTORICAL_FAILURE_LOCK: the planner owns BOTH the exact immutable

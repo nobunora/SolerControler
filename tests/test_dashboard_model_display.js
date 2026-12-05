@@ -47,7 +47,7 @@ function fixture() {
   };
 }
 
-async function harness(payload = fixture()) {
+async function harness(payload = fixture(), { now = "2026-07-20T12:00:00Z" } = {}) {
   const elements = new Map();
   function element(id) {
     if (elements.has(id)) return elements.get(id);
@@ -71,7 +71,8 @@ async function harness(payload = fixture()) {
   }
   Chart.instances = [];
   class Clock extends Date {
-    constructor(...args) { super(...(args.length ? args : ["2026-07-20T12:00:00Z"])); }
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return Date.parse(now); }
   }
   const requests = [];
   const session = new Map();
@@ -92,7 +93,8 @@ async function harness(payload = fixture()) {
   context.window = context;
   context.globalThis = context;
   context.__DASHBOARD_DATA__ = payload;
-  context.addEventListener = () => {};
+  const events = new Map();
+  context.addEventListener = (name, callback) => events.set(name, callback);
   vm.createContext(context);
   for (const filename of ["dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", filename), "utf8"), context, { filename });
@@ -101,6 +103,7 @@ async function harness(payload = fixture()) {
   const run = (code) => vm.runInContext(code, context);
   return {
     context, run, elements, requests, template,
+    setNow(value) { now = value; events.get("pageshow")?.(); },
     chart: (id) => Chart.instances.find((chart) => chart.target.id === id),
     table: () => element("#learningParamsTable tbody").children.map((row) => row.children.map((cell) => cell.textContent)),
     async replace(next) { context.__replacement = next; run("absorbSlice(__replacement, true)"); await run("refreshDashboard()"); },

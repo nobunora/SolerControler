@@ -317,17 +317,7 @@
     }
 
     function displayCutoffDate() {
-      const today = todayIsoJst();
-      const scheduleDate = store.latestSchedule && store.latestSchedule.plan_date
-        ? String(store.latestSchedule.plan_date)
-        : "";
-      const hasScheduleForecast =
-        scheduleDate &&
-        (store.pvDaily.has(scheduleDate) ||
-          store.hourly.has(scheduleDate) ||
-          store.energy.has(scheduleDate) ||
-          store.battery.has(scheduleDate));
-      return hasScheduleForecast && scheduleDate > today ? scheduleDate : today;
+      return todayIsoJst();
     }
 
     function rebuildDateIndex() {
@@ -1315,16 +1305,7 @@
 
     function hourlyForecastDate() {
       if (store.selectedReviewDate) return store.selectedReviewDate;
-      const importedDates = (store.meta && store.meta.snapshot_updated_dates) || [];
-      const importedDate = importedDates.length === 1 ? String(importedDates[0]) : null;
-      if (importedDate && store.hourly.has(importedDate)) return importedDate;
-      const sch = store.latestSchedule || {};
-      if (sch.plan_date && store.hourly.has(String(sch.plan_date))) return String(sch.plan_date);
-      let newest = null;
-      for (const date of store.hourly.keys()) {
-        if (!newest || date > newest) newest = date;
-      }
-      return newest;
+      return todayIsoJst();
     }
 
     function hourlyDisplayState(rows, date, schedule) {
@@ -1377,7 +1358,7 @@
       const date = hourlyForecastDate();
       const title = document.getElementById("hourlyForecastTitle");
       if (title) title.textContent = store.selectedReviewDate
-        ? `2. 時間別予測（${date}）` : "2. 時間別予測（最新計画）";
+        ? `2. 時間別予測（${date}）` : `2. 時間別予測（${date}・当日）`;
       const rows = date ? (store.hourly.get(date) || []) : [];
       if (!rows.length) {
         chart.data.labels = [];
@@ -1391,7 +1372,7 @@
         if (note) note.textContent = store.selectedReviewDate
           ? reviewDateRequests.has(date) ? `${date} の時間別データを読み込んでいます。`
             : `${date} の時間別データは保存されていません。`
-          : "時間別予測データがまだ保存されていません。23時ジョブ実行後に表示されます。";
+          : `${date} の予測は未生成です。前日の予測は転用しません。`;
         if (grid) grid.innerHTML = "";
         ensureVisibleChartRanges(chart);
         chart.update("none");
@@ -1567,7 +1548,7 @@
             ? planUpdated.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", hour12: false }) : "-" },
         ];
         if (grid) grid.innerHTML = items.map((item) => `<div class="diag-kpi"><span class="diag-label">${escapeHtml(item.label)}</span><span class="diag-value">${escapeHtml(item.value)}</span>${item.sub ? `<small class="diag-subvalue">${escapeHtml(item.sub)}</small>` : ""}</div>`).join("");
-        if (note) note.textContent = `${date} の時間別表示。${state.mixedRuns ? " 予測生成元が混在しています。" : ""}`;
+        if (note) note.textContent = `${date} の時間別表示。${!state.forecastComplete ? " 予測は未生成または不足しています。" : ""}${state.mixedRuns ? " 予測生成元が混在しています。" : ""}`;
       }
       ensureVisibleChartRanges(chart);
       chart.update("none");
@@ -2340,6 +2321,24 @@
 
       fillLearningParams();
       await refreshDashboard();
+
+      // Local date rollover only: no import, history fetch or invented forecast.
+      let displayedDay = todayIsoJst();
+      const updateCalendarDay = () => {
+        const day = todayIsoJst();
+        if (day !== displayedDay) {
+          displayedDay = day;
+          rebuildDateIndex();
+          renderHourlyForecast();
+        }
+      };
+      const checkCalendarDay = () => {
+        updateCalendarDay();
+        setTimeout(checkCalendarDay, 1000);
+      };
+      setTimeout(checkCalendarDay, 1000);
+      document.addEventListener?.("visibilitychange", updateCalendarDay);
+      window.addEventListener("pageshow", updateCalendarDay);
 
       const resizeAll = () => {
         renderConstraintGantt();

@@ -120,12 +120,15 @@ def _latest_hourly_date(payload: dict[str, Any]) -> str | None:
 def build_bootstrap_payload(value: DashboardSlice) -> dict[str, Any]:
     payload = _payload_from_slice(value)
     latest_hourly = _latest_hourly_date(payload)
+    today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+    # Current calendar view, midnight rollover, and the selected plan's evidence.
+    # Reuse the bounded slice already loaded; never query history in a GET.
+    hourly_dates = {today.isoformat(), (today + timedelta(days=1)).isoformat()}
     if latest_hourly:
-        payload["forecast_hourly"] = [
-            row for row in payload.get("forecast_hourly", []) if str(row.get("date") or "") == latest_hourly
-        ]
-    else:
-        payload["forecast_hourly"] = []
+        hourly_dates.add(latest_hourly)
+    payload["forecast_hourly"] = [
+        row for row in payload.get("forecast_hourly", []) if str(row.get("date") or "") in hourly_dates
+    ]
     payload["meta"] = _snapshot_meta(payload.get("meta") or {}, kind=BOOTSTRAP_KIND)
     return payload
 

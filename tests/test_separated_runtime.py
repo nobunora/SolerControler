@@ -176,8 +176,13 @@ def test_planner_reuses_canonical_computation_and_publishes_after_success(tmp_pa
     path.write_bytes(raw_plan())
     monkeypatch.setenv("KP_NIGHT_PLAN_PATH", str(path))
     calls = []
-    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", lambda: calls.append("canonical-generation") or path)
-    monkeypatch.setattr(planner.forecast_job, "_target_date", lambda: "2099-01-01")
+    def generate(*, target_date):
+        assert target_date == "2099-01-01"
+        calls.append("canonical-generation")
+        return path
+    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", generate)
+    dates = iter(["2099-01-01"])
+    monkeypatch.setattr(planner.forecast_job, "_target_date", lambda: next(dates))
     monkeypatch.setattr(planner, "estimate_forced_charge_rate_percent_per_hour", lambda _paths: RATE)
     monkeypatch.setattr(planner, "FirestorePlanStore", lambda: SimpleNamespace(publish=lambda plan: calls.append(plan)))
     monkeypatch.setattr(planner, "open_firestore", lambda: "mock-client")
@@ -210,7 +215,7 @@ def test_stale_and_future_generation_never_reaches_device(monkeypatch, generated
 
 
 def test_failed_canonical_calculation_does_not_publish(monkeypatch):
-    def fail_generation():
+    def fail_generation(**_kwargs):
         raise RuntimeError("calculation failed")
     monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", fail_generation)
     monkeypatch.setattr(planner, "FirestorePlanStore", lambda: pytest.fail("failed calculation must not publish"))

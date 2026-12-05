@@ -249,12 +249,14 @@ async function tests() {
   assert.equal(h.elements.get("dailyReviewNote").textContent.includes("48件が揃った"), false);
   assert.match(h.elements.get("dailyReviewGrid").innerHTML, /実績 0.00 kWh/);
   const midnight = fixture();
+  h.setNow("2026-07-20T15:00:00Z");
   midnight.meta = { ...midnight.meta, snapshot_updated_dates: ["2026-07-21"] };
   midnight.forecast_hourly.push({ date: "2026-07-21", hour: 0, actual_soc_at_hour_start_percent: 55 });
   await h.replace(midnight);
   assert.equal(chart.data.datasets[5].data[0], 55, "after midnight show the explicitly imported date");
   assert.ok(chart.data.datasets[4].data.every((value) => value === null), "never reuse yesterday's forecast on the new day");
   assert.equal(h.requests.length, 0);
+  h.setNow("2026-07-20T12:00:00Z");
   const aligned = fixture();
   aligned.forecast_hourly.forEach((row) => {
     const next = String(row.hour + 1).padStart(2, "0");
@@ -352,7 +354,35 @@ async function tests() {
       rejectedBeforeSubmission ? /開始されていません/ : /重複実行/);
   }
   await reviewNavigationTests();
+  await calendarBoundaryTests();
   console.log("dashboard hourly display: PASS");
+}
+async function calendarBoundaryTests() {
+  for (const [day, next] of [["2026-12-05", "2026-12-06"], ["2026-12-31", "2027-01-01"],
+    ["2028-02-28", "2028-02-29"], ["2028-02-29", "2028-03-01"]]) {
+    const payload = JSON.parse(JSON.stringify(fixture()).replaceAll("2026-07-20", day));
+    payload.latest_schedule.plan_date = next;
+    payload.meta.snapshot_updated_dates = [next];
+    const h = await harness(payload, { now: `${day}T23:59:59.999+09:00` });
+    assert.match(h.elements.get("hourlyForecastTitle").textContent, new RegExp(day));
+    assert.equal(h.chart("hourlyForecastChart").data.datasets[4].data[23], 99,
+      "a prefetched next plan must not hide today's saved forecast");
+    h.setNow(`${next}T00:00:00+09:00`);
+    assert.match(h.elements.get("hourlyForecastTitle").textContent, new RegExp(next));
+    assert.equal(h.chart("hourlyForecastChart").data.labels.length, 0);
+    assert.match(h.elements.get("hourlyForecastNote").textContent, /未生成/);
+    assert.equal(h.requests.length, 0, "date rollover must not fetch history or start an import");
+    payload.forecast_hourly.push(...payload.forecast_hourly.map(row => ({...row, date: next})));
+    await h.replace(payload);
+    assert.equal(h.chart("hourlyForecastChart").data.datasets[4].data[23], 99,
+      "a new publication becomes visible on the matching calendar day");
+    h.run(`store.selectedReviewDate = '${day}'`);
+    h.setNow(`${next}T03:00:00+09:00`);
+    await h.replace(payload);
+    assert.match(h.elements.get("hourlyForecastTitle").textContent, new RegExp(day),
+      "an explicit historical selection survives clock and publication updates");
+    assert.equal(h.requests.length, 0);
+  }
 }
 async function reviewNavigationTests() {
   const payload = fixture();
@@ -374,7 +404,7 @@ async function reviewNavigationTests() {
   assert.equal(input.value, oldDate);
   assert.equal(input.max, "2026-07-19");
   assert.match(note.textContent, /2026-07-20/);
-  assert.match(title.textContent, /最新計画/);
+  assert.match(title.textContent, /当日/);
   await select(oldDate);
   assert.equal(h.requests.length, 0, "a cached day requires no request");
   assert.equal(note.textContent, "2026-07-19 の時間別表示。");
@@ -440,7 +470,7 @@ async function reviewNavigationTests() {
   const pending = select("2026-07-12");
   latest.listeners.click();
   assert.equal(latest.disabled, true);
-  assert.match(title.textContent, /最新計画/);
+  assert.match(title.textContent, /当日/);
   deferred.get("2026-07-12")(responseFor("2026-07-12"));
   await pending;
   assert.match(note.textContent, /2026-07-20/, "returning to latest cancels the old display selection");

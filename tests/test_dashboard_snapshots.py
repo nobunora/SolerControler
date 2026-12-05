@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import gzip
 import json
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from app.dashboard import snapshots as dashboard_snapshots
 from app.dashboard.models import DashboardData, DashboardSlice
@@ -54,6 +56,24 @@ def test_bootstrap_snapshot_keeps_only_latest_plan_hourly_rows() -> None:
     ]
     assert payload["meta"]["snapshot_kind"] == BOOTSTRAP_KIND
     assert payload["meta"]["snapshot_schema_version"] == 1
+
+
+def test_bootstrap_keeps_calendar_day_and_midnight_prefetch_without_bulk_history(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 9, 19, 23, 59, tzinfo=ZoneInfo("Asia/Tokyo"))
+    monkeypatch.setattr(dashboard_snapshots, "datetime", Clock)
+    value = _slice()
+    value.data.forecast_hourly.extend([
+        {"date": "2026-09-18", "hour": 23},
+        {"date": "2026-09-21", "hour": 0},
+    ])
+    payload = build_bootstrap_payload(value)
+    assert [row["date"] for row in payload["forecast_hourly"]] == [
+        "2026-09-19", "2026-09-20", "2026-09-20",
+    ]
+    assert value.data.forecast_hourly[-1]["date"] == "2026-09-21", "source slice remains unchanged"
 
 
 def test_snapshot_artifact_is_deterministic_and_gzipped() -> None:

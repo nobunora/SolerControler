@@ -299,7 +299,7 @@ def test_newer_standalone_original_cannot_keep_an_older_adopted_identity(tmp_pat
 def test_planner_rejection_has_no_mutable_projection(tmp_path, monkeypatch):
     path = private_file(tmp_path, original())
     calls = []
-    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", lambda: path)
+    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", lambda **_kwargs: path)
     monkeypatch.setattr(planner.forecast_job, "_target_date", lambda: "2026-10-11")
     monkeypatch.setattr(planner, "open_firestore", lambda: object())
     monkeypatch.setattr(planner.storage, "Client", lambda: object())
@@ -318,7 +318,7 @@ def test_planner_rejection_has_no_mutable_projection(tmp_path, monkeypatch):
 def test_projection_failure_does_not_republish_or_report_control_failure(tmp_path, monkeypatch, capsys):
     path = private_file(tmp_path, original())
     calls = []
-    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", lambda: path)
+    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", lambda **_kwargs: path)
     monkeypatch.setattr(planner.forecast_job, "_target_date", lambda: "2026-10-11")
     monkeypatch.setattr(planner, "open_firestore", lambda: object())
     monkeypatch.setattr(planner.storage, "Client", lambda: object())
@@ -378,7 +378,7 @@ def test_bounded_transaction_expired_before_begin_and_abort_exhaustion(sdk_clien
 def test_normal_planner_passes_one_shared_projection_deadline(tmp_path, monkeypatch, capsys):
     path = private_file(tmp_path, original())
     calls = []
-    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", lambda: path)
+    monkeypatch.setattr(planner.forecast_job, "generate_forecast_plan", lambda **_kwargs: path)
     monkeypatch.setattr(planner.forecast_job, "_target_date", lambda: "2026-10-11")
     monkeypatch.setattr(planner, "open_firestore", lambda: object())
     monkeypatch.setattr(planner.storage, "Client", lambda: object())

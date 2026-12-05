@@ -122,11 +122,9 @@ Do not independently redesign the implementation.
 4. Keep CodebaseMemory exploration to the target symbols plus **one graph hop** unless concrete failure evidence requires more.
 5. Do not dump large graph neighborhoods or read the raw graph database merely for context.
 
-CodebaseMemory queries do **not** consume the additional source-file read budget.
+### Focused source reads
 
-### Source read budget
-
-After changed files and directly relevant tests, read at most **3 additional source/config files**.
+There is no numeric limit on source/config files needed to investigate or implement an authorized change.
 
 Only open an additional file when justified by evidence such as:
 
@@ -139,8 +137,6 @@ Only open an additional file when justified by evidence such as:
 - relevant CodebaseMemory edge
 
 Use targeted ranges rather than full-file reads whenever possible.
-
-If more than 3 additional files are required, stop and report `INCONCLUSIVE` with the exact files/symbols needed next.
 
 ### Evidence hierarchy
 

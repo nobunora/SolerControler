@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -16,13 +16,21 @@ from app.operations.pv_ideal_max import ideal_max_archive_prefix
 from app.runtime.command_adapter import _run
 
 
-def _target_date() -> str:
-    return datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat()
+def _target_date(now: datetime | None = None) -> str:
+    """Plan the next 03:00 run; never replay a past night from current SOC."""
+    current = now if now is not None else datetime.now(ZoneInfo("Asia/Tokyo"))
+    if current.utcoffset() is None:
+        raise ValueError("forecast planning time must have a timezone")
+    current = current.astimezone(ZoneInfo("Asia/Tokyo"))
+    day = current.date()
+    if current.time() >= time(3):
+        day += timedelta(days=1)
+    return day.isoformat()
 
 
-def generate_forecast_plan() -> Path:
+def generate_forecast_plan(*, target_date: str | None = None) -> Path:
     """Generate into a private run directory; do not publish forecast projections."""
-    target_date = _target_date()
+    target_date = target_date or _target_date()
     artifacts_dir = Path(os.getenv("ARTIFACTS_DIR", "artifacts"))
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     plan_path = Path(tempfile.mkdtemp(prefix="forecast-plan-", dir=artifacts_dir)) / "night_charge_plan.json"
@@ -57,8 +65,8 @@ def generate_forecast_plan() -> Path:
 
 
 def main(*, publish_read_models: bool = True) -> int:
-    plan_path = generate_forecast_plan()
     target_date = _target_date()
+    plan_path = generate_forecast_plan(target_date=target_date)
     client = open_firestore()
     snapshot_count = persist_forecast_only_plan(
         client,

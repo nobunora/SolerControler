@@ -4,6 +4,14 @@
 
 ## 変更規則
 
+2026-12-06 利用者承認の時間境界修正: 通常の予測生成は次の03時を対象とし、
+03時以降は翌日を選ぶ。対象日は計算・採用・保存まで固定し、終了済みの夜を現在SOCから再計算しない。
+forecast_jobの履歴回復先行、原本SHA、plannerの採用後公開、夜間再予測拒否は保持する。
+画面はJST当日を初期表示し、未生成を前日や0で代用しない。明示過去日は維持する。
+test_forecast_calendar_boundary.py、test_forecast_job.py、test_separated_runtime.pyと
+test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03時・先行読込みを保護する。
+詳細はFORECAST_CALENDAR_BOUNDARY_JA.mdを参照。
+
 2026-12-05 利用者承認の修正: 全起動時間を最小化するため、瞬間最速・曲線最短の方式を置き換える。
 目標SOCの98%までの条件付き平均時間からばらつき0.5標準偏差と既存300秒余裕を引く。
 最初は1時間以内に短く進捗を確認し、元の開始SOC/時刻と似た夜を重み付けして再推定・再休止できる。
