@@ -9,7 +9,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
-from app.runtime.charge_resume_policy import reserve_time
+from app.runtime.charge_resume_policy import fastest_night_rate, reserve_time
 from app.runtime.night_soc_time_contract import FORCED_MONITOR_CUTOFF
 
 
@@ -80,7 +80,10 @@ def dispatch_from_env(*, now: datetime, initial_soc: float, target_soc: float, p
     try:
         if os.getenv("CHARGE_RESUME_DEADLINE_GUARD") != "configured":
             raise ValueError("independent deadline guard is not configured")
-        rate = float(os.environ["CHARGE_RESUME_FASTEST_PERCENT_PER_HOUR"])
+        evidence = json.loads(os.environ["CHARGE_RESUME_NIGHT_CURVES_JSON"])
+        if evidence.get("schema_version") != 1:
+            raise ValueError("unsupported night-curve evidence")
+        rate = fastest_night_rate(evidence.get("curves"), start_soc=initial_soc, target_soc=target_soc)
         margin = float(os.getenv("CHARGE_RESUME_MARGIN_SECONDS", "300"))
         if not math.isfinite(rate) or rate <= 0 or not math.isfinite(margin) or margin < 300:
             raise ValueError("invalid measured rate or startup margin")

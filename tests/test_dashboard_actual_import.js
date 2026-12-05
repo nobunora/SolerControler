@@ -282,7 +282,9 @@ async function verifyActualImportRecovery() {
 
   const unknownSubmission = openPage(new Map([[storageKey, "unknown"]]));
   await settle();
-  assert.equal(unknownSubmission.button.disabled, true);
+  assert.equal(unknownSubmission.button.disabled, false);
+  unknownSubmission.button.listeners.click();
+  await settle();
   assert.equal(unknownSubmission.polls().length, 0);
   assert.equal(unknownSubmission.postCount(), 0);
   checks += 1;
@@ -293,13 +295,16 @@ async function verifyActualImportRecovery() {
     rejected.button.listeners.click();
     await settle();
     assert.equal(rejected.postCount(), 1);
-    assert.equal(rejected.button.disabled, code === 502);
+    assert.equal(rejected.button.disabled, false);
     assert.equal(rejected.storage.get(storageKey), code === 502 ? "unknown" : undefined);
     if (code === 502) {
       const reloadUnknown = openPage(rejected.storage);
       await settle();
       assert.equal(reloadUnknown.postCount(), 0, "unknown submission is never re-sent after reload");
-      assert.equal(reloadUnknown.button.disabled, true);
+      assert.equal(reloadUnknown.button.disabled, false);
+      rejected.button.listeners.click();
+      await settle();
+      assert.equal(rejected.postCount(), 1, "without shared locks, an unknown POST is still never repeated");
     }
     checks += 1;
   }
@@ -428,6 +433,31 @@ async function verifyActualImportRecovery() {
     await legacyOtherTab.advance(interval);
     assert.equal(legacyOtherTab.postCount(), 0, "an existing tab's legacy unknown submission must also block automatic submission in new tabs");
     assert.equal(JSON.parse(legacyGroup.storage.get(scheduleKey)).pending, "unknown");
+    checks += 1;
+  }
+  // Reproduce the reported legacy shared unknown lock. Manual recovery is GET
+  // only and may adopt a newer verified publication, never repeat the POST.
+  const recoveryGroup = browserGroup();
+  recoveryGroup.storage.set(scheduleKey, JSON.stringify({ nextAt: recoveryGroup.now, pending: "unknown", paused: false }));
+  const recovered = openPage(new Map([[storageKey, "unknown"]]), [{ status: "succeeded", execution,
+    actuals_saved: true, completed_at: completedAt, reconciliation: "newer_published_result" }], 200, recoveryGroup);
+  recovered.button.listeners.click();
+  await settle();
+  assert.equal(recovered.postCount(), 0);
+  assert.match(recovered.polls()[0].url, /execution=unknown&submitted_at=/);
+  assert.equal(recovered.navigations.length, 1);
+  assert.equal(JSON.parse(recoveryGroup.storage.get(scheduleKey)).pending, null);
+  checks += 1;
+  for (const result of [{ status: "unresolved" }, { status: "running" }, new Error("offline")]) {
+    const group = browserGroup();
+    group.storage.set(scheduleKey, JSON.stringify({ nextAt: group.now, pending: "unknown", paused: false }));
+    const page = openPage(new Map([[storageKey, "unknown"]]), [result], 200, group);
+    page.button.listeners.click();
+    await settle();
+    assert.equal(page.postCount(), 0);
+    assert.equal(page.navigations.length, 0);
+    assert.equal(page.button.disabled, false);
+    assert.equal(JSON.parse(group.storage.get(scheduleKey)).pending, "unknown");
     checks += 1;
   }
   console.log(`dashboard actual import reload: PASS (${checks} scenarios)`);

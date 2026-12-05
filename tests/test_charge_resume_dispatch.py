@@ -46,7 +46,7 @@ def test_payload_is_resume_only_and_plan_version_is_frozen():
     payloads = [json.loads(body["overrides"]["containerOverrides"][0]["env"][0]["value"]) for body in bodies]
     assert len(payloads) == 1 and "recovery" not in payloads[0]
     assert all(payload["plan_version"] == "a" * 64 for payload in payloads)
-    assert session.requests[0]["scheduleTime"].endswith("18:59:48+00:00")
+    assert session.requests[0]["scheduleTime"].endswith("19:02:12+00:00")
     assert session.requests[0]["httpRequest"]["oauthToken"]["serviceAccountEmail"].startswith("fixture@")
 
 
@@ -65,7 +65,7 @@ def test_timeout_does_not_create_another_task_automatically():
     assert len(session.requests) == 1
 
 
-@pytest.mark.parametrize("elapsed_minutes", [0, 4, 59, 60])
+@pytest.mark.parametrize("elapsed_minutes", [0, 4, 61, 62])
 def test_start_readback_time_is_not_added_to_scheduled_wake(elapsed_minutes):
     from datetime import timedelta
 
@@ -76,11 +76,11 @@ def test_start_readback_time_is_not_added_to_scheduled_wake(elapsed_minutes):
         job="projects/fixture/locations/fixture/jobs/control",
         service_account="fixture@fixture.iam.gserviceaccount.com",
         fastest_rate=50, margin_seconds=300, session=session)
-    if elapsed_minutes >= 59:
+    if elapsed_minutes >= 62:
         assert not accepted and session.requests == []
     else:
         assert accepted
-        assert session.requests[0]["scheduleTime"].endswith("18:59:48+00:00")
+        assert session.requests[0]["scheduleTime"].endswith("19:02:12+00:00")
 
 
 class Clock:

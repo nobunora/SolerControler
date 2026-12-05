@@ -1,9 +1,10 @@
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('prepare', 'apply', 'verify', 'probe')][string]$Stage,
+    [Parameter(Mandatory = $true)][ValidateSet('prepare', 'apply', 'verify', 'probe', 'curves')][string]$Stage,
     [Parameter(Mandatory = $true)][string]$StatePath,
     [string]$RateEvidencePath,
     [string]$PreflightStatePath,
-    [string]$ExpectedControlImage
+    [string]$ExpectedControlImage,
+    [switch]$ValidateOnly
 )
 # Dedicated provisioning boundary: the existing image-only deployment wrapper
 # cannot create a queue or grant its narrowly scoped invocation permissions.
@@ -39,6 +40,52 @@ function Assert-DeadlineGuard {
         $containers[0].ContainsKey('args') -or $containers[0].ContainsKey('command')) {
         throw 'Deadline guard body, identity or schedule did not match; handoff must remain disabled.'
     }
+}
+if ($Stage -eq 'curves') {
+    if (@(git status --porcelain --untracked-files=all).Count -ne 0) { throw 'Clean committed source is required.' }
+    $preflight = Get-Content -LiteralPath $PreflightStatePath -Raw | ConvertFrom-Json
+    if ($preflight.repository_commit -ne $head -or $preflight.status -ne 'passed' -or
+        @($preflight.checks | Where-Object status -ne 'success').Count -ne 0) { throw 'Passed same-commit preflight required.' }
+    $curveText = (Get-Content -LiteralPath $RateEvidencePath -Raw | ConvertFrom-Json | ConvertTo-Json -Depth 20 -Compress)
+    $validator = 'import json,sys; from app.runtime.charge_resume_policy import fastest_night_rate; d=json.load(open(sys.argv[1],encoding="utf-8-sig")); assert d["schema_version"]==1 and 0<len(d["curves"])<=31; [fastest_night_rate([c],start_soc=c[0][1],target_soc=c[-1][1]) for c in d["curves"]]'
+    & python -c $validator $RateEvidencePath
+    if ($LASTEXITCODE -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($curveText) -gt 30000) { throw 'Invalid or oversized night curves.' }
+    $current = Read-Cloud @('run', 'jobs', 'describe', 'solar-battery-03', '--project', $projectId, '--region', $region, '--format=json')
+    $jobResource = "projects/$projectId/locations/$region/jobs/solar-battery-03"
+    $taskSpec = $current.spec.template.spec.template.spec
+    if ($ExpectedControlImage -notmatch '@sha256:[0-9a-f]{64}$' -or $taskSpec.containers[0].image -ne $ExpectedControlImage) { throw 'Immutable control image mismatch.' }
+    $guard = Read-Cloud @('scheduler', 'jobs', 'describe', 'solar-charge-deadline', '--project', $projectId, '--location', $region, '--format=json')
+    Assert-DeadlineGuard -Guard $guard -JobResource $jobResource -ServiceAccount $taskSpec.serviceAccountName
+    $executions = @(Read-Cloud @('run', 'jobs', 'executions', 'list', '--job', 'solar-battery-03', '--project', $projectId, '--region', $region, '--limit=10', '--format=json'))
+    if (@($executions | Where-Object { -not $_.status.ContainsKey('completionTime') }).Count) { throw 'An existing 03 execution is unresolved.' }
+    $evidenceSha = (Get-FileHash -LiteralPath $RateEvidencePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ValidateOnly) {
+        if (Test-Path -LiteralPath $StatePath) { throw 'Use a fresh state path.' }
+        $script:state = @{ status='prepared'; repository_commit=$head; evidence_sha256=$evidenceSha; previous_job=$current }
+        Save-State
+        Write-Output 'Prepared single-environment night-curve update; guard/image verified; no production mutation.'
+        exit 0
+    }
+    $script:state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json -AsHashtable
+    if ($state.status -ne 'prepared' -or $state.repository_commit -ne $head -or $state.evidence_sha256 -ne $evidenceSha -or
+        ($state.previous_job.spec | ConvertTo-Json -Depth 30 -Compress) -ne ($current.spec | ConvertTo-Json -Depth 30 -Compress)) { throw 'Prepared identity changed or apply unresolved; no repeat.' }
+    $state.status='running'; Save-State
+    $flags = Join-Path $directory 'curves-flags.private.json'
+    @{ '--update-env-vars' = @{ CHARGE_RESUME_NIGHT_CURVES_JSON=$curveText } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $flags -Encoding utf8NoBOM
+    & $gcloud run jobs update solar-battery-03 --project $projectId --region $region --flags-file $flags --quiet *> $privateOutput
+    if ($LASTEXITCODE -ne 0) { throw 'Curve update outcome requires exact read-only reconciliation; do not repeat.' }
+    $after = Read-Cloud @('run', 'jobs', 'describe', 'solar-battery-03', '--project', $projectId, '--region', $region, '--format=json')
+    $container = $after.spec.template.spec.template.spec.containers[0]
+    $updated = @($container.env | Where-Object name -eq 'CHARGE_RESUME_NIGHT_CURVES_JSON')
+    if ($container.image -ne $ExpectedControlImage -or $updated.Count -ne 1 -or $updated[0].value -ne $curveText) { throw 'Curve/image read-back mismatch.' }
+    foreach ($entry in $taskSpec.containers[0].env) {
+        if ($entry.name -eq 'CHARGE_RESUME_NIGHT_CURVES_JSON') { continue }
+        $found = @($container.env | Where-Object name -eq $entry.name)
+        if ($found.Count -ne 1 -or ($found[0] | ConvertTo-Json -Depth 10 -Compress) -ne ($entry | ConvertTo-Json -Depth 10 -Compress)) { throw 'Unrelated environment changed.' }
+    }
+    $state.status='configured'; $state.verified_at=[DateTime]::UtcNow.ToString('o'); Save-State
+    Write-Output 'Night curves configured and read back; existing environment, image and deadline guard preserved.'
+    exit 0
 }
 if ($Stage -eq 'prepare') {
     if (Test-Path -LiteralPath $StatePath) { throw 'Use a new state path.' }
@@ -93,7 +140,7 @@ if ($Stage -eq 'probe') {
     & $gcloud tasks create-http-task "delivery-probe-$nonce" --queue $state.queue --location $region --project $projectId `
         --url "https://run.googleapis.com/v2/${jobResource}:run" --method POST --header 'Content-Type:application/json' `
         --oauth-service-account-email $state.service_account --oauth-token-scope 'https://www.googleapis.com/auth/cloud-platform' `
-        --body-file $probeBody --schedule-time ([DateTime]::UtcNow.AddSeconds(20).ToString('o')) --format=json *> $privateOutput
+        --body-file $probeBody --schedule-time ([DateTime]::UtcNow.AddSeconds(20).ToString('o')) --format=json 1> $privateOutput 2> "$privateOutput.stderr"
     if ($LASTEXITCODE -ne 0) { throw 'Task creation outcome needs reconciliation. Do not repeat probe.' }
     $state.delivery_probe.task = (Get-Content -LiteralPath $privateOutput -Raw | ConvertFrom-Json).name; Save-State
     $deadline = [DateTime]::UtcNow.AddSeconds(180)

@@ -17,7 +17,7 @@ from urllib.parse import ParseResult, parse_qs, urlparse
 
 from app.dashboard.data import load_dashboard_slice
 from app.dashboard.models import DashboardSlice
-from app.dashboard.actual_import import actual_import_status, resolve_target_date, start_actual_import
+from app.dashboard.actual_import import actual_import_status, reconcile_unknown_import, resolve_target_date, start_actual_import
 from app.dashboard.snapshots import (
     BOOTSTRAP_KIND,
     HISTORY_KIND,
@@ -398,7 +398,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/dashboard/actual-import":
             execution = (parse_qs(parsed.query).get("execution") or [""])[0]
             try:
-                self._import_response(200, actual_import_status(execution))
+                if execution == "unknown":
+                    submitted_at = (parse_qs(parsed.query).get("submitted_at") or [""])[0]
+                    self._import_response(200, reconcile_unknown_import(submitted_at))
+                else:
+                    self._import_response(200, actual_import_status(execution))
             except ValueError:
                 self._import_response(400, {"error": "invalid_import"})
             except Exception:

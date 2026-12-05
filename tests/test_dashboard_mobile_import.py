@@ -2,13 +2,15 @@
 import json
 from pathlib import Path
 import re
+import pytest
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_mobile_tap_works_when_session_storage_access_is_denied():
+@pytest.mark.parametrize("unknown", [False, True])
+def test_mobile_tap_handles_storage_refusal_and_legacy_unknown_without_resending(unknown):
     html = (ROOT / "templates/dashboard.html").read_text(encoding="utf-8")
     html = re.sub(r"<script\b[^>]*>.*?</script>|<link\b[^>]*>", "", html, flags=re.S)
     calls = []
@@ -26,7 +28,8 @@ def test_mobile_tap_works_when_session_storage_access_is_denied():
                 if request.url.endswith("/api/dashboard/actual-import"):
                     payload = {"execution": "offline-import-fixture"}
                 elif "/api/dashboard/actual-import?" in request.url:
-                    payload = {"status": "running"}
+                    payload = ({"status": "succeeded", "actuals_saved": True, "execution": "solar-actual-import-abc12",
+                                "reconciliation": "newer_published_result"} if unknown else {"status": "running"})
                 elif "/api/" in request.url:
                     payload = {}
                 else:
@@ -44,14 +47,22 @@ def test_mobile_tap_works_when_session_storage_access_is_denied():
                     update() {} resize() {} destroy() {}
                 };
             }""")
+            if unknown:
+                page.evaluate("""() => localStorage.setItem('dashboardActualImportSchedule', JSON.stringify({
+                    nextAt: Date.now(), pending: 'unknown', paused: false
+                }))""")
             for filename in ("dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard.js"):
                 page.add_script_tag(content=(ROOT / "static" / filename).read_text(encoding="utf-8"))
             page.locator("#importActualsBtn").tap()
-            page.wait_for_function("document.querySelector('#importActualsStatus').textContent.includes('現在の実行結果')")
-            assert sum(method == "POST" for method, _ in calls) == 1
+            if unknown:
+                page.wait_for_url("**/?actual_import=solar-actual-import-abc12")
+            else:
+                page.wait_for_function("document.querySelector('#importActualsStatus').textContent.includes('現在の実行結果')")
+            assert sum(method == "POST" for method, _ in calls) == (0 if unknown else 1)
             assert sum("/actual-import?" in url for _, url in calls) == 1
             assert not any("/history" in url for _, url in calls)
-            assert page.locator("#importActualsBtn").is_disabled()
+            if not unknown:
+                assert page.locator("#importActualsBtn").is_disabled()
             assert not errors
         finally:
             browser.close()

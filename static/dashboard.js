@@ -2023,7 +2023,7 @@
       });
     }
 
-    function scheduleActualImport(run, blocked, initialPending) {
+    function scheduleActualImport(run, blocked, initialPending, readPending = () => initialPending) {
       const interval = 30 * 60 * 1000;
       const key = "dashboardActualImportSchedule";
       let timer;
@@ -2069,7 +2069,10 @@
         active = true;
         try {
           if (!storage || !locks) {
-            if (!automatic) complete(await run(resume, false));
+            if (!automatic) {
+              const pending = resume || readPending();
+              complete(await run(pending, false));
+            }
             return;
           }
           await locks.request(key, { ifAvailable: true }, async (lock) => {
@@ -2082,19 +2085,20 @@
             if (automatic && (state.paused || Date.now() < state.nextAt)) return;
             if (resume && state.pending && state.pending !== resume) return;
             const execution = state.pending || resume;
-            if (execution === "unknown") {
+            if (execution === "unknown" && automatic) {
               const notice = document.getElementById("autoActualsStatus");
-              if (notice) notice.textContent = "取込み受付結果が未確認のため、自動再送せず確認を待っています。";
+              if (notice) notice.textContent = "取込み受付結果が未確認です。ボタンで保存済みの結果を確認できます。新しい取込みは送信しません。";
               return;
             }
-            state = { ...state, pending: execution || "unknown", nextAt: Date.now() + interval, paused: false };
-            write(state);
+            const submittedAt = execution ? state.pendingSince ?? state.nextAt - interval : Date.now();
+            state = { ...state, pending: execution || "unknown", pendingSince: submittedAt, nextAt: Date.now() + interval, paused: false };
+            if (execution !== "unknown") write(state);
             const result = await run(execution, automatic, (accepted) => {
               state = { ...state, pending: accepted };
               // Receipt polling must continue even if browser storage fills up
               // after submission. The durable "unknown" still prevents resends.
               try { write(state); } catch { /* Keep monitoring the accepted execution. */ }
-            });
+            }, submittedAt);
             if (result?.status === "completed") {
               try { write({ ...state, pending: null, completed: result.execution }); }
               finally { complete(result); }
@@ -2182,7 +2186,12 @@
         if (!available.length && !unavailable.length && !unverified.length) return "";
         return `過去の欠損: CSV取得可能 ${available.join("、") || "なし"} / CSV未提供 ${unavailable.join("、") || "なし"} / CSV未確認 ${unverified.join("、") || "なし"}。過去分は日付を指定してください。`;
       }
-      async function monitor(execution) {
+      async function monitor(execution, submittedAt) {
+        if (execution === "unknown" && !Number.isFinite(submittedAt)) {
+          button.disabled = false;
+          status.textContent = "受付時刻の記録がないため照合できません。取込みは再送していません。";
+          return { status: "unresolved" };
+        }
         const deadline = Date.now() + 720000;
         let firstCheck = true;
         while (Date.now() < deadline) {
@@ -2191,10 +2200,27 @@
           if (Date.now() >= deadline) break;
           let result;
           try {
-            result = await dashboardApi.fetchJson(`/api/dashboard/actual-import?execution=${encodeURIComponent(execution)}`);
+            const recovery = execution === "unknown" && Number.isFinite(submittedAt)
+              ? `&submitted_at=${encodeURIComponent(new Date(submittedAt).toISOString())}` : "";
+            result = await dashboardApi.fetchJson(`/api/dashboard/actual-import?execution=${encodeURIComponent(execution)}${recovery}`);
           } catch {
+            if (execution === "unknown") {
+              button.disabled = false;
+              status.textContent = "受付状態を確認できません。取込みは再送していません。ボタンで再度確認できます。";
+              return { status: "unresolved" };
+            }
             status.textContent = "取込み状態の通信確認を待っています。新しい取込みは開始せず、同じ実行を確認します。";
             continue;
+          }
+          if (execution === "unknown") {
+            if (result.reconciliation !== "newer_published_result"
+                || !/^solar-actual-import-[a-z0-9]+$/.test(result.execution || "")
+                || !["succeeded", "partial"].includes(result.status) || result.actuals_saved !== true) {
+              button.disabled = false;
+              status.textContent = "受付後の保存・表示完了を確認できません。取込みは再送していません。ボタンで再度状態だけを確認できます。";
+              return { status: "unresolved" };
+            }
+            execution = result.execution;
           }
           if (result.status === "succeeded") {
             importStorage.removeItem(storageKey);
@@ -2229,7 +2255,7 @@
         }
         throw new Error("import_outcome_unknown");
       }
-      async function run(execution, automatic = false, accepted = () => {}) {
+      async function run(execution, automatic = false, accepted = () => {}, submittedAt = null) {
         button.disabled = true;
         status.textContent = execution
           ? "前回の取込み結果を確認しています。新しい取込みは開始しません。"
@@ -2265,17 +2291,18 @@
             try { importStorage.setItem(storageKey, execution); }
             catch { /* Keep polling the accepted execution; unknown still prevents resends. */ }
           }
-          return await monitor(execution);
+          return await monitor(execution, submittedAt);
         } catch {
+          if (!execution || execution === "unknown") button.disabled = false;
           status.textContent = "取込み結果を確認できません。重複実行を避けるため再送していません。";
         }
       }
       const pending = importStorage.getItem(storageKey);
-      const schedule = scheduleActualImport(run, () => button.disabled, pending);
+      const schedule = scheduleActualImport(run, () => button.disabled, pending, () => importStorage.getItem(storageKey));
       button.addEventListener("click", () => { if (!button.disabled) schedule.start(); });
       if (pending === "unknown") {
-        button.disabled = true;
-        status.textContent = "前回の取込み受付結果が未確認です。再送せず実行状況の確認が必要です。";
+        button.disabled = false;
+        status.textContent = "前回の受付結果が未確認です。ボタンで保存済みの結果だけを確認します。取込みは再送しません。";
       } else if (pending) schedule.resume(pending);
     }
 

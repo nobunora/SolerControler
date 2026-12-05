@@ -79,6 +79,51 @@ def test_unknown_submission_is_not_retried(monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("scenario", ["published", "running", "unknown_save", "older", "changed", "receipt_mismatch"])
+def test_unknown_browser_adopts_only_stable_newer_saved_publication(monkeypatch, scenario):
+    monkeypatch.setenv("DASHBOARD_ACTUAL_IMPORT_JOB", "projects/example/locations/fixture/jobs/solar-actual-import")
+    active = {"execution": "solar-actual-import-abc12", "status": "succeeded", "actuals_saved": True,
+              "completed_at": "2026-11-03T02:00:00Z", "target_date": "2026-11-03"}
+    if scenario == "running":
+        active["status"] = "running"
+    if scenario == "unknown_save":
+        active["actuals_saved"] = None
+    if scenario == "older":
+        active["completed_at"] = "2026-11-02T02:00:00Z"
+    reads = []
+
+    def document(name):
+        def get(*, field_paths, timeout, retry):
+            reads.append(name)
+            assert timeout == 4 and retry is None
+            assert "publication_resume" not in field_paths
+            data = dict(active)
+            if scenario == "changed" and reads.count("active") == 2:
+                data["status"] = "running"
+            if scenario == "receipt_mismatch" and name != "active":
+                data["actuals_saved"] = False
+            return SimpleNamespace(to_dict=lambda: {k: data[k] for k in field_paths if k in data})
+        return SimpleNamespace(get=get)
+
+    client = SimpleNamespace(collection=lambda _: SimpleNamespace(document=document))
+    monkeypatch.setattr(actual_import, "_open_dashboard_firestore_client", lambda: client)
+    result = actual_import.reconcile_unknown_import("2026-11-03T01:00:00Z")
+    if scenario == "published":
+        assert result["execution"] == active["execution"]
+        assert result["reconciliation"] == "newer_published_result"
+        assert reads == ["active", active["execution"], "active"]
+    else:
+        assert result == {"status": "unresolved"}
+    assert len(reads) <= 3
+
+
+@pytest.mark.parametrize("stamp", ["", "not-a-time", "2026-11-03T01:00:00", "2099-01-01T00:00:00Z"])
+def test_unknown_browser_invalid_time_does_not_read_database(monkeypatch, stamp):
+    monkeypatch.setattr(actual_import, "_open_dashboard_firestore_client", lambda: pytest.fail("unexpected DB read"))
+    with pytest.raises(ValueError):
+        actual_import.reconcile_unknown_import(stamp)
+
+
 @pytest.mark.parametrize('saved', [True, False, None])
 def test_status_poll_projects_small_fields_and_preserves_unknown_save(monkeypatch, saved):
     monkeypatch.setenv("DASHBOARD_ACTUAL_IMPORT_JOB", "projects/example/locations/asia-northeast1/jobs/solar-actual-import")

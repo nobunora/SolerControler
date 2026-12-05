@@ -8,6 +8,7 @@ import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.kpnet.monitoring_history import iter_charge_soc_points
 
@@ -69,17 +70,65 @@ def measure_log(path: Path) -> dict[str, Any]:
             "limitation": "fastest observed net SOC increase, not a guaranteed physical upper bound"}
 
 
+def measure_night_curves(path: Path | None) -> dict[str, Any]:
+    """Build complete night paths; no daytime, partial stops or extrapolation."""
+    if path is None or path.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError("bounded monitor log required")
+    rows = json.loads(path.read_text(encoding="utf-8-sig"))
+    groups: dict[tuple[str, float], list[tuple[datetime, float]]] = {}
+    terminals: dict[tuple[str, float], int] = {}
+    for row in rows:
+        data = row.get("jsonPayload", {})
+        if data.get("message") == "03-terminal-audit":
+            if data.get("stop_reason") == "target_reached" and data.get("standby_outcome") == "success":
+                key = (data["plan_date"], float(data["target_soc_percent"]))
+                terminals[key] = terminals.get(key, 0) + 1
+        if data.get("message") != "03-monitor-soc" or data.get("source") != "realtime":
+            continue
+        value, stamp, target = data.get("soc_percent"), data.get("device_measured_at"), data.get("target_soc_percent")
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or not 0 <= value <= 100 or not isinstance(stamp, str)
+                or isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target)):
+            continue
+        at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if at.utcoffset() is None:
+            continue
+        at = at.astimezone(ZoneInfo("Asia/Tokyo"))
+        if not 180 <= at.hour * 60 + at.minute < 405:
+            continue
+        groups.setdefault((at.date().isoformat(), float(target)), []).append((at, float(value)))
+    curves = []
+    dates = []
+    for key, points in sorted(groups.items()):
+        points = sorted(set(points))
+        if terminals.get(key) != 1 or len(points) < 3 or points[-1][1] < key[1]:
+            continue
+        if any(t1 <= t0 or s1 < s0 for (t0, s0), (t1, s1) in zip(points, points[1:])):
+            continue
+        curve = [[(at - points[0][0]).total_seconds(), soc] for at, soc in points]
+        if len(curve) <= 256 and curve[-1][0] <= 14400:
+            curves.append(curve)
+            dates.append(key[0])
+    if not curves or len(curves) > 31:
+        raise ValueError("no bounded complete night curves")
+    return {"schema_version": 1, "curves": curves, "dates": dates, "execution_count": len(curves),
+            "source_sha256": [hashlib.sha256(path.read_bytes()).hexdigest()],
+            "source": "completed-night-realtime-SOC-curves",
+            "limitation": "shortest observed path, not a guaranteed physical lower bound"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--csv", action="append", type=Path)
     source.add_argument("--monitor-log", type=Path)
+    parser.add_argument("--night-curves", action="store_true")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    result = measure_log(args.monitor_log) if args.monitor_log else measure(args.csv)
+    result = measure_night_curves(args.monitor_log) if args.night_curves else measure_log(args.monitor_log) if args.monitor_log else measure(args.csv)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
-    print(json.dumps({k: result[k] for k in ("fastest_percent_per_hour", "sample_count")}))
+    print(json.dumps({k: result[k] for k in ("fastest_percent_per_hour", "sample_count", "execution_count") if k in result}))
 
 
 if __name__ == "__main__":

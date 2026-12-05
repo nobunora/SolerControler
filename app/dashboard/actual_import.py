@@ -50,6 +50,39 @@ def start_actual_import(target_date: str | None = None) -> dict[str, str]:
     return {"status": "accepted", "execution": execution, "target_date": target_date}
 
 
+def reconcile_unknown_import(submitted_at: str) -> dict[str, Any]:
+    """Adopt a newer published result, never infer that an unknown POST failed.
+
+    The worker's active receipt serializes actual saves. Only a stable, newer,
+    successfully published receipt permits this browser to display that result.
+    This read-only recovery never launches or retries a job.
+    """
+    submitted = datetime.fromisoformat(submitted_at.replace("Z", "+00:00"))
+    if submitted.utcoffset() is None or submitted > datetime.now(ZoneInfo("UTC")):
+        raise ValueError("invalid submission time")
+    client = _open_dashboard_firestore_client()
+    fields = ("execution", "status", "actuals_saved", "completed_at", "target_date")
+    active = client.collection("dashboard_actual_import_runs").document("active")
+    before = active.get(field_paths=fields, timeout=4, retry=None).to_dict() or {}
+    execution = before.get("execution", "")
+    _, _, job = import_job()
+    if (not isinstance(execution, str) or not re.fullmatch(job + r"-[a-z0-9]+", execution)
+            or before.get("status") not in {"succeeded", "partial"}
+            or before.get("actuals_saved") is not True):
+        return {"status": "unresolved"}
+    try:
+        completed = datetime.fromisoformat(str(before.get("completed_at", "")).replace("Z", "+00:00"))
+        if completed.utcoffset() is None or completed <= submitted:
+            return {"status": "unresolved"}
+    except ValueError:
+        return {"status": "unresolved"}
+    result = actual_import_status(execution)
+    after = active.get(field_paths=fields, timeout=4, retry=None).to_dict() or {}
+    if (before != after or any(result.get(key) != before.get(key) for key in fields if key != "execution")):
+        return {"status": "unresolved"}
+    return {**result, "execution": execution, "reconciliation": "newer_published_result"}
+
+
 def actual_import_status(execution: str) -> dict[str, Any]:
     _, _, job = import_job()
     if not re.fullmatch(job + r"-[a-z0-9]+", execution):

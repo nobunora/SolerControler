@@ -21,7 +21,7 @@ Action = Literal["poll", "stop", "expired", "reconcile", "finished"]
 
 
 def _finite(value: float, name: str, low: float, high: float) -> None:
-    if isinstance(value, bool) or not math.isfinite(value) or not low <= value <= high:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f"invalid {name}")
 
 
@@ -66,7 +66,9 @@ def reserve_time(
         return None
     if target_soc <= start_soc:
         return None
-    wake_soc = start_soc + 0.9 * (target_soc - start_soc)
+    wake_soc = 0.95 * target_soc
+    if wake_soc <= start_soc:
+        return None
     # Clamp to before cutoff, also when the target cannot be reached that night.
     available = (cutoff - now).total_seconds()
     predicted = (wake_soc - start_soc) / rate_percent_per_hour * 3600
@@ -75,6 +77,51 @@ def reserve_time(
         return None
     return Reservation(plan_version, start_soc, target_soc, wake_soc,
                        now + timedelta(seconds=delay), cutoff)
+
+
+def fastest_night_rate(curves: object, *, start_soc: float, target_soc: float) -> float:
+    """Equivalent rate for the shortest observed complete night path to 95%.
+
+    Interpolate each actual SOC/time path, not a fastest instantaneous slope.
+    No extrapolation: insufficient or invalid evidence keeps monitoring alive.
+    """
+    _finite(start_soc, "start SOC", 0, 100)
+    _finite(target_soc, "target SOC", 0, 100)
+    goal = target_soc * 0.95
+    if not isinstance(curves, list) or not 1 <= len(curves) <= 31 or goal <= start_soc:
+        raise ValueError("night curves do not support a handoff")
+    durations = []
+    for curve in curves:
+        if not isinstance(curve, list) or not 2 <= len(curve) <= 256:
+            raise ValueError("invalid night curve")
+        points: list[tuple[float, float]] = []
+        for point in curve:
+            if not isinstance(point, list) or len(point) != 2:
+                raise ValueError("invalid night point")
+            seconds, soc = point
+            _finite(seconds, "curve seconds", 0, 14400)
+            _finite(soc, "curve SOC", 0, 100)
+            if points and (seconds <= points[-1][0] or soc < points[-1][1]):
+                raise ValueError("non-monotone night curve")
+            points.append((seconds, soc))
+        if not points[0][1] <= start_soc < goal <= points[-1][1]:
+            continue
+
+        def crossing(level: float, *, last: bool) -> float:
+            exact = [seconds for seconds, soc in points if soc == level]
+            if exact:
+                return max(exact) if last else min(exact)
+            for (t0, s0), (t1, s1) in zip(points, points[1:]):
+                if s0 < level < s1:
+                    return t0 + (t1 - t0) * (level - s0) / (s1 - s0)
+            raise ValueError("curve does not cover SOC")
+
+        duration = crossing(goal, last=False) - crossing(start_soc, last=True)
+        if duration > 0:
+            durations.append(duration)
+    if not durations:
+        raise ValueError("no complete night path covers requested SOC")
+    return (goal - start_soc) * 3600 / min(durations)
 
 
 def handoff_action(
