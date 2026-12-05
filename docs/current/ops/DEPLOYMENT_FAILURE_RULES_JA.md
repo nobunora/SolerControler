@@ -6,6 +6,7 @@ production gateは文書のSHA-256をstateに保存する。これは適用し�
 
 | 実際に起きた失敗 | 固定する対策・停止条件 |
 | --- | --- |
+| 2026-12-05: 全体ゲートの保存原本metadata reloadが4秒ReadTimeoutとなり、31日すべてがcollector:read_unknownで停止。対象1日の照合は成功 | immutable metadataの読取りだけ、同じ全体60秒期限内で最大1回再試行し原因をログに残す。世代・SHA・前後revision照合は維持する。`test_forecast_original_read_retry.py`で回復・永久失敗2回まで・意味エラー非再試行・期限切れI/O0件を回帰する。未知結果をPASSにせず、失敗stateを保持して新しい正式ゲートを通す。書込み・Job・実機操作の再試行は追加しない |
 | 2026-11-21: 差分経路のローカル検証で、datetimeをprotoへ渡す境界のナノ秒欠落を検出 | seconds/nanosを明示変換し、native update_timeの9桁精度を保持する。`test_submicrosecond_cursor_and_document_order_are_preserved`と実SDKの再開・更新・削除・再作成を必須にする。epoch成分が全取得と一致しない場合は差分経路を受入しない |
 | 同日: 実SDKで最新40件のsettings targetが再開時にRESETされ、全履歴再取得と区別できなかった | settingsだけの上限40件再送をbounded resetとして別計測し、履歴targetのRESET/rebuild/fallbackを通常差分と混同しない。`test_bounded_settings_refresh_is_separate_from_history_reset`で区別を固定する。本番は成功位置の保存と次回再開を確認する。各受入のPOSTは1回だけとし、次の受入は前回のnative終端・受領票・成功checkpointを確認した後に限る。未知の保存結果や受付不明を理由に再実行しない |
 | 同日: 候補imageの実SDK削除試験で、個別delete通知が来ず、存在件数が2738対2737となり採用前に失敗 | native Bloom filterが確実に集合外と証明した名前だけを除き、server件数との完全一致を要求する。`test_native_existence_filter_reconciles_removed_documents_without_full_query`と偽陽性・欠落・不正filterの回帰、実SDKの削除・再作成を必須にする。件数不一致を無視しない。旧失敗実行の終端・所有文書の不在・検証Job復元を読み取り確認し、新commit/gate/fixture/stateで検証する |

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from google.api_core.exceptions import GoogleAPICallError
+from requests.exceptions import ReadTimeout
 
 from app.energy_plan.battery_response import BatterySocResponse
 from app.energy_plan.soc_cost import simulate_daytime_soc_percent
@@ -682,6 +683,18 @@ def _frozen_originals(directory: Path | None) -> dict[str, list[bytes]]:
     return result
 
 
+def _reload_original_metadata(blob: Any, *, deadline: float) -> None:
+    """Retry one read timeout within the coordinator's unchanged total budget."""
+    for attempt in range(2):
+        try:
+            blob.reload(timeout=_timeout(deadline, 4), retry=None)
+            return
+        except ReadTimeout:
+            if attempt:
+                raise
+            print("[forecast-original-read] retry=1 cause=ReadTimeout", flush=True)
+
+
 def load_forecast_evidence_for_window(
     *, client: Any, storage: Any, start_date: str, end_date: str, selected_hourly: list[dict[str, Any]],
     original_dir: Path | None = None, deadline: float,
@@ -727,7 +740,7 @@ def load_forecast_evidence_for_window(
                 blob = (storage.bucket(bucket).blob(name, generation=int(declared_generation))
                         if declared_generation else storage.bucket(bucket).blob(name))
                 stage = "original_reload"
-                blob.reload(timeout=_timeout(deadline, 4), retry=None)
+                _reload_original_metadata(blob, deadline=deadline)
                 generation = int(blob.generation)
                 if decision.get("detail_generation") and generation != int(decision["detail_generation"]):
                     raise ValueError("original_generation_mismatch")
@@ -771,7 +784,7 @@ def load_forecast_evidence_for_window(
             state["read_bytes"] += after[day]["read_bytes"]
             if day in blobs:
                 stage = "generation_after"
-                blobs[day].reload(timeout=_timeout(deadline, 4), retry=None)
+                _reload_original_metadata(blobs[day], deadline=deadline)
                 state["revisions_after"]["original_generation"] = str(blobs[day].generation)
             state["native_reads_complete"] = True
     except (GoogleAPICallError, TimeoutError, OSError) as exc:
