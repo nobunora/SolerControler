@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -14,16 +14,17 @@ from app.operations.forecast_persistence import persist_forecast_only_plan
 from app.operations.forecast_recovery import recover_missing_forecast_snapshots
 from app.operations.pv_ideal_max import ideal_max_archive_prefix
 from app.runtime.command_adapter import _run
+from app.runtime.night_soc_time_contract import FORCED_MONITOR_CUTOFF
 
 
 def _target_date(now: datetime | None = None) -> str:
-    """Plan the next 03:00 run; never replay a past night from current SOC."""
+    """Keep today's recoverable charge window, then plan the upcoming night."""
     current = now if now is not None else datetime.now(ZoneInfo("Asia/Tokyo"))
     if current.utcoffset() is None:
         raise ValueError("forecast planning time must have a timezone")
     current = current.astimezone(ZoneInfo("Asia/Tokyo"))
     day = current.date()
-    if current.time() >= time(3):
+    if current.time() >= FORCED_MONITOR_CUTOFF:
         day += timedelta(days=1)
     return day.isoformat()
 
