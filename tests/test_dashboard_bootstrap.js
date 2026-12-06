@@ -66,11 +66,15 @@ function assertCompactAxis(chart, axisName, indexes, zeroBaseline = false, inclu
   assert.equal(axis.ticks.maxTicksLimit, undefined, "leave density reduction to automatic tick skipping");
 }
 
+class Clock extends Date {
+  constructor(...args) { super(...(args.length ? args : ["2026-07-20T12:00:00Z"])); }
+  static now() { return Date.parse("2026-07-20T12:00:00Z"); }
+}
 const context = {
   console,
   URLSearchParams,
   Intl,
-  Date,
+  Date: Clock,
   Map,
   Set,
   Math,
@@ -195,7 +199,7 @@ setImmediate(async () => {
   assert.match(hourlySummary, /夜間系統充電予測 3\.14 kWh 時間別計画未確定/);
   assert.match(hourlySummary, /取得済み計画SOC最大 3\/17 77% 07:00/);
   assert.match(hourlySummary, /計画更新/);
-  assert.equal(elements.get("hourlyForecastNote").textContent, "2026-07-20 の時間別表示。");
+  assert.equal(elements.get("hourlyForecastNote").textContent, "2026-07-20 の時間別表示。 予測は未生成または不足しています。");
   const hourlyChart = ChartStub.instances.find((chart) => chart.data.datasets.some((dataset) => dataset.label === "計画SOC(%)"));
   assert.deepEqual(Array.from(hourlyChart.data.datasets[4].data), [null, null, 77, 63.2, 70.4]);
   assert.deepEqual(Array.from(hourlyChart.data.datasets[5].data), [42, 48, null, null, null]);

@@ -247,7 +247,7 @@ def test_planner_publishes_exact_same_original_to_control_and_existing_dashboard
     monkeypatch.setenv('KP_NIGHT_PLAN_PATH', str(path))
     monkeypatch.setenv('NIGHT_PLAN_ARCHIVE_GCS_PREFIX', 'gs://test/plans')
     monkeypatch.setenv('PLAN_SOURCE_REVISION', 'a' * 40)
-    monkeypatch.setattr(planner.forecast_job, 'generate_forecast_plan', lambda: path)
+    monkeypatch.setattr(planner.forecast_job, 'generate_forecast_plan', lambda **_kwargs: path)
     monkeypatch.setattr(planner.forecast_job, '_target_date', lambda: '2026-10-03')
     monkeypatch.setattr(planner, 'open_firestore', lambda: db)
     monkeypatch.setattr(planner.storage, 'Client', lambda: storage)
