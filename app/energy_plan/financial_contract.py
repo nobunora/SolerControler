@@ -48,7 +48,7 @@ def apply_financial_contract(model: SocCostModel, target_date: str) -> SocCostMo
         model, export_value_mode="revenue", sell_revenue_yen_per_kwh=rate,
         tariff_mode="night8_tiered", monthly_tariff_projection_enabled=True,
         day_buy_penalty_factor=1.0, monthly_tier_landing_enabled=False,
-        terminal_energy_value_yen_per_kwh=model.night_buy_rate_yen_per_kwh,
+        terminal_energy_value_yen_per_kwh=model.night_buy_rate_yen_per_kwh * model.night_grid_meter_factor,
         financial_contract_start_date=start.isoformat() if exact_start else "",
         financial_contract_start_month=start.strftime("%Y-%m"),
         financial_contract_start_date_confirmed=bool(exact_start),

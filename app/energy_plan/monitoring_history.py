@@ -1,6 +1,7 @@
 """Observed forecast days and billing history, independent of CSV month boundaries."""
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -27,6 +28,41 @@ MONITORING_METADATA_FIELDS = (
     "available_at", "ingested_at", "updated_at", "temperature_c", "temperature_source",
     "battery_temperature_c",
 )
+
+
+def night_grid_calibration_evidence(
+    rows: list[dict[str, Any]], *, target_date: str, factor: float,
+) -> dict[str, Any]:
+    """Keep original rows intact and audit a complete previous billing period."""
+    if not math.isfinite(factor) or factor <= 0:
+        raise ValueError("night-grid meter factor must be finite and positive")
+    start, end, _ = previous_billing_period_for_target(date.fromisoformat(target_date))
+    expected_days = (end - start).days + 1
+    samples: dict[tuple[date, int, int], float] = {}
+    invalid = False
+    for row in rows:
+        timestamp = row.get("dt")
+        if not isinstance(timestamp, datetime) or not start <= timestamp.date() <= end:
+            continue
+        if not (timestamp.hour < 7 or timestamp.hour == 23):
+            continue
+        key = (timestamp.date(), timestamp.hour, timestamp.minute)
+        value = to_float(row.get("buy"))
+        if timestamp.minute not in (0, 30) or key in samples or value is None or not math.isfinite(value) or value < 0:
+            invalid = True
+            continue
+        samples[key] = value
+    expected = expected_days * 16
+    evidence: dict[str, Any] = {
+        "period_start": start.isoformat(), "period_end": end.isoformat(),
+        "factor": factor, "sample_count": len(samples), "expected_sample_count": expected,
+        "basis": "original_night_grid_import", "raw_kwh": None, "calibrated_kwh": None,
+        "status": "unavailable",
+    }
+    if invalid or len(samples) != expected:
+        return evidence
+    raw = sum(samples.values())
+    return {**evidence, "status": "ready", "raw_kwh": raw, "calibrated_kwh": raw * factor}
 
 
 def recent_forecast_rows(

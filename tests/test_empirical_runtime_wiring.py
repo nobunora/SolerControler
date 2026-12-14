@@ -1,6 +1,7 @@
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+import csv
 import json
 from zoneinfo import ZoneInfo
 
@@ -166,3 +167,42 @@ def test_real_stage_response_survives_plan_document_and_hourly_snapshot(runtime_
     for row in snapshots:
         if row["hour"] < 7:
             assert row["forecast_soc_percent"] == projection["hourly_soc_percent"].get(str(row["hour"]))
+
+
+def test_csv_night_buy_calibration_is_recorded_in_generated_plan(runtime_inputs, monkeypatch, tmp_path):
+    import app.energy_plan.result_builder as builder
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return AS_OF.astimezone(tz)
+
+    monkeypatch.setattr(builder, "datetime", Frozen)
+    monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "14")
+    path = tmp_path / "billing.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["年月日", "時刻", "買電電力量[kWh]", "売電電力量[kWh]"])
+        start = datetime(2026, 9, 15)
+        for slot in range(30 * 48):
+            stamp = start + timedelta(minutes=30 * slot)
+            writer.writerow([stamp.strftime("%Y/%m/%d"), stamp.strftime("%H:%M"),
+                             1.0 if stamp.hour < 7 or stamp.hour == 23 else 2.0, 0.0])
+    original = path.read_bytes()
+    context, consumption, pv, night = runtime_inputs
+    context = replace(context, billing_rows=_read_rows([path]) + [context.billing_rows[-1]])
+    context, pv, night = prepare_empirical_planning(context, consumption, pv, night,
+                                                   as_of=AS_OF, load_previous=False)
+    result = {**night.result_payload, "hourly_pv_forecast_kwh": {str(h): v for h, v in pv.hourly_pv_kwh.items()}}
+    optimization = {"hourly_pv_forecast_kwh": {str(h): v for h, v in pv.hourly_pv_kwh.items()},
+                    "hourly_load_forecast_kwh": {str(h): v for h, v in pv.hourly_load_kwh.items()}}
+    factor = 1.007677107
+    output = _build_energy_model_output(
+        context, consumption, night, pv, SocConstraintSet(0., 100., False, [], {}, {}, {}),
+        OptimizationDecision(result, optimization, {"cost_model": {"night_grid_meter_factor": factor}}),
+    )
+    evidence = output.document.to_payload()["decision_rationale"]["night_grid_meter_calibration"]
+    assert evidence["status"] == "ready"
+    assert evidence["raw_kwh"] == pytest.approx(480.0)
+    assert evidence["calibrated_kwh"] == pytest.approx(480.0 * factor)
+    assert path.read_bytes() == original

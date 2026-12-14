@@ -153,6 +153,7 @@ def _soc_cost_model_from_env(
     battery_round_trip_efficiency: float,
     monthly_day_buy_kwh_before_target: float = 0.0,
     expected_rest_of_month_day_buy_kwh: float = 0.0,
+    target_date: str | None = None,
 ) -> SocCostModel:
     from app.energy_plan.optimization import soc_cost_model_from_env
 
@@ -160,6 +161,7 @@ def _soc_cost_model_from_env(
         battery_round_trip_efficiency=battery_round_trip_efficiency,
         monthly_day_buy_kwh_before_target=monthly_day_buy_kwh_before_target,
         expected_rest_of_month_day_buy_kwh=expected_rest_of_month_day_buy_kwh,
+        target_date=target_date,
     )
 def _build_plan_quality(
     *,

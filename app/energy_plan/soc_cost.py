@@ -10,6 +10,10 @@ from app.energy_plan.battery_response import BatterySocResponse
 from app.energy_plan.battery_dispatch import dispatch_soc, night_charge_ac_kwh
 from app.energy_plan.night_charge_capacity import simulate_night_charge_capacity
 
+# 2026-06 through 2026-11 billing periods: TEPCO night-grid kWh / KP-NET grid kWh.
+# This factor is for billed grid energy, not battery SOC, household load or PV.
+TEPCO_NIGHT_GRID_METER_FACTOR = 1.007677107
+
 
 @dataclass(frozen=True)
 class PvForecastUncertainty:
@@ -73,10 +77,19 @@ class SocCostModel:
     financial_contract_start_date_confirmed: bool = False
     financial_contract_rate_end_date: str = ""
     financial_objective: str = "legacy"
+    night_grid_meter_factor: float = 1.0
 
     @property
     def night_effective_rate_yen_per_kwh(self) -> float:
-        return self.night_buy_rate_yen_per_kwh / max(0.01, self.charge_efficiency)
+        return (self.night_buy_rate_yen_per_kwh * self.night_grid_meter_factor
+                / max(0.01, self.charge_efficiency))
+
+    def calibrated_night_grid_kwh(self, grid_kwh: float) -> float:
+        if not math.isfinite(grid_kwh) or grid_kwh < 0:
+            raise ValueError("night-grid energy must be finite and nonnegative")
+        if not math.isfinite(self.night_grid_meter_factor) or self.night_grid_meter_factor <= 0:
+            raise ValueError("night-grid meter factor must be finite and positive")
+        return grid_kwh * self.night_grid_meter_factor
 
     @property
     def sell_opportunity_loss_yen_per_kwh(self) -> float:
@@ -604,6 +617,8 @@ def evaluate_soc_candidate(
     if any(not math.isfinite(value) for value in
            (capacity_kwh, soc_now_percent, target_soc_percent, expected_overnight_discharge_kwh)):
         raise ValueError("SOC candidate requires finite state")
+    if not math.isfinite(cost_model.night_grid_meter_factor) or cost_model.night_grid_meter_factor <= 0:
+        raise ValueError("night-grid meter factor must be finite and positive")
     current_energy = capacity_kwh * _bounded_soc(soc_now_percent) / 100.0
     overnight_internal = max(0.0, expected_overnight_discharge_kwh)
     if battery_response is not None:
@@ -633,7 +648,8 @@ def evaluate_soc_candidate(
         required_night_charge_kwh = schedule.charge_kwh
         target_energy = capacity_kwh * schedule.end_soc_percent / 100.0
         pv_charge_opportunity_cost = -schedule.pv_charge_kwh * cost_model.sell_opportunity_loss_yen_per_kwh
-    night_cost = required_night_charge_kwh * cost_model.night_buy_rate_yen_per_kwh + pv_charge_opportunity_cost
+    night_cost = (cost_model.calibrated_night_grid_kwh(required_night_charge_kwh)
+                  * cost_model.night_buy_rate_yen_per_kwh + pv_charge_opportunity_cost)
 
     expected_buy = 0.0
     expected_sell = 0.0
@@ -680,7 +696,8 @@ def evaluate_soc_candidate(
                 start_offset_hours=night_charge_start_offset_hours,
             )
             scenario_energy = capacity_kwh * scenario_night.end_soc_percent / 100.0
-            night_cost += probability * (scenario_night.charge_kwh * cost_model.night_buy_rate_yen_per_kwh
+            night_cost += probability * (cost_model.calibrated_night_grid_kwh(scenario_night.charge_kwh)
+                                         * cost_model.night_buy_rate_yen_per_kwh
                                          - scenario_night.pv_charge_kwh * cost_model.sell_opportunity_loss_yen_per_kwh)
         buy_kwh, sell_kwh, max_soc, first_full, end_soc = _simulate_day(
             start_energy_kwh=scenario_energy,
@@ -697,7 +714,7 @@ def evaluate_soc_candidate(
         # At 23:00 the device enters standby. This is carried inventory, not
         # assumed overnight discharge or an additional export revenue stream.
         terminal_rate = min(max(0.0, cost_model.terminal_energy_value_yen_per_kwh),
-                            max(0.0, cost_model.night_buy_rate_yen_per_kwh))
+                            max(0.0, cost_model.night_buy_rate_yen_per_kwh * cost_model.night_grid_meter_factor))
         terminal_ac_kwh = (end_soc / battery_response.discharge_coefficient(23)
                            if battery_response is not None else end_soc * capacity_kwh / 100.0)
         terminal_credit = terminal_ac_kwh * terminal_rate

@@ -16,6 +16,7 @@ from app.energy_plan.plan_quality import _build_plan_quality, _candidate_reason_
 from app.energy_plan.soc_constraints import SocConstraintSet, active_constraint_names as _active_constraint_names
 from app.energy_plan.soc_cost import to_plain_dict
 from app.energy_plan.night_soc_projection import build_night_soc_projection
+from app.energy_plan.monitoring_history import night_grid_calibration_evidence
 from app.runtime.forced_charge_monitor import estimate_forced_charge_rate_percent_per_hour
 
 if TYPE_CHECKING:
@@ -100,6 +101,15 @@ def _build_energy_model_output(
     result_payload["final_pv_forecast_source"] = pv_forecast.source
     optimization_payload = decision.optimization_payload
     cost_payload = decision.cost_optimization_payload
+    meter_evidence: dict[str, Any] | None = None
+    if isinstance(cost_payload, dict):
+        cost_model = cost_payload.get("cost_model")
+        meter_factor = _to_optional_float(cost_model.get("night_grid_meter_factor")) if isinstance(cost_model, dict) else None
+        if meter_factor is not None and meter_factor != 1.0:
+            meter_evidence = night_grid_calibration_evidence(
+                context.billing_rows if context.billing_rows is not None else context.rows,
+                target_date=context.target_date, factor=meter_factor,
+            )
     plan_quality = _build_plan_quality(
         forecast=context.forecast,
         optimization_payload=optimization_payload,
@@ -152,6 +162,7 @@ def _build_energy_model_output(
         daytime_soc_optimization=optimization_payload,
         decision_rationale={
             "night_soc_projection": night_projection,
+            **({"night_grid_meter_calibration": meter_evidence} if meter_evidence is not None else {}),
             **({"battery_response": context.battery_response.to_payload(),
                 "battery_calibration": context.battery_calibration}
                if context.battery_response is not None else {}),
