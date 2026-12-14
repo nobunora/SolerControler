@@ -86,6 +86,8 @@ def prepare_empirical_planning(
         previous = load_previous_battery_calibration(target_date=context.target_date, as_of=as_of) or {}
     cost = apply_financial_contract(_soc_cost_model_from_env(
         battery_round_trip_efficiency=context.coefficients.battery_round_trip_efficiency,
+        target_date=context.target_date,
+        as_of=as_of,
         monthly_day_buy_kwh_before_target=_to_optional_float(night.monthly_day_buy_before_target.get("kwh")) or 0.0,
         expected_rest_of_month_day_buy_kwh=_to_optional_float(night.expected_rest_of_month_day_buy.get("kwh")) or 0.0,
     ), context.target_date)

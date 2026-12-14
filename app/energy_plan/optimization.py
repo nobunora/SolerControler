@@ -14,7 +14,7 @@ from app.energy_plan.energy_model import optimize_target_soc_for_daytime, to_dic
 from app.energy_plan.decision_feedback import load_soc_decision_prior_from_firestore
 from app.energy_plan.financial_contract import apply_financial_contract
 from app.energy_plan.soc_cost import SocCostModel, SocOptimizationRequest, optimize_soc_request, to_plain_dict
-from app.energy_plan.soc_cost import DEFAULT_SIGMA_BUCKETS, ForecastScenario, PvForecastUncertainty, SigmaBucket
+from app.energy_plan.soc_cost import DEFAULT_SIGMA_BUCKETS, TEPCO_NIGHT_GRID_METER_FACTOR, ForecastScenario, PvForecastUncertainty, SigmaBucket
 from app.energy_plan.night_charge_capacity import NIGHT_GRID_LIMIT_KW, simulate_night_charge_capacity
 from app.runtime.forced_charge_monitor import estimate_forced_charge_rate_percent_per_hour
 
@@ -150,6 +150,8 @@ def soc_cost_model_from_env(
     battery_round_trip_efficiency: float,
     monthly_day_buy_kwh_before_target: float = 0.0,
     expected_rest_of_month_day_buy_kwh: float = 0.0,
+    target_date: str | None = None,
+    as_of: datetime | None = None,
 ) -> SocCostModel:
     """Prices intentionally live in one place so the objective is easy to audit."""
 
@@ -199,9 +201,18 @@ def soc_cost_model_from_env(
     tariff_mode = os.getenv("COST_TARIFF_MODE", "night8_tiered").strip().lower() or "night8_tiered"
     if not _env_bool("SOC_TIERED_DAY_BUY_COST_ENABLED", True):
         tariff_mode = "flat"
+    if as_of is not None and as_of.utcoffset() is None:
+        raise ValueError("night-grid calibration as-of time must have a timezone")
+    meter_available = (as_of is not None
+                       and as_of.astimezone(ZoneInfo("Asia/Tokyo")).date() >= date(2026, 12, 14))
     return SocCostModel(
         day_buy_rate_yen_per_kwh=max(0.0, day_rate),
         night_buy_rate_yen_per_kwh=max(0.0, night_rate),
+        # Six complete billing periods: TEPCO / KP-NET night-grid import.
+        # Calibrate billing energy, not battery charge or household load.
+        night_grid_meter_factor=(TEPCO_NIGHT_GRID_METER_FACTOR
+                                 if meter_available and target_date is not None and date.fromisoformat(target_date) >= date(2026, 12, 14)
+                                 else 1.0),
         charge_efficiency=max(0.01, charge_efficiency),
         sell_value_ratio=sell_value_ratio,
         day_buy_penalty_factor=day_buy_penalty,
@@ -280,6 +291,8 @@ def run_current_optimizer(
         uncertainty = apply_uncertainty_floor(pv_forecast.uncertainty)
         cost_model = _soc_cost_model_from_env(
             battery_round_trip_efficiency=context.coefficients.battery_round_trip_efficiency,
+            target_date=context.target_date,
+            as_of=as_of,
             monthly_day_buy_kwh_before_target=(
                 _to_optional_float(night_charge.monthly_day_buy_before_target.get("kwh"))
                 or 0.0
@@ -387,8 +400,16 @@ def run_current_optimizer(
             night_charge_start_offset_hours=elapsed,
         ))
         if optimized is not None:
+            optimized_payload = to_plain_dict(optimized)
+            if cost_model.night_grid_meter_factor == 1.0:
+                saved_model = optimized_payload.get("cost_model")
+                if isinstance(saved_model, dict):
+                    saved_model.pop("night_grid_meter_factor", None)
             cost_payload = {
-                **to_plain_dict(optimized),
+                **optimized_payload,
+                **({"calibrated_night_grid_charge_kwh": cost_model.calibrated_night_grid_kwh(
+                    optimized.required_night_charge_kwh
+                )} if cost_model.night_grid_meter_factor != 1.0 else {}),
                 "objective": cost_model.financial_objective if cost_model.financial_objective != "legacy" else "minimize_night_charge_cost_plus_expected_day_buy_cost_plus_expected_sell_opportunity_loss",
                 "terminal_energy_valuation": {
                     "basis": "deliverable_ac_inventory_at_night_purchase_rate" if context.battery_response is not None else "carried_inventory_at_night_purchase_rate",
@@ -432,6 +453,8 @@ def run_current_optimizer(
                     "sell_risk": optimized.sell_risk,
                     "peak_unmet_penalty_factor": peak_penalty_factor,
                     "export_value_mode": cost_model.export_value_mode,
+                    **({"night_grid_meter_factor": cost_model.night_grid_meter_factor}
+                       if cost_model.night_grid_meter_factor != 1.0 else {}),
                     "sell_revenue_yen_per_kwh": cost_model.sell_revenue_yen_per_kwh,
                     "sell_opportunity_loss_yen_per_kwh": cost_model.sell_opportunity_loss_yen_per_kwh,
                     "tariff_mode": cost_model.tariff_mode,

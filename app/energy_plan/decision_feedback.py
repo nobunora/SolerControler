@@ -87,6 +87,7 @@ def _cost_model_from_plan(plan: dict[str, Any]) -> SocCostModel:
     return SocCostModel(
         day_buy_rate_yen_per_kwh=_finite_float(source.get("day_buy_rate_yen_per_kwh"), 39.10),
         night_buy_rate_yen_per_kwh=_finite_float(source.get("night_buy_rate_yen_per_kwh"), 28.85),
+        night_grid_meter_factor=_finite_float(source.get("night_grid_meter_factor"), 1.0),
         charge_efficiency=max(0.01, _finite_float(source.get("charge_efficiency"), 0.93)),
         sell_value_ratio=_finite_float(source.get("sell_value_ratio"), 0.75),
         day_buy_penalty_factor=_finite_float(source.get("day_buy_penalty_factor"), 1.0),
@@ -155,7 +156,7 @@ def _simulate_actual_day(
     end_soc = 100.0 * energy / capacity_kwh if capacity_kwh > 0.0 else 0.0
     peak_unmet_kwh = max(0.0, peak_target_soc_percent - max_soc) * capacity_kwh / 100.0
     objective_yen = (
-        required_charge_kwh * cost_model.night_buy_rate_yen_per_kwh
+        cost_model.calibrated_night_grid_kwh(required_charge_kwh) * cost_model.night_buy_rate_yen_per_kwh
         + cost_model.day_buy_cost_yen(buy_kwh)
         + sell_kwh * cost_model.sell_opportunity_loss_yen_per_kwh
         + peak_unmet_kwh * max(0.0, peak_unmet_rate_yen_per_kwh)
