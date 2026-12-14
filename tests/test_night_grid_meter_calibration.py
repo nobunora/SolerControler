@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import csv
 
@@ -25,9 +25,14 @@ from app.energy_plan.soc_cost import (
 def test_production_meter_factor_and_legacy_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SOC_EXPORT_CONTRACT_STATUS", "unknown")
     monkeypatch.setenv("SOC_EXPORT_VALUE_MODE", "neutral")
-    model = soc_cost_model_from_env(battery_round_trip_efficiency=1.0, target_date="2026-12-14")
+    model = soc_cost_model_from_env(battery_round_trip_efficiency=1.0, target_date="2026-12-14",
+                                   as_of=datetime(2026, 12, 14, tzinfo=timezone.utc))
     assert model.night_grid_meter_factor == pytest.approx(1.007677107)
     assert soc_cost_model_from_env(battery_round_trip_efficiency=1.0, target_date="2026-12-13").night_grid_meter_factor == 1.0
+    assert soc_cost_model_from_env(
+        battery_round_trip_efficiency=1.0, target_date="2026-12-14",
+        as_of=datetime(2026, 12, 13, 14, tzinfo=timezone.utc),
+    ).night_grid_meter_factor == 1.0
     old = _cost_model_from_plan({})
     assert old.night_grid_meter_factor == 1.0
     replay = _cost_model_from_plan({"daytime_soc_optimization": {"cost_model": {
@@ -53,7 +58,8 @@ def test_raw_csv_night_grid_produces_auditable_billing_energy(
                              1.0 if stamp.hour < 7 or stamp.hour == 23 else 2.0, 0.0])
     original = path.read_bytes()
     rows = _read_rows([path])
-    model = soc_cost_model_from_env(battery_round_trip_efficiency=1.0, target_date="2026-12-15")
+    model = soc_cost_model_from_env(battery_round_trip_efficiency=1.0, target_date="2026-12-15",
+                                   as_of=datetime(2026, 12, 14, tzinfo=timezone.utc))
     evidence = night_grid_calibration_evidence(rows, target_date="2026-12-15", factor=model.night_grid_meter_factor)
     assert evidence["status"] == "ready"
     assert evidence["sample_count"] == 30 * 16
@@ -62,6 +68,29 @@ def test_raw_csv_night_grid_produces_auditable_billing_energy(
     assert path.read_bytes() == original
     assert sum(float(row["buy"]) for row in rows if 7 <= row["dt"].hour < 23) == pytest.approx(30 * 32 * 2)
     assert night_grid_calibration_evidence(rows[:-1], target_date="2026-12-15", factor=model.night_grid_meter_factor)["status"] == "unavailable"
+
+
+def test_meter_evidence_uses_last_closed_period_during_early_forecast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "14")
+    path = tmp_path / "meter.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["年月日", "時刻", "買電電力量[kWh]", "売電電力量[kWh]"])
+        start = datetime(2026, 10, 15)
+        for slot in range(31 * 48):
+            stamp = start + timedelta(minutes=30 * slot)
+            writer.writerow([stamp.strftime("%Y/%m/%d"), stamp.strftime("%H:%M"), 1.0, 0.0])
+    evidence = night_grid_calibration_evidence(
+        _read_rows([path]), target_date="2026-12-15", factor=TEPCO_NIGHT_GRID_METER_FACTOR,
+        as_of=datetime(2026, 12, 14, 10),
+    )
+    assert evidence["status"] == "ready"
+    assert evidence["previous_period_not_closed"] is True
+    assert evidence["period_start"] == "2026-10-15"
+    assert evidence["period_end"] == "2026-11-14"
+    assert evidence["raw_kwh"] == pytest.approx(31 * 16)
 
 
 @pytest.mark.parametrize("capacity_model", [False, True])

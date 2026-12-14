@@ -151,6 +151,7 @@ def soc_cost_model_from_env(
     monthly_day_buy_kwh_before_target: float = 0.0,
     expected_rest_of_month_day_buy_kwh: float = 0.0,
     target_date: str | None = None,
+    as_of: datetime | None = None,
 ) -> SocCostModel:
     """Prices intentionally live in one place so the objective is easy to audit."""
 
@@ -200,13 +201,17 @@ def soc_cost_model_from_env(
     tariff_mode = os.getenv("COST_TARIFF_MODE", "night8_tiered").strip().lower() or "night8_tiered"
     if not _env_bool("SOC_TIERED_DAY_BUY_COST_ENABLED", True):
         tariff_mode = "flat"
+    if as_of is not None and as_of.utcoffset() is None:
+        raise ValueError("night-grid calibration as-of time must have a timezone")
+    meter_available = (as_of is not None
+                       and as_of.astimezone(ZoneInfo("Asia/Tokyo")).date() >= date(2026, 12, 14))
     return SocCostModel(
         day_buy_rate_yen_per_kwh=max(0.0, day_rate),
         night_buy_rate_yen_per_kwh=max(0.0, night_rate),
         # Six complete billing periods: TEPCO / KP-NET night-grid import.
         # Calibrate billing energy, not battery charge or household load.
         night_grid_meter_factor=(TEPCO_NIGHT_GRID_METER_FACTOR
-                                 if target_date is not None and date.fromisoformat(target_date) >= date(2026, 12, 14)
+                                 if meter_available and target_date is not None and date.fromisoformat(target_date) >= date(2026, 12, 14)
                                  else 1.0),
         charge_efficiency=max(0.01, charge_efficiency),
         sell_value_ratio=sell_value_ratio,
@@ -287,6 +292,7 @@ def run_current_optimizer(
         cost_model = _soc_cost_model_from_env(
             battery_round_trip_efficiency=context.coefficients.battery_round_trip_efficiency,
             target_date=context.target_date,
+            as_of=as_of,
             monthly_day_buy_kwh_before_target=(
                 _to_optional_float(night_charge.monthly_day_buy_before_target.get("kwh"))
                 or 0.0

@@ -32,11 +32,15 @@ MONITORING_METADATA_FIELDS = (
 
 def night_grid_calibration_evidence(
     rows: list[dict[str, Any]], *, target_date: str, factor: float,
+    as_of: datetime | None = None,
 ) -> dict[str, Any]:
     """Keep original rows intact and audit a complete previous billing period."""
     if not math.isfinite(factor) or factor <= 0:
         raise ValueError("night-grid meter factor must be finite and positive")
     start, end, _ = previous_billing_period_for_target(date.fromisoformat(target_date))
+    period_not_closed = as_of is not None and end >= as_of.date()
+    if period_not_closed:
+        start, end, _ = previous_billing_period_for_target(start)
     expected_days = (end - start).days + 1
     samples: dict[tuple[date, int, int], float] = {}
     invalid = False
@@ -57,6 +61,7 @@ def night_grid_calibration_evidence(
         "period_start": start.isoformat(), "period_end": end.isoformat(),
         "factor": factor, "sample_count": len(samples), "expected_sample_count": expected,
         "basis": "original_night_grid_import", "raw_kwh": None, "calibrated_kwh": None,
+        "previous_period_not_closed": period_not_closed,
         "status": "unavailable",
     }
     if invalid or len(samples) != expected:

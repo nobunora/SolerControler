@@ -109,6 +109,7 @@ def _build_energy_model_output(
             meter_evidence = night_grid_calibration_evidence(
                 context.billing_rows if context.billing_rows is not None else context.rows,
                 target_date=context.target_date, factor=meter_factor,
+                as_of=datetime.now(ZoneInfo(context.config.timezone)),
             )
     plan_quality = _build_plan_quality(
         forecast=context.forecast,
