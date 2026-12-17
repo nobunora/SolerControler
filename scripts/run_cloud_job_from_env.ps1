@@ -51,9 +51,12 @@ if ($SocCycleProbe) {
     $probeFinishJst = $nowJst.AddSeconds(840)
     $sameDay = $probeFinishJst.Date -eq $nowJst.Date
     $daytime = ($nowJst.Hour * 60 + $nowJst.Minute) -ge 435 -and ($probeFinishJst.Hour * 60 + $probeFinishJst.Minute) -lt 1350
-    $earlyNight = $SocCycleEarlyNightAuthorized -and ($nowJst.Hour * 60 + $nowJst.Minute) -lt 150 -and ($probeFinishJst.Hour * 60 + $probeFinishJst.Minute) -lt 150
+    $nightScheduleJson = python -m app.runtime.night_soc_time_contract
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve the night charge schedule.' }
+    $forecastMinute = ($nightScheduleJson | ConvertFrom-Json).forecast_minutes
+    $earlyNight = $SocCycleEarlyNightAuthorized -and ($nowJst.Hour * 60 + $nowJst.Minute) -lt $forecastMinute -and ($probeFinishJst.Hour * 60 + $probeFinishJst.Minute) -lt $forecastMinute
     if (-not $sameDay -or -not ($daytime -or $earlyNight)) {
-        throw 'SOC cycle and restoration must fit daytime or the explicitly authorized pre-02:30 window.'
+        throw 'SOC cycle and restoration must fit daytime or the explicitly authorized window before the forecast.'
     }
     $described = @{}
     foreach ($name in @('solar-battery-23', 'solar-battery-03', 'solar-battery-07', $jobName)) {

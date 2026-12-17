@@ -206,3 +206,11 @@ def test_csv_night_buy_calibration_is_recorded_in_generated_plan(runtime_inputs,
     assert evidence["raw_kwh"] == pytest.approx(480.0)
     assert evidence["calibrated_kwh"] == pytest.approx(480.0 * factor)
     assert path.read_bytes() == original
+
+@pytest.fixture(autouse=True)
+def historical_three_am_schedule(monkeypatch):
+    from datetime import time
+
+    from app.runtime import night_soc_time_contract as timing
+
+    monkeypatch.setattr(timing, "NIGHT_CHARGE_START", time(3))

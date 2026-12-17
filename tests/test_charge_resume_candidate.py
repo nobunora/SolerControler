@@ -62,7 +62,7 @@ def test_invalid_inputs_are_not_silently_clamped(field, value):
         reservation(**{field: value})
 
 
-@pytest.mark.parametrize("now", [START.replace(hour=2), CUTOFF, CUTOFF + timedelta(seconds=1)])
+@pytest.mark.parametrize("now", [CUTOFF, CUTOFF + timedelta(seconds=1)])
 def test_no_new_handoff_outside_start_window(now):
     assert reservation(now=now) is None
 

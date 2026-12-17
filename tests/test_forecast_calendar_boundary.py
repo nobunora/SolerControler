@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -37,10 +37,12 @@ def test_forecast_date_rejects_ambiguous_timezone():
 
 
 def test_late_generation_preserves_the_upcoming_night_charge_opportunity():
+    from app.runtime import night_soc_time_contract as timing
+
     now = datetime.fromisoformat("2026-12-05T23:39:38+09:00")
     def project(day):
-        start = datetime.combine(day, time(3), tzinfo=ZoneInfo("Asia/Tokyo"))
-        elapsed = min(3.75, max(0.0, (now - start).total_seconds() / 3600))
+        start = datetime.combine(day, timing.NIGHT_CHARGE_START, tzinfo=ZoneInfo("Asia/Tokyo"))
+        elapsed = max(0.0, (now - start).total_seconds() / 3600)
         return simulate_night_charge_capacity(
             initial_soc_percent=0, target_soc_percent=86, rate_percent_per_hour=30,
             charge_soc_per_kwh=10, hourly_load_kwh={h: 1 for h in range(24)},

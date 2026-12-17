@@ -354,7 +354,7 @@ $jobDeployArgs = @{
     SkipCapacityCheck = $true
     SkipIamSetup = $true
     SkipSecretSetup = $true
-    SkipSchedulerDeploy = ($resolvedScope -eq 'control-readonly')
+    SkipSchedulerDeploy = ($resolvedScope -in @('control-readonly', 'forecast'))
     SkipLegacyResourceCleanup = ($resolvedScope -eq 'control-readonly')
     SkipArtifactPrune = ($resolvedScope -eq 'control-readonly')
 }

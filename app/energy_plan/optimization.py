@@ -15,8 +15,9 @@ from app.energy_plan.decision_feedback import load_soc_decision_prior_from_fires
 from app.energy_plan.financial_contract import apply_financial_contract
 from app.energy_plan.soc_cost import SocCostModel, SocOptimizationRequest, optimize_soc_request, to_plain_dict
 from app.energy_plan.soc_cost import DEFAULT_SIGMA_BUCKETS, TEPCO_NIGHT_GRID_METER_FACTOR, ForecastScenario, PvForecastUncertainty, SigmaBucket
-from app.energy_plan.night_charge_capacity import NIGHT_GRID_LIMIT_KW, simulate_night_charge_capacity
+from app.energy_plan.night_charge_capacity import NIGHT_GRID_LIMIT_KW, first_half_load_shares, simulate_night_charge_capacity
 from app.runtime.forced_charge_monitor import estimate_forced_charge_rate_percent_per_hour
+from app.runtime import night_soc_time_contract as timing
 
 if TYPE_CHECKING:
     from app.energy_plan.soc_constraints import SocConstraintSet
@@ -277,13 +278,18 @@ def run_current_optimizer(
     if night_rate is None or night_rate <= 0:
         raise ValueError("night charging rate is unavailable")
     night_coefficient = context.coefficients.soc_per_kwh_charge
+    load_shares = first_half_load_shares(context.rows, target_date=context.target_date)
     elapsed = 0.0
+    legacy_elapsed = 0.0
     if as_of is not None:
         if as_of.utcoffset() is None:
             raise ValueError("night charging planning time must have a timezone")
         zone = ZoneInfo(context.config.timezone)
-        start = datetime.combine(date.fromisoformat(context.target_date), time(hour=3), tzinfo=zone)
-        elapsed = min(3.75, max(0.0, (as_of.astimezone(zone) - start).total_seconds() / 3600))
+        target_day = date.fromisoformat(context.target_date)
+        start = datetime.combine(target_day, timing.NIGHT_CHARGE_START, tzinfo=zone)
+        cutoff = datetime.combine(target_day, timing.FORCED_MONITOR_CUTOFF, tzinfo=zone)
+        elapsed = max(0.0, (min(as_of, cutoff) - start).total_seconds() / 3600)
+        legacy_elapsed = max(0.0, (min(as_of, cutoff) - datetime.combine(target_day, time(3), tzinfo=zone)).total_seconds() / 3600)
     result_payload = dict(night_charge.result_payload)
     optimization_payload: dict[str, object] | None = None
     cost_payload: dict[str, object] | None = None
@@ -398,6 +404,7 @@ def run_current_optimizer(
             night_grid_limit_kw=NIGHT_GRID_LIMIT_KW,
             night_charge_soc_per_kwh=night_coefficient,
             night_charge_start_offset_hours=elapsed,
+            first_half_shares=load_shares,
         ))
         if optimized is not None:
             optimized_payload = to_plain_dict(optimized)
@@ -434,8 +441,8 @@ def run_current_optimizer(
                 },
                 "max_target_soc_percent_after_guards": cost_max_soc,
                 "night_grid_capacity": {"grid_limit_kw_assuming_unity_power_factor": NIGHT_GRID_LIMIT_KW,
-                                        "forecast_basis": "hourly_average_load_and_pv",
-                                        "elapsed_hours_after_03": elapsed,
+                                        "forecast_basis": "hourly_forecast_with_optional_historical_half_hour_load_shape",
+                                        "elapsed_hours_after_03": legacy_elapsed,
                                         "pv_opportunity_cost": "existing_export_value_contract",
                                         "initial_soc_source": "existing_planner_input_not_realtime_api"},
                 "forecast_correction": pv_forecast.correction.get("rationale", {}),
@@ -548,14 +555,15 @@ def run_current_optimizer(
             hourly_load_kwh=pv_forecast.hourly_load_kwh, hourly_pv_kwh=pv_forecast.hourly_pv_kwh,
             battery_response=context.battery_response,
             start_offset_hours=elapsed,
+            first_half_shares=load_shares,
         )
         result_payload["expected_morning_soc_percent"] = schedule.end_soc_percent
         result_payload["required_night_charge_kwh"] = schedule.charge_kwh
         if optimization_payload is not None:
             optimization_payload["night_grid_capacity"] = {
                 "grid_limit_kw_assuming_unity_power_factor": NIGHT_GRID_LIMIT_KW,
-                "forecast_basis": "hourly_average_load_and_pv",
-                "elapsed_hours_after_03": elapsed,
+                "forecast_basis": "hourly_forecast_with_optional_historical_half_hour_load_shape",
+                "elapsed_hours_after_03": legacy_elapsed,
                 "initial_soc_source": "existing_planner_input_not_realtime_api",
                 "target_soc_before_capacity_limit": legacy.result.target_soc_7_percent if legacy.result else None,
                 "expected_morning_soc_percent": schedule.end_soc_percent,

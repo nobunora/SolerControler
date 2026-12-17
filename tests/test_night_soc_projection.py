@@ -146,3 +146,11 @@ def test_saved_night_values_reach_hourly_and_immutable_snapshot_without_recalcul
     assert snapshots[3]["forecast_grid_charge_kwh"] == 3.684
     data["decision_rationale"]["night_soc_projection"]["target_date"] = "2026-10-16"
     assert "forecast_soc_percent" not in extract_hourly_forecast_from_plan(data)[4]
+
+@pytest.fixture(autouse=True)
+def historical_three_am_schedule(monkeypatch):
+    from datetime import time
+
+    from app.runtime import night_soc_time_contract as timing
+
+    monkeypatch.setattr(timing, "NIGHT_CHARGE_START", time(3))

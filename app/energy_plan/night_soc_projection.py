@@ -7,7 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.parsing.numbers import to_float
-from app.runtime.night_soc_time_contract import FORCED_MONITOR_CUTOFF
+from app.runtime import night_soc_time_contract as timing
 from app.energy_plan.battery_response import BatterySocResponse
 from app.energy_plan.night_charge_capacity import NIGHT_GRID_LIMIT_KW, simulate_night_charge_capacity
 from app.domain.measurement_time import CSV_TIME_BASIS, csv_soc_effective_at
@@ -19,7 +19,7 @@ def latest_night_soc_observation(
     """Choose a standby observation by its effective time, including valid zero."""
     zone = ZoneInfo(timezone_name)
     midnight = datetime.combine(datetime.fromisoformat(target_date).date(), time(), tzinfo=zone)
-    start = midnight + timedelta(hours=3)
+    start = datetime.combine(midnight.date(), timing.NIGHT_CHARGE_START, tzinfo=zone)
     generated = generated_at.astimezone(zone)
     observations: list[tuple[datetime, float]] = []
     for row in rows:
@@ -39,23 +39,24 @@ def build_night_soc_projection(
     battery_response: BatterySocResponse | None = None,
     hourly_load_kwh: dict[int, float] | None = None,
     hourly_pv_kwh: dict[int, float] | None = None,
+    first_half_shares: dict[int, float] | None = None,
 ) -> dict[str, Any]:
     """Use the same forced-charge rate and cutoff as the 03 monitor.
 
     Standby is modelled as constant SOC. Only observations from the current
-    standby window (23:00 until 03:00) can anchor a forecast because the
+    standby window can anchor a forecast because the
     controller owns standby throughout that window; missing values are not zero.
     A daytime rerun must not manufacture a forecast of the past night.
     """
     zone = ZoneInfo(timezone_name)
     midnight = datetime.combine(datetime.fromisoformat(target_date).date(), time(), tzinfo=zone)
-    start = midnight + timedelta(hours=3)
-    cutoff = datetime.combine(midnight.date(), FORCED_MONITOR_CUTOFF, tzinfo=zone)
+    start = datetime.combine(midnight.date(), timing.NIGHT_CHARGE_START, tzinfo=zone)
+    cutoff = datetime.combine(midnight.date(), timing.FORCED_MONITOR_CUTOFF, tzinfo=zone)
     generated = generated_at.astimezone(zone)
     projection: dict[str, Any] = {
         "schema_version": 1, "status": "unavailable", "target_date": target_date,
-        "generated_at": generated.isoformat(), "charge_start_time": "03:00",
-        "charge_end_time": FORCED_MONITOR_CUTOFF.strftime("%H:%M"),
+        "generated_at": generated.isoformat(), "charge_start_time": start.strftime("%H:%M"),
+        "charge_end_time": cutoff.strftime("%H:%M"),
         "charge_rate": rate_info, "standby_model": "constant_soc_no_parasitic_load",
         "hourly_soc_percent": {}, "hourly_grid_charge_kwh": {},
     }
@@ -84,6 +85,7 @@ def build_night_soc_projection(
                 rate_percent_per_hour=rate, charge_soc_per_kwh=charge_coefficient,
                 hourly_load_kwh=hourly_load_kwh, hourly_pv_kwh=hourly_pv_kwh,
                 battery_response=battery_response,
+                first_half_shares=first_half_shares,
             )
         except ValueError:
             return {**projection, "reason": "invalid_night_power_forecast"}
@@ -91,9 +93,11 @@ def build_night_soc_projection(
         hourly_soc = {str(hour): round(schedule.hourly_soc.get(hour, initial_soc), 4)
                       for hour in range(7) if midnight + timedelta(hours=hour) >= forecast_start}
         hourly_charge = {str(hour): round(schedule.hourly_charge_kwh.get(hour, 0.0), 4)
-                         for hour in range(7) if midnight + timedelta(hours=hour) >= forecast_start}
+                         for hour in range(7) if midnight + timedelta(hours=hour) >= forecast_start
+                         or schedule.hourly_charge_kwh.get(hour, 0.0) > 0}
         hourly_pv_charge = {str(hour): round(schedule.hourly_pv_charge_kwh.get(hour, 0.0), 4)
-                            for hour in range(7) if midnight + timedelta(hours=hour) >= forecast_start}
+                            for hour in range(7) if midnight + timedelta(hours=hour) >= forecast_start
+                            or schedule.hourly_pv_charge_kwh.get(hour, 0.0) > 0}
         reached_at = start + timedelta(hours=schedule.reached_offset_hours) if schedule.reached_offset_hours is not None else None
         return {**projection, "status": "ready", "reason": None,
                 "initial_soc_percent": initial_soc, "initial_soc_observed_at": observed_at.isoformat(),
@@ -120,9 +124,9 @@ def build_night_soc_projection(
     if charge_coefficient is not None and math.isfinite(charge_coefficient) and charge_coefficient > 0:
         for hour in range(7):
             interval_start = midnight + timedelta(hours=hour)
-            if interval_start < forecast_start:
-                continue
             gain = soc_at(interval_start + timedelta(hours=1)) - soc_at(interval_start)
+            if interval_start < forecast_start and gain <= 0:
+                continue
             coefficient = battery_response.charge_coefficient(hour) if battery_response is not None else charge_coefficient
             hourly_charge[str(hour)] = round(gain / coefficient, 4)
     return {

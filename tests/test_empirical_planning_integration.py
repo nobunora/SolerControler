@@ -81,3 +81,11 @@ def test_nonfinite_night_rate_rejected_instead_of_nonterminating_replay():
     with pytest.raises(ValueError):
         night_charge_ac_kwh(initial_soc=0, target_soc=100,
             response=BatterySocResponse(10, 12), percent_per_hour=float("nan"))
+
+@pytest.fixture(autouse=True)
+def historical_three_am_schedule(monkeypatch):
+    from datetime import time
+
+    from app.runtime import night_soc_time_contract as timing
+
+    monkeypatch.setattr(timing, "NIGHT_CHARGE_START", time(3))

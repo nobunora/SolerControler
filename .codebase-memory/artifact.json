@@ -1,12 +1,12 @@
 {
     "schema_version": 2,
-    "commit": "ceb02dd7a9a8dc5d97d5556fade06f855af39b89",
-    "indexed_at": "2026-11-21T21:45:25Z",
-    "project": "solar-resilience-release-20261118",
-    "nodes": 8928,
-    "edges": 36711,
-    "original_size": 32702464,
-    "compressed_size": 5630560,
-    "compression_level": 9,
+    "commit": "c4093c4164d9fdeb18a05fb4f3fd947776e214a6",
+    "indexed_at": "2026-12-17T03:13:43Z",
+    "project": "C-VSC-SolerControler",
+    "nodes": 9167,
+    "edges": 37874,
+    "original_size": 40828928,
+    "compressed_size": 7855283,
+    "compression_level": 3,
     "reconcile_basis": "git-clean-head"
 }

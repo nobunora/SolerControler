@@ -86,7 +86,7 @@ foreach($pipeline in $pipelines){. ([scriptblock]::Create($pipeline.Extent.Text)
 
 
 @pytest.mark.parametrize('clock,override,accepted', [
-    ('03:05', False, False), ('03:05', True, False), ('03:15', True, True),
+    ('02:05', False, False), ('02:05', True, False), ('02:15', True, True),
     ('03:20', False, False), ('06:44', True, True), ('06:45', True, False),
     ('07:14', True, False), ('07:15', False, True), ('22:29', False, True),
     ('22:30', True, False), ('23:14', True, False), ('23:15', True, True),
@@ -171,6 +171,47 @@ def test_active_or_unknown_control_owner_blocks_both_wrappers(tmp_path, script, 
     result = invoke_guard(tmp_path, script, function,
                           {'Job': 'solar-battery-03', 'Rows': [{'status': status}]})
     assert (result.returncode == 0) is accepted, result.stderr
+
+
+def test_night_schedule_updates_only_drift_and_readback_never_writes(tmp_path):
+    pwsh = shutil.which('pwsh')
+    if not pwsh:
+        pytest.skip('PowerShell is required for the production schedule wrapper')
+    driver = tmp_path / 'schedule.ps1'
+    driver.write_text('''param([string]$Source)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$tokens=$null;$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'Source parse failed'}
+$definition=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Sync-NightSchedule'},$true)
+. ([scriptblock]::Create($definition.Extent.Text))
+$project='fixture';$region='fixture';$nightSchedule=python -m app.runtime.night_soc_time_contract | ConvertFrom-Json
+$script:timeout=14100
+$crons=@{'solar-forecast-daily-0230'=$nightSchedule.forecast_cron; 'solar-battery-run-03'='0 3 * * *'}
+$writes=[Collections.Generic.List[string]]::new()
+function Get-RequiredProductionEnv([string]$Name){return 'fixture'}
+function Invoke-Cloud([string[]]$Arguments){
+ if($Arguments[0] -eq 'run'){
+  if($Arguments[2] -eq 'update'){$writes.Add('timeout');$script:timeout=[int]$Arguments[-1];return}
+  return (@{spec=@{template=@{spec=@{template=@{spec=@{timeoutSeconds=$script:timeout}}}}}} | ConvertTo-Json -Depth 10)
+ }
+ if($Arguments[2] -eq 'update'){$writes.Add($Arguments[4]);$crons[$Arguments[4]]=$Arguments[-1];return}
+ $name=$Arguments[3]
+ $target=if($name -eq 'solar-battery-run-03'){'solar-battery-03'}else{'solar-forecast-daily'}
+ return (@{schedule=$crons[$name];timeZone='Asia/Tokyo';state='ENABLED';httpTarget=@{uri="https://run.googleapis.com/v2/projects/fixture/locations/fixture/jobs/${target}:run"}} | ConvertTo-Json)
+}
+try {Sync-NightSchedule -VerifyOnly; throw 'Expected mismatch'} catch {if($_.Exception.Message -ne 'Night Job timeout readback mismatch.'){throw}}
+if($writes.Count){throw 'Readback mutated production state'}
+Sync-NightSchedule
+Sync-NightSchedule -VerifyOnly
+Sync-NightSchedule
+ConvertTo-Json -InputObject @($writes) -Compress
+''', encoding='utf-8')
+    result = subprocess.run([pwsh, '-NoProfile', '-File', str(driver), str(ROOT / 'scripts/deploy_separated_runtime.ps1')],
+                            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ['timeout', 'solar-battery-run-03']
 
 
 @pytest.mark.parametrize('failure', [None, 'no_new', 'capacity', 'soc', 'original', 'identity', 'required', 'parity'])

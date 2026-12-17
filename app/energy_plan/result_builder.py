@@ -16,6 +16,7 @@ from app.energy_plan.plan_quality import _build_plan_quality, _candidate_reason_
 from app.energy_plan.soc_constraints import SocConstraintSet, active_constraint_names as _active_constraint_names
 from app.energy_plan.soc_cost import to_plain_dict
 from app.energy_plan.night_soc_projection import build_night_soc_projection
+from app.energy_plan.night_charge_capacity import first_half_load_shares
 from app.energy_plan.monitoring_history import night_grid_calibration_evidence
 from app.runtime.forced_charge_monitor import estimate_forced_charge_rate_percent_per_hour
 
@@ -141,6 +142,7 @@ def _build_energy_model_output(
         battery_response=context.battery_response,
         hourly_load_kwh=pv_forecast.hourly_load_kwh,
         hourly_pv_kwh=pv_forecast.hourly_pv_kwh,
+        first_half_shares=first_half_load_shares(context.rows, target_date=context.target_date),
     )
     if night_projection.get("status") == "ready" and result_payload.get("expected_morning_soc_percent") is not None:
         expected = float(result_payload["expected_morning_soc_percent"])

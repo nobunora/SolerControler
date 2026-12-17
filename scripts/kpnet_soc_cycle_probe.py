@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from app.runtime.night_soc_time_contract import forecast_start_minutes
 import hashlib
 import json
 import math
@@ -57,7 +58,7 @@ def probe_window_allowed(now: datetime, *, early_night_authorized: bool = False)
     if finish.date() != now.date():
         return False
     return (7 * 60 + 15 <= start_minute and finish_minute < 22 * 60 + 30) or (
-        early_night_authorized and start_minute < 2 * 60 + 30 and finish_minute < 2 * 60 + 30)
+        early_night_authorized and start_minute < forecast_start_minutes() and finish_minute < forecast_start_minutes())
 
 
 def run_soc_cycle_probe() -> dict[str, object]:
@@ -66,7 +67,7 @@ def run_soc_cycle_probe() -> dict[str, object]:
     now = datetime.now(ZoneInfo("Asia/Tokyo"))
     early_night_authorized = os.getenv("SOC_CYCLE_PROBE_EARLY_NIGHT_AUTHORIZED") == "true"
     if not probe_window_allowed(now, early_night_authorized=early_night_authorized):
-        raise RuntimeError("SOC probe and restoration must fit the daytime or explicitly authorized pre-02:30 window")
+        raise RuntimeError("SOC probe and restoration must fit daytime or the explicitly authorized window before the forecast")
     cfg = KpNetConfig.from_env()
     if cfg.dry_run:
         raise RuntimeError("SOC cycle acceptance requires a live execution")
