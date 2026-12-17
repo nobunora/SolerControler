@@ -13,6 +13,7 @@ from app.runtime.charge_resume_policy import (
     FIRST_NIGHT_CHECK_SECONDS, MIN_HANDOFF_SECONDS, WAKE_SOC_FRACTION, adaptive_night_duration, reserve_time,
 )
 from app.runtime.night_soc_time_contract import FORCED_MONITOR_CUTOFF
+from app.runtime import night_soc_time_contract as timing
 
 
 def dispatch_resume(
@@ -103,7 +104,7 @@ def dispatch_from_env(*, now: datetime, initial_soc: float, target_soc: float, p
         if origin.utcoffset() is None:
             raise ValueError("invalid charge origin")
         origin = origin.astimezone(now.tzinfo)
-        if origin.date() != now.date() or origin.hour < 3:
+        if origin.date() != now.date() or (charge_started_at is None and origin.time() < timing.NIGHT_CHARGE_START):
             raise ValueError("invalid charge origin")
         start_soc = initial_soc if charge_start_soc is None else charge_start_soc
         elapsed = (reference - origin).total_seconds()

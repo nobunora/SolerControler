@@ -54,7 +54,10 @@ $roles = [ordered]@{
     control = "$region-docker.pkg.dev/$project/$runnerRepo/${runnerName}-control"
     web = "$region-docker.pkg.dev/$project/$webRepo/$webName"
 }
-$stageNames = @('preflight', 'parity', 'inventory', 'build', 'planner', 'calculation', 'soc_api_credentials', 'control', 'web', 'smoke', 'drive_backup', 'verification')
+$nightScheduleJson = python -m app.runtime.night_soc_time_contract
+if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve the night charge schedule.' }
+$nightSchedule = $nightScheduleJson | ConvertFrom-Json
+$stageNames = @('preflight', 'parity', 'inventory', 'build', 'planner', 'calculation', 'soc_api_credentials', 'control', 'night_schedule', 'web', 'smoke', 'drive_backup', 'verification')
 if ($Resume) {
     $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json -AsHashtable
     if ($state.repository_commit -ne $commit -or $state.kind -ne 'separated_runtime_deployment') {
@@ -287,11 +290,49 @@ Invoke-Stage 'control' {
     $tokyo = [TimeZoneInfo]::FindSystemTimeZoneById('Tokyo Standard Time')
     $ownerNow = [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $tokyo)
     $ownerMinutes = $ownerNow.Hour * 60 + $ownerNow.Minute
-    if (($ownerMinutes -ge 165 -and $ownerMinutes -lt 195) -or ($ownerMinutes -ge 405 -and $ownerMinutes -lt 435) -or
+    if (($ownerMinutes -ge ($nightSchedule.start_minutes - 15) -and $ownerMinutes -lt ($nightSchedule.start_minutes + 15)) -or ($ownerMinutes -ge 405 -and $ownerMinutes -lt 435) -or
         ($ownerMinutes -ge 1350 -and $ownerMinutes -lt 1395)) { throw 'Control stage is forbidden during a scheduled owner transition.' }
     foreach ($job in @('solar-battery-23', 'solar-battery-03', 'solar-battery-07', 'solar-battery-settings-roundtrip')) { Assert-Idle $job }
     & (Join-Path $PSScriptRoot 'deploy_control_jobs_image_only.ps1') -ExpectedCommit $commit -SkipBuild -SeparatedRuntime `
         -AllowOutOfWindowLiveProbe:$AllowOutOfWindowLiveProbe
+}
+function Sync-NightSchedule([switch]$VerifyOnly) {
+    $schedulerRegion = Get-RequiredProductionEnv 'GCP_SCHEDULER_REGION'
+    $jobs = @(
+        @{ name = 'solar-forecast-daily-0230'; target = 'solar-forecast-daily'; cron = $nightSchedule.forecast_cron },
+        @{ name = 'solar-battery-run-03'; target = 'solar-battery-03'; cron = $nightSchedule.control_cron }
+    )
+    foreach ($entry in $jobs) {
+        $argsForScheduler = @($entry.name, '--location', $schedulerRegion, '--project', $project)
+        $scheduler = Invoke-Cloud (@('scheduler', 'jobs', 'describe') + $argsForScheduler + '--format=json') | ConvertFrom-Json -AsHashtable
+        if ($scheduler.timeZone -ne 'Asia/Tokyo' -or $scheduler.state -ne 'ENABLED' -or
+            $scheduler.httpTarget.uri -ne "https://run.googleapis.com/v2/projects/$project/locations/$region/jobs/$($entry.target):run") {
+            throw 'Night Scheduler identity, timezone or enabled state differs from the existing contract.'
+        }
+        $entry.currentCron = $scheduler.schedule
+    }
+    $job = Invoke-Cloud @('run', 'jobs', 'describe', 'solar-battery-03', '--region', $region, '--project', $project, '--format=json') | ConvertFrom-Json -AsHashtable
+    if ([int]$job.spec.template.spec.template.spec.timeoutSeconds -ne $nightSchedule.control_timeout_seconds) {
+        if ($VerifyOnly) { throw 'Night Job timeout readback mismatch.' }
+        Invoke-Cloud @('run', 'jobs', 'update', 'solar-battery-03', '--region', $region, '--project', $project,
+            '--task-timeout', [string]$nightSchedule.control_timeout_seconds) | Out-Null
+    }
+    foreach ($entry in $jobs) {
+        if ($entry.currentCron -ne $entry.cron) {
+            if ($VerifyOnly) { throw 'Night Scheduler cron readback mismatch.' }
+            Invoke-Cloud @('scheduler', 'jobs', 'update', 'http', $entry.name, '--location', $schedulerRegion,
+                '--project', $project, '--schedule', $entry.cron) | Out-Null
+        }
+    }
+}
+Invoke-Stage 'night_schedule' {
+    $jst = [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, [TimeZoneInfo]::FindSystemTimeZoneById('Tokyo Standard Time'))
+    if (($jst.Hour * 60 + $jst.Minute) -lt 435 -or ($jst.Hour * 60 + $jst.Minute) -ge 1350) {
+        throw 'Night schedule changes must use the existing daytime release window.'
+    }
+    foreach ($job in @('solar-forecast-daily', 'solar-battery-03')) { Assert-Idle $job }
+    Sync-NightSchedule
+    Sync-NightSchedule -VerifyOnly
 }
 Invoke-Stage 'web' {
     Invoke-Cloud @('run', 'services', 'update', $webService, '--region', $region, '--project', $project,
@@ -304,6 +345,7 @@ Invoke-Stage 'drive_backup' {
     & (Join-Path $PSScriptRoot 'run_drive_backup_cloud_from_env.ps1') -SeparatedRuntime
 }
 Invoke-Stage 'verification' {
+    Sync-NightSchedule -VerifyOnly
     foreach ($pair in @(@('solar-forecast-daily', 'planner'), @('solar-drive-backup', 'planner'),
                        @('solar-battery-23', 'control'), @('solar-battery-03', 'control'),
                        @('solar-battery-07', 'control'), @('solar-battery-settings-roundtrip', 'control'))) {

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.runtime import cloud_job
+from app.runtime import cloud_job, night_soc_time_contract as timing
 from app.runtime.charge_resume_dispatch import dispatch_from_env
 from app.runtime.night_soc_time_contract import (
     may_start_final_standby, must_stop_forced_monitoring, seconds_until_control_cutoff,
@@ -76,8 +76,15 @@ def run_resume(request: str, *, store: Any = None, clock: Any = None, device_por
     payload = json.loads(request)
     if not isinstance(payload, dict) or payload.get("date") != now.date().isoformat():
         raise ValueError("resume request date mismatch")
-    if now.hour < 3 or seconds_until_control_cutoff(now) <= 0:
+    if seconds_until_control_cutoff(now) <= 0:
         return
+    if now.time() < timing.NIGHT_CHARGE_START:
+        try:
+            started = datetime.fromisoformat(payload.get("charge_started_at") or "")
+        except (TypeError, ValueError):
+            return
+        if started.utcoffset() is None or started.astimezone(now.tzinfo).date() != now.date() or started > now:
+            return
     if not may_start_final_standby(now):
         return
     if must_stop_forced_monitoring(now):

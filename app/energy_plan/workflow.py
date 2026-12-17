@@ -893,9 +893,10 @@ def _load_execution_context(
     # timestamp is still in the future. The saved night path uses this same
     # observation rule; control continues to use the realtime SOC API.
     from app.energy_plan.night_soc_projection import latest_night_soc_observation
+    from app.runtime import night_soc_time_contract as timing
     zone = ZoneInfo(config.timezone)
     planning_at = datetime.now(zone)
-    target_start = datetime.combine(date.fromisoformat(target_date), datetime.min.time(), tzinfo=zone) + timedelta(hours=3)
+    target_start = datetime.combine(date.fromisoformat(target_date), timing.NIGHT_CHARGE_START, tzinfo=zone)
     if planning_at <= target_start:
         observation = latest_night_soc_observation(rows=billing_rows if billing_rows is not None else rows,
             target_date=target_date, timezone_name=config.timezone, generated_at=planning_at)

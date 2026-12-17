@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 from datetime import datetime
+from app.runtime.charge_resume_policy import night_curve_limit_seconds
+from app.runtime.night_soc_time_contract import FORCED_MONITOR_CUTOFF
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -94,7 +96,7 @@ def measure_night_curves(path: Path | None) -> dict[str, Any]:
         if at.utcoffset() is None:
             continue
         at = at.astimezone(ZoneInfo("Asia/Tokyo"))
-        if not 180 <= at.hour * 60 + at.minute < 405:
+        if at.time() >= FORCED_MONITOR_CUTOFF:
             continue
         groups.setdefault((at.date().isoformat(), float(target)), []).append((at, float(value)))
     curves = []
@@ -108,7 +110,7 @@ def measure_night_curves(path: Path | None) -> dict[str, Any]:
         if any(t1 <= t0 or s1 < s0 for (t0, s0), (t1, s1) in zip(points, points[1:])):
             continue
         curve = [[(at - points[0][0]).total_seconds(), soc] for at, soc in points]
-        if len(curve) <= 256 and curve[-1][0] <= 14400:
+        if len(curve) <= 256 and curve[-1][0] <= night_curve_limit_seconds():
             curves.append(curve)
             dates.append(key[0])
             targets.append(key[1])

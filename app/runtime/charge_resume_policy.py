@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from app.runtime import night_soc_time_contract as timing
 from app.runtime.night_soc_time_contract import (
     may_start_final_standby,
     must_stop_forced_monitoring,
@@ -23,6 +24,11 @@ NIGHT_SIGMA_MARGIN = 0.5
 NIGHT_PROGRESS_BANDWIDTH_SECONDS = 2400
 FIRST_NIGHT_CHECK_SECONDS = 3600
 MIN_HANDOFF_SECONDS = 120
+
+
+def night_curve_limit_seconds() -> int:
+    window = timing.minutes_of_day(timing.FORCED_MONITOR_CUTOFF) - timing.minutes_of_day(timing.NIGHT_CHARGE_START)
+    return max(14400, window * 60 + 900)
 
 
 def _finite(value: float, name: str, low: float, high: float) -> None:
@@ -67,7 +73,7 @@ def reserve_time(
     _finite(startup_margin_seconds, "margin", 0, 86400)
     if not plan_version.strip():
         raise ValueError("immutable plan version required")
-    if now.date() != cutoff.date() or cutoff <= now or now.hour < 3:
+    if now.date() != cutoff.date() or cutoff <= now:
         return None
     if target_soc <= start_soc:
         return None
@@ -96,7 +102,7 @@ def validate_night_curves(curves: object) -> list[list[tuple[float, float]]]:
             if not isinstance(point, list) or len(point) != 2:
                 raise ValueError("invalid night point")
             seconds, soc = point
-            _finite(seconds, "curve seconds", 0, 14400)
+            _finite(seconds, "curve seconds", 0, night_curve_limit_seconds())
             _finite(soc, "curve SOC", 0, 100)
             if points and (seconds <= points[-1][0] or soc < points[-1][1]):
                 raise ValueError("non-monotone night curve")
@@ -117,7 +123,7 @@ def adaptive_night_duration(
     _finite(start_soc, "start SOC", 0, 100)
     _finite(current_soc, "current SOC", 0, 100)
     _finite(target_soc, "target SOC", 0, 100)
-    _finite(elapsed_seconds, "elapsed seconds", 0, 14400)
+    _finite(elapsed_seconds, "elapsed seconds", 0, night_curve_limit_seconds())
     goal = target_soc * WAKE_SOC_FRACTION
     if not start_soc <= current_soc < goal:
         raise ValueError("night curves do not support a handoff")

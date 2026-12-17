@@ -110,6 +110,65 @@ def test_csv_load_reaches_the_night_capacity_and_cost_calculation(tmp_path):
     assert candidate.night_charge_cost_yen == pytest.approx(75)
 
 
+def test_night_heating_peak_limits_cost_and_saved_soc_before_hourly_aggregation(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.energy_plan.night_charge_capacity import first_half_load_shares
+    from app.energy_plan.night_soc_projection import build_night_soc_projection
+    from app.energy_plan.workflow import _read_rows
+    from app.operations.forecast_snapshot import build_forecast_snapshot_rows
+
+    path = tmp_path / "heating.csv"
+    path.write_text(
+        "年月日,時刻,消費電力量[kWh],発電電力量[kWh],買電電力量[kWh],売電電力量[kWh]\n"
+        "2026/12/16,03:00,2.5,0,2.5,0\n"
+        "2026/12/16,03:30,0,0,0,0\n"
+        "2026/12/16,06:00,2.5,0,2.5,0\n"
+        "2026/12/16,06:30,0,0,0,0\n"
+        "2026/12/17,03:00,0,0,0,0\n"
+        "2026/12/17,03:30,2.5,0,2.5,0\n",
+        encoding="utf-8-sig",
+    )
+    # With a 3 kW battery limit: at 03:00–03:30 heating leaves 0 kW,
+    # then at 03:30–04:00 the battery can take 3 kW. At 06:30 it can
+    # charge for only 15 minutes. Target-day readings must not shape the forecast.
+    load = dict.fromkeys(range(24), 5.0) | {3: 2.5, 6: 2.5}
+    pv = dict.fromkeys(load, 0.0)
+    shares = first_half_load_shares(_read_rows([path]), target_date="2026-12-17")
+    candidate = evaluate_soc_candidate(
+        target_soc_percent=100, soc_now_percent=0, capacity_kwh=10,
+        hourly_load_kwh=load, hourly_pv_kwh=pv,
+        uncertainty=PvForecastUncertainty(1, 0, 0, 0, "exact"),
+        cost_model=SocCostModel(40, 20, 1, 0),
+        night_charge_rate_percent_per_hour=30, night_grid_limit_kw=5,
+        night_charge_soc_per_kwh=10, first_half_shares=shares,
+        joint_scenarios=(ForecastScenario("exact", 1, 1, 1),),
+    )
+    forecast = build_night_soc_projection(
+        target_date="2026-12-17", timezone_name="Asia/Tokyo",
+        generated_at=datetime(2026, 12, 17, 2, 40, tzinfo=ZoneInfo("Asia/Tokyo")),
+        rows=[{"dt": datetime(2026, 12, 17, 2), "soc": 0}],
+        target_soc=100, soc_per_kwh_charge=10, rate_info={"percent_per_hour": 30},
+        hourly_load_kwh=load, hourly_pv_kwh=pv, first_half_shares=shares,
+    )
+    assert candidate.required_night_charge_kwh == pytest.approx(2.25)
+    assert candidate.night_charge_cost_yen == pytest.approx(45)
+    assert forecast["hourly_grid_charge_kwh"]["3"] == pytest.approx(1.5)
+    assert forecast["hourly_grid_charge_kwh"]["6"] == pytest.approx(0.75)
+    assert forecast["hourly_soc_percent"]["4"] == pytest.approx(15)
+    assert forecast["estimated_soc_at_cutoff_percent"] == pytest.approx(22.5)
+
+    snapshots = build_forecast_snapshot_rows({
+        "generated_at": forecast["generated_at"],
+        "forecast": {"date": "2026-12-17"},
+        "daytime_soc_optimization": {"hourly_pv_forecast_kwh": pv, "hourly_load_forecast_kwh": load},
+        "decision_rationale": {"night_soc_projection": forecast},
+    }, ingested_at=forecast["generated_at"], timezone="Asia/Tokyo")
+    assert snapshots[4]["forecast_soc_percent"] == pytest.approx(15)
+    assert snapshots[6]["forecast_grid_charge_kwh"] == pytest.approx(0.75)
+
+
 def test_equal_cost_does_not_promote_zero_daytime_purchase():
     result = optimize_soc_by_expected_cost(
         capacity_kwh=1, soc_now_percent=0, reserve_soc_percent=0,
@@ -793,3 +852,11 @@ def test_cost_optimizer_peak_penalty_factor_scales_cost() -> None:
 
     assert factor_100.expected_peak_unmet_cost_yen > 0.0
     assert factor_045.expected_peak_unmet_cost_yen == pytest.approx(factor_100.expected_peak_unmet_cost_yen * 0.45)
+
+@pytest.fixture(autouse=True)
+def historical_three_am_schedule(monkeypatch):
+    from datetime import time
+
+    from app.runtime import night_soc_time_contract as timing
+
+    monkeypatch.setattr(timing, "NIGHT_CHARGE_START", time(3))

@@ -167,3 +167,11 @@ def test_invalid_factor_cannot_enter_cost_optimization(factor: float) -> None:
             uncertainty=PvForecastUncertainty(1.0, 0.0, 0.0, 0, "test"),
             cost_model=model,
         )
+
+@pytest.fixture(autouse=True)
+def historical_three_am_schedule(monkeypatch):
+    from datetime import time
+
+    from app.runtime import night_soc_time_contract as timing
+
+    monkeypatch.setattr(timing, "NIGHT_CHARGE_START", time(3))

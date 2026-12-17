@@ -66,6 +66,9 @@ if (-not $ImageName) {
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $repoRoot
+$nightScheduleJson = python -m app.runtime.night_soc_time_contract
+if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve the night charge schedule.' }
+$nightSchedule = $nightScheduleJson | ConvertFrom-Json
 
 function Invoke-GCloud {
     param(
@@ -722,9 +725,10 @@ if (-not $SkipJobDeploy) {
     # HISTORICAL_FAILURE_LOCK (2026-09-09 user-authorized retry replacement;
     # replaces the 2026-08-29 no-platform-retry rule):
     # permit three Cloud Run retries.  The runner waits 300 seconds before a
-    # retry reaches the unchanged 03 I/O fences; do not extend 14100 seconds.
+    # retry reaches the unchanged 03 I/O fences. The 2026-12-17 start change
+    # adjusts the task budget by the added night window; 03:00 remains 14100.
     # Guarded by test_deploy_job03_time_ownership_semantics.
-    if (-not $SkipJob03Deploy) { Invoke-GCloud run jobs deploy $Job03Name --project $ProjectId --region $Region --image $image --service-account $runSa --task-timeout 14100 --max-retries 3 --set-env-vars "$commonEnvArg,CLOUD_JOB_SLOT=03,ADJUST03_REGENERATE_PLAN=true,ADJUST03_SUN_EPSILON_H=0.05,ADJUST03_TEMP_EPSILON_C=0.2,ADJUST03_SOC_EPSILON_PERCENT=1.0,ADJUST03_KWH_EPSILON=0.2,ADJUST03_MIN_TARGET_SOC_PERCENT=0,ADJUST03_FORCE_CHARGE_RATE_FALLBACK_PERCENT_PER_HOUR=40,ADJUST03_FORCE_CHARGE_RATE_MIN_PERCENT_PER_HOUR=25,ADJUST03_FORCE_CHARGE_RATE_MAX_PERCENT_PER_HOUR=50,ADJUST03_FORCE_MONITOR_POLL_SECONDS=180,ADJUST03_FORCE_STOP_SOC_MARGIN_PERCENT=1.0,ADJUST03_COMPLETION_CONFIRM_BEFORE_MINUTES=5,ADJUST03_POST_CHARGE_HOLD_PROFILE=standby" --set-secrets $secretEnvArg }
+    if (-not $SkipJob03Deploy) { Invoke-GCloud run jobs deploy $Job03Name --project $ProjectId --region $Region --image $image --service-account $runSa --task-timeout $nightSchedule.control_timeout_seconds --max-retries 3 --set-env-vars "$commonEnvArg,CLOUD_JOB_SLOT=03,ADJUST03_REGENERATE_PLAN=true,ADJUST03_SUN_EPSILON_H=0.05,ADJUST03_TEMP_EPSILON_C=0.2,ADJUST03_SOC_EPSILON_PERCENT=1.0,ADJUST03_KWH_EPSILON=0.2,ADJUST03_MIN_TARGET_SOC_PERCENT=0,ADJUST03_FORCE_CHARGE_RATE_FALLBACK_PERCENT_PER_HOUR=40,ADJUST03_FORCE_CHARGE_RATE_MIN_PERCENT_PER_HOUR=25,ADJUST03_FORCE_CHARGE_RATE_MAX_PERCENT_PER_HOUR=50,ADJUST03_FORCE_MONITOR_POLL_SECONDS=180,ADJUST03_FORCE_STOP_SOC_MARGIN_PERCENT=1.0,ADJUST03_COMPLETION_CONFIRM_BEFORE_MINUTES=5,ADJUST03_POST_CHARGE_HOLD_PROFILE=standby" --set-secrets $secretEnvArg }
     if (-not $SkipJob07Deploy) { Invoke-GCloud run jobs deploy $Job07Name --project $ProjectId --region $Region --image $image --service-account $runSa --task-timeout 1800 --max-retries 1 --set-env-vars "$commonEnvArg,CLOUD_JOB_SLOT=07" --set-secrets $secretEnvArg }
     # Dedicated forecast owner: no CLOUD_JOB_SLOT and no control entrypoint.
     # 600 seconds is bounded well inside the 02:30-03:00 JST isolation window.
@@ -768,9 +772,9 @@ function Upsert-SchedulerRunJob {
 if (-not $SkipSchedulerDeploy) {
     Write-Host "Create or update Cloud Scheduler jobs..."
     Upsert-SchedulerRunJob -SchedulerName "solar-battery-run-23" -Schedule "0 23 * * *" -TargetJobName $Job23Name
-    Upsert-SchedulerRunJob -SchedulerName "solar-battery-run-03" -Schedule "0 3 * * *" -TargetJobName $Job03Name
+    Upsert-SchedulerRunJob -SchedulerName "solar-battery-run-03" -Schedule $nightSchedule.control_cron -TargetJobName $Job03Name
     Upsert-SchedulerRunJob -SchedulerName "solar-battery-run-07" -Schedule "0 7 * * *" -TargetJobName $Job07Name
-    if (-not $SkipForecastSchedulerDeploy) { Upsert-SchedulerRunJob -SchedulerName $ForecastSchedulerName -Schedule "30 2 * * *" -TargetJobName $ForecastJobName }
+    if (-not $SkipForecastSchedulerDeploy) { Upsert-SchedulerRunJob -SchedulerName $ForecastSchedulerName -Schedule $nightSchedule.forecast_cron -TargetJobName $ForecastJobName }
     if ($driveBackupFolderResolved) {
         Upsert-SchedulerRunJob -SchedulerName $DriveBackupSchedulerName -Schedule $DriveBackupSchedule -TargetJobName $DriveBackupJobName
         Resume-SchedulerIfExists -Name $DriveBackupSchedulerName -Location $SchedulerRegion

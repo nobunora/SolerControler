@@ -172,7 +172,7 @@ def test_real_zero_soc_is_valid_and_stops_after_one_point(harness):
 
 @pytest.mark.parametrize("hour,minute,authorized,allowed", [
     (0, 0, False, False), (0, 0, True, True),
-    (2, 15, True, True), (2, 16, True, False),
+    (1, 15, True, True), (1, 16, True, False),
     (3, 0, True, False), (7, 14, True, False),
     (7, 15, False, True), (22, 15, False, True),
     (22, 16, False, False), (23, 59, True, False),

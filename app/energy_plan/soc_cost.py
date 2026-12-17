@@ -278,6 +278,7 @@ class SocOptimizationRequest:
     night_grid_limit_kw: float | None = None
     night_charge_soc_per_kwh: float | None = None
     night_charge_start_offset_hours: float = 0.0
+    first_half_shares: dict[int, float] | None = None
 
 
 def to_plain_dict(obj: Any) -> dict[str, Any]:
@@ -611,6 +612,7 @@ def evaluate_soc_candidate(
     night_grid_limit_kw: float | None = None,
     night_charge_soc_per_kwh: float | None = None,
     night_charge_start_offset_hours: float = 0.0,
+    first_half_shares: dict[int, float] | None = None,
 ) -> SocCandidate:
     """Evaluate one SOC target across all sigma buckets."""
 
@@ -644,6 +646,7 @@ def evaluate_soc_candidate(
             charge_soc_per_kwh=night_charge_soc_per_kwh, hourly_load_kwh=hourly_load_kwh,
             hourly_pv_kwh=hourly_pv_kwh, battery_response=battery_response,
             grid_limit_kw=night_grid_limit_kw, start_offset_hours=night_charge_start_offset_hours,
+            first_half_shares=first_half_shares,
         )
         required_night_charge_kwh = schedule.charge_kwh
         target_energy = capacity_kwh * schedule.end_soc_percent / 100.0
@@ -694,6 +697,7 @@ def evaluate_soc_candidate(
                 hourly_load_kwh=scenario_load, hourly_pv_kwh=scenario_pv,
                 battery_response=battery_response, grid_limit_kw=night_grid_limit_kw,
                 start_offset_hours=night_charge_start_offset_hours,
+                first_half_shares=first_half_shares,
             )
             scenario_energy = capacity_kwh * scenario_night.end_soc_percent / 100.0
             night_cost += probability * (cost_model.calibrated_night_grid_kwh(scenario_night.charge_kwh)
@@ -818,6 +822,7 @@ def optimize_soc_by_expected_cost(
     night_grid_limit_kw: float | None = None,
     night_charge_soc_per_kwh: float | None = None,
     night_charge_start_offset_hours: float = 0.0,
+    first_half_shares: dict[int, float] | None = None,
 ) -> SocCostOptimizationResult | None:
     """Choose the SOC with the lowest expected monetary cost."""
 
@@ -880,6 +885,7 @@ def optimize_soc_by_expected_cost(
             night_grid_limit_kw=night_grid_limit_kw,
             night_charge_soc_per_kwh=night_charge_soc_per_kwh,
             night_charge_start_offset_hours=night_charge_start_offset_hours,
+            first_half_shares=first_half_shares,
         )
         candidates.append(candidate)
         count += 1
@@ -976,4 +982,5 @@ def optimize_soc_request(request: SocOptimizationRequest) -> SocCostOptimization
         night_grid_limit_kw=request.night_grid_limit_kw,
         night_charge_soc_per_kwh=request.night_charge_soc_per_kwh,
         night_charge_start_offset_hours=request.night_charge_start_offset_hours,
+        first_half_shares=request.first_half_shares,
     )

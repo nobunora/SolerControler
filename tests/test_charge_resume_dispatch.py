@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.runtime import night_soc_time_contract as timing
+from app.runtime import charge_resume_dispatch as resume_dispatch
 from app.runtime.charge_resume_dispatch import dispatch_resume
 from app.runtime.cloud_job import _monitor_partial_forced_and_stop
 from app.runtime.soc_reading import SocReading
@@ -48,6 +50,22 @@ def test_payload_is_resume_only_and_plan_version_is_frozen():
     assert all(payload["plan_version"] == "a" * 64 for payload in payloads)
     assert session.requests[0]["scheduleTime"].endswith("19:05:04+00:00")
     assert session.requests[0]["httpRequest"]["oauthToken"]["serviceAccountEmail"].startswith("fixture@")
+
+
+@pytest.mark.parametrize("minute,expected", [(29, False), (30, True)])
+def test_new_reservation_uses_configured_start(monkeypatch, minute, expected):
+    monkeypatch.setattr(timing, "NIGHT_CHARGE_START", NOW.replace(hour=2, minute=30).time())
+    for key, value in {
+        "QUEUE": "fixture", "DEADLINE_GUARD": "configured", "NIGHT_CURVES_JSON": '{"schema_version":1}',
+        "JOB_RESOURCE": "fixture", "TASK_SERVICE_ACCOUNT": "fixture", "MARGIN_SECONDS": "300",
+    }.items():
+        monkeypatch.setenv(f"CHARGE_RESUME_{key}", value)
+    monkeypatch.setattr(resume_dispatch, "adaptive_night_duration", lambda *args, **kwargs: 3600)
+    requests = []
+    monkeypatch.setattr(resume_dispatch, "dispatch_resume", lambda **kwargs: requests.append(kwargs) or True)
+    now = NOW.replace(hour=2, minute=minute)
+    assert resume_dispatch.dispatch_from_env(now=now, initial_soc=20, target_soc=80, plan_version="a" * 64) is expected
+    assert [request["charge_started_at"] for request in requests] == ([now] if expected else [])
 
 
 @pytest.mark.parametrize("codes", [(403,), (409,), (500,)])
@@ -103,9 +121,9 @@ class Device:
         self.calls.append(profile)
 
 
-def plan_file(tmp_path):
+def plan_file(tmp_path, *, generated_at=NOW):
     path = tmp_path / "plan.json"
-    path.write_text(json.dumps({"generated_at": NOW.isoformat(), "forecast": {"date": "2099-01-01"},
+    path.write_text(json.dumps({"generated_at": generated_at.isoformat(), "forecast": {"date": "2099-01-01"},
                                "result": {"target_soc_7_percent": 80, "required_night_charge_kwh": 6,
                                           "effective_capacity_kwh": 10}}), encoding="utf-8")
     return path
@@ -154,6 +172,21 @@ def test_resume_reads_exact_immutable_version(tmp_path, monkeypatch):
                        store=store, clock=Clock(), device_port=device)
     assert calls == [plan.version_id]
     assert device.calls == ["standby"]
+
+
+@pytest.mark.parametrize("start,expected", [(None, []), ("2099-01-01T02:00:00+09:00", ["standby"])])
+def test_earlier_reservation_can_resume_after_start_time_moves_later(tmp_path, monkeypatch, start, expected):
+    monkeypatch.setattr(timing, "NIGHT_CHARGE_START", NOW.time())
+    clock = SimpleNamespace(now=lambda zone: NOW.replace(hour=2, minute=30))
+    path = plan_file(tmp_path, generated_at=NOW.replace(hour=1, minute=30))
+    plan = PublishedPlan.from_bytes(path.read_bytes(), target_date="2099-01-01",
+                                    charge_rate_info={"percent_per_hour": 30})
+    store = SimpleNamespace(fetch_version=lambda version, **kw: plan)
+    monkeypatch.setattr(control.cloud_job, "_night_plan_path", lambda: tmp_path / "restored.json")
+    device = Device([80])
+    payload = {"date": "2099-01-01", "plan_version": plan.version_id, "charge_started_at": start}
+    control.run_resume(json.dumps(payload), store=store, clock=clock, device_port=device)
+    assert device.calls == expected
 
 
 def test_fastest_rate_uses_real_csv_reader(tmp_path: Path):

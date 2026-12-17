@@ -26,8 +26,11 @@ if ($AllowOutOfWindowLiveProbe -and $state.allow_out_of_window_live_probe -ne $t
     throw 'The one-shot window override must match the completed deployment approval.'
 }
 function Assert-SocProbeWindow([DateTime]$NowJst, [bool]$AllowOutside) {
+    $nightScheduleJson = python -m app.runtime.night_soc_time_contract
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve the night charge schedule.' }
+    $nightStart = ($nightScheduleJson | ConvertFrom-Json).start_minutes
     $minutes = $NowJst.Hour * 60 + $NowJst.Minute
-    if (($minutes -ge 165 -and $minutes -lt 195) -or ($minutes -ge 405 -and $minutes -lt 435) -or
+    if (($minutes -ge ($nightStart - 15) -and $minutes -lt ($nightStart + 15)) -or ($minutes -ge 405 -and $minutes -lt 435) -or
         ($minutes -ge 1350 -and $minutes -lt 1395)) { throw 'SOC probe is forbidden during a scheduled owner transition.' }
     if (($minutes -lt 435 -or $minutes -ge 1350) -and -not $AllowOutside) {
         throw 'SOC mutation outside 07:15–22:29 JST requires the explicit one-shot override.'

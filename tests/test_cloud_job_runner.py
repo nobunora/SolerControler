@@ -485,7 +485,7 @@ def test_slot07_has_no_cross_slot_import_or_call() -> None:
 def test_deploy_job03_time_ownership_semantics() -> None:
     source = Path("scripts/deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
     line = next(value for value in source.splitlines() if "run jobs deploy $Job03Name" in value)
-    assert "--task-timeout 14100" in line and "--max-retries 3" in line
+    assert "--task-timeout $nightSchedule.control_timeout_seconds" in line and "--max-retries 3" in line
     assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in line
 
 

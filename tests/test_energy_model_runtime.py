@@ -115,10 +115,10 @@ def test_context_uses_same_effective_night_soc_as_projection(monkeypatch, tmp_pa
     class FixedDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
-            return cls(2026, 10, 17, 2, 15, tzinfo=tz)
+            return cls(2026, 10, 17, 1, 45, tzinfo=tz)
 
-    rows = [{"dt": datetime(2026, 10, 17, 1, 30), "load": 1.0, "pv": 0.0, "soc": 0.0},
-            {"dt": datetime(2026, 10, 17, 2), "load": 1.0, "pv": 0.0, "soc": 80.0}]
+    rows = [{"dt": datetime(2026, 10, 17, 1), "load": 1.0, "pv": 0.0, "soc": 0.0},
+            {"dt": datetime(2026, 10, 17, 1, 30), "load": 1.0, "pv": 0.0, "soc": 80.0}]
     monkeypatch.setattr("app.energy_plan.workflow.datetime", FixedDatetime)
     monkeypatch.setattr("app.energy_plan.workflow._csv_paths_from_env_or_latest", lambda _: [tmp_path / "history.csv"])
     monkeypatch.setattr("app.energy_plan.workflow._read_rows", lambda _: rows)
@@ -497,7 +497,7 @@ def test_cost_optimization_request_preserves_zero_percent_cap(
         pv_forecast,
         constraints,
         LegacyOptimizationDecision(result=None, payload=None),
-        as_of=datetime.fromisoformat("2026-07-20T03:30:00+09:00"),
+        as_of=datetime.fromisoformat("2026-07-20T02:30:00+09:00"),
     )
 
     assert captured["request"].max_target_soc_percent == 0.0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, time
 
+NIGHT_CHARGE_START = time(2, 0)
 
 # HISTORICAL_FAILURE_LOCK (2026-08-29 user-authorized time-ownership replacement):
 # do not move these boundaries later or make 03 depend on a 23/07 Firestore state.
@@ -21,6 +22,28 @@ MODE_OPERATION_MAX_SECONDS = 240
 MODE_OPERATION_RELEASE_RESERVE_SECONDS = 60
 MODE_OPERATION_START_BUDGET_SECONDS = MODE_OPERATION_MAX_SECONDS + MODE_OPERATION_RELEASE_RESERVE_SECONDS
 SOC_OPERATION_MAX_SECONDS = 60
+
+
+def minutes_of_day(value: time) -> int:
+    return value.hour * 60 + value.minute
+
+
+def forecast_start_minutes() -> int:
+    return minutes_of_day(NIGHT_CHARGE_START) - 30
+
+
+def deployment_schedule() -> dict[str, int | str]:
+    start = minutes_of_day(NIGHT_CHARGE_START)
+    forecast = forecast_start_minutes()
+    if forecast < 0 or start >= minutes_of_day(FORCED_MONITOR_CUTOFF):
+        raise ValueError("night charge schedule requires a same-day forecast and a start before 06:45 JST")
+    return {
+        "start_minutes": start,
+        "forecast_minutes": forecast,
+        "forecast_cron": f"{forecast % 60} {forecast // 60} * * *",
+        "control_cron": f"{start % 60} {start // 60} * * *",
+        "control_timeout_seconds": max(14100, (minutes_of_day(CONTROL_HARD_CUTOFF) - start) * 60),
+    }
 
 
 def may_start_03_io(now: datetime) -> bool:
@@ -48,3 +71,9 @@ def seconds_until_forced_monitor_cutoff(now: datetime) -> int:
     """Bound realtime SOC work to the 06:45 forced-monitor owner window."""
     cutoff = now.replace(hour=6, minute=45, second=0, microsecond=0)
     return max(0, int((cutoff - now).total_seconds()))
+
+
+if __name__ == "__main__":
+    import json
+
+    print(json.dumps(deployment_schedule()))

@@ -268,7 +268,7 @@ def test_forecast_job_is_a_separate_bounded_non_control_deployment() -> None:
     assert '"solar-forecast-daily"' in deploy
     assert '"solar-forecast-daily-0230"' in deploy
     assert '--task-timeout 600 --max-retries 0 --command python --args forecast_job_main.py' in deploy
-    assert '"30 2 * * *"' in deploy
+    assert '-Schedule $nightSchedule.forecast_cron' in deploy
     assert "SkipForecastJobDeploy" in deploy
     assert "SkipForecastSchedulerDeploy" in deploy
     assert "SkipForecastJobDeploy" in wrapper
@@ -348,10 +348,10 @@ def test_production_adjust03_has_independent_time_ownership() -> None:
 
     script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
 
-    assert '-SchedulerName "solar-battery-run-03" -Schedule "0 3 * * *"' in script
+    assert '-SchedulerName "solar-battery-run-03" -Schedule $nightSchedule.control_cron' in script
     assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in script
     assert "ADJUST03_POST_CHARGE_HOLD_PROFILE=standby" in script
-    assert "--task-timeout 14100 --max-retries 3" in script
+    assert "--task-timeout $nightSchedule.control_timeout_seconds --max-retries 3" in script
     assert (FORCED_MONITOR_CUTOFF.hour, FORCED_MONITOR_CUTOFF.minute) == (6, 45)
     assert (FINAL_STANDBY_START_CUTOFF.hour, FINAL_STANDBY_START_CUTOFF.minute) == (6, 50)
     assert (CONTROL_HARD_CUTOFF.hour, CONTROL_HARD_CUTOFF.minute) == (6, 55)
