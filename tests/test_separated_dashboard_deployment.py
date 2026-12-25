@@ -20,7 +20,8 @@ def _run(tmp_path: Path, code: str, **environment: str) -> subprocess.CompletedP
     runner.write_text("$ErrorActionPreference='Stop'\n" + code, encoding="utf-8")
     return subprocess.run(
         [PWSH or "pwsh", "-NoProfile", "-File", str(runner)],
-        capture_output=True, text=True, encoding="utf-8", check=False,
+        # 日本語版WindowsではPowerShellのエラー文がShift-JISで届くことがある。
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         env={**os.environ, "TEST_DEPLOY_SCRIPT": str(SCRIPT), **environment},
         timeout=30,
     )
