@@ -62,6 +62,7 @@ from app.energy_plan.monitoring_history import (
     validate_current_billing_history,
 )
 from app.energy_plan.weather_history import (
+    _list_value,
     archive_weather_history,
     forecast_weather_row,
     hourly_weather_records_from_open_meteo,
@@ -85,7 +86,6 @@ from app.energy_plan.monthly_projection import (
 from app.energy_plan.plan_quality import (
     _annotate_pv_headroom_guard_policy,
     _decision_cost_breakdown as _decision_cost_breakdown,
-    _list_value,
     _selected_pv_uncertainty as _selected_pv_uncertainty,
     _soc_cap_or_unbounded as _soc_cap_or_unbounded,
     _soc_cost_model_from_env as _soc_cost_model_from_env,

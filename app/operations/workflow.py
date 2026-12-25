@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from app.energy_plan.env_values import _env_bool
 from app.operations import sqlite as sqlite_ops
 from app.backup.weekly import create_weekly_diff_backup
 from app.operations.actual_weather import refresh_actual_weather
@@ -20,13 +21,6 @@ _SUCCESSFUL_SETTING_STATUSES = {"applied", "skipped-no-change"}
 
 
 # readable-code-audit: skip DUP-01 — unknown non-empty pipeline flags intentionally disable the optional step, unlike the shared helper which returns its default.
-def _env_bool(name: str, default: bool = True) -> bool:
-    raw = os.getenv(name, "").strip().lower()
-    if not raw:
-        return default
-    return raw in {"1", "true", "yes", "on"}
-
-
 def _monitoring_full_backfill_requested() -> bool:
     return _env_bool("DATA_MONITORING_FULL_BACKFILL", False)
 

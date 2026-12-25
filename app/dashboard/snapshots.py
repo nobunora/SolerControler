@@ -17,11 +17,11 @@ from collections.abc import Callable
 from concurrent.futures import FIRST_EXCEPTION, CancelledError, ThreadPoolExecutor, wait
 from functools import partial
 from threading import Event
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
+from app.backup.night_plan_archive import _parse_gs_uri as _parse_gs_uri
 from app.dashboard.data import clear_dashboard_cache, load_dashboard_slice
 from app.dashboard.aggregation import _monitoring_history_start
 from app.dashboard.models import DashboardSlice
@@ -57,13 +57,6 @@ class SnapshotArtifact:
     @property
     def content_length(self) -> int:
         return len(self.gzip_bytes)
-
-
-def _parse_gs_uri(uri: str) -> tuple[str, str]:
-    parsed = urlparse(uri)
-    if parsed.scheme != "gs" or not parsed.netloc:
-        raise ValueError(f"invalid GCS URI: {uri}")
-    return parsed.netloc, parsed.path.lstrip("/")
 
 
 def dashboard_snapshot_prefix() -> str:

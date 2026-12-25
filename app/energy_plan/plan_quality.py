@@ -259,9 +259,3 @@ def _decision_cost_breakdown(optimization_payload: dict[str, object] | None) -> 
     }
 
 
-def _list_value(values: object, index: int) -> object | None:
-    if not isinstance(values, list) or index >= len(values):
-        return None
-    return cast(object, values[index])
-
-

@@ -4,18 +4,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.operations.sync import _open_firestore_client
 from app.dashboard.history_reconstruction import firestore_forecast_hourly_with_reconstruction
 from app.dashboard.slice_assembler import merge_forecast_history_into_battery_daily
 from app.operations import sqlite as sqlite_ops
-from app.operations.firestore import open_firestore
-
-
-def _open_firestore_client(*, project_id: str | None, database_id: str) -> Any:
-    if project_id:
-        from google.cloud import firestore
-
-        return firestore.Client(project=project_id, database=database_id)
-    return open_firestore()
 
 
 def _projection_candidates(
