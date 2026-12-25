@@ -75,7 +75,24 @@ def schedule_from_bill_details(values: list[list[Any]]) -> tuple[TariffSchedule,
             if month not in revisions:
                 raise ValueError(f"revision date is missing in the {month} bill")
             _apply_prices(schedule, revisions[month], prices[month][True])
-    return validate_schedule(tuple(schedule)), bills[-1]
+    return validate_schedule(_reuse_tier3_price(schedule)), bills[-1]
+
+
+def _reuse_tier3_price(schedule: list[ElectricityRates]) -> TariffSchedule:
+    """3段目が未印字の期間に、1段目と2段目が同じ別の期間の3段単価を使う。"""
+    known = {
+        (rates.day_tier1_yen, rates.day_tier2_yen): rates.day_tier3_yen
+        for rates in schedule if not {"day_tier1_yen", "day_tier2_yen", "day_tier3_yen"} & set(rates.unconfirmed)
+    }
+    result: list[ElectricityRates] = []
+    for rates in schedule:
+        price = known.get((rates.day_tier1_yen, rates.day_tier2_yen))
+        # 1段目か2段目も未印字なら、同じ料金かどうかを判断できないため対象にしない。
+        if price is not None and set(rates.unconfirmed) & {"day_tier1_yen", "day_tier2_yen", "day_tier3_yen"} == {"day_tier3_yen"}:
+            rates = replace(rates, day_tier3_yen=price,
+                            unconfirmed=tuple(name for name in rates.unconfirmed if name != "day_tier3_yen"))
+        result.append(rates)
+    return tuple(result)
 
 
 def _apply_prices(schedule: list[ElectricityRates], start: date, printed: dict[str, Any]) -> None:
@@ -89,8 +106,9 @@ def _apply_prices(schedule: list[ElectricityRates], start: date, printed: dict[s
         previous = getattr(current, name)
         if abs(price - previous) > previous * _MAX_CHANGE_RATIO:
             raise ValueError(f"implausible change of {name} from {previous} to {price}")
-    # 改定後に初めて印字された単価は、その改定日から適用されていたものとして扱う。
-    late = {name: price for name, price in printed.items() if name in current.unconfirmed}
+    # 確認済みの単価が1つでも変わった請求は別の料金なので、未確認の単価を過去へ遡って補わない。
+    revised = any(name not in current.unconfirmed and getattr(current, name) != price for name, price in printed.items())
+    late = {} if revised else {name: price for name, price in printed.items() if name in current.unconfirmed}
     current = replace(current, **late, unconfirmed=tuple(name for name in current.unconfirmed if name not in late))
     schedule[-1] = current
     if any(getattr(current, name) != price for name, price in printed.items()):

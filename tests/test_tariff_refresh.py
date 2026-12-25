@@ -69,6 +69,25 @@ def test_first_printed_tier3_price_corrects_the_whole_revised_period() -> None:
     assert (schedule[-1].effective_from, schedule[-1].day_tier3_yen, schedule[-1].unconfirmed) == ("2026-11-01", 43.70, ())
 
 
+def test_tier3_price_is_reused_only_from_a_period_with_the_same_first_two_tiers() -> None:
+    # 夜間だけの改定では、1段目と2段目が同じ前の期間の3段単価をそのまま使える。
+    night_only = {"・１段料金": 31.80, "・２段料金": 39.10, "・夜間時間": 29.50}
+    schedule, _ = tariff_refresh.schedule_from_bill_details([HEADER, *_bill("2026-09", OLD), *_bill("2026-10", night_only)])
+    assert (schedule[-1].day_tier3_yen, schedule[-1].unconfirmed) == (43.62, ())
+
+    # 新料金の3段単価が後の期間で分かれば、間に別の料金があっても同じ料金の期間へ使う。
+    later = [*_bill("2026-12", {**OLD, "・３段料金": 43.62}), *_bill("2027-01", {**NEW, "・３段料金": 43.70})]
+    schedule, _ = tariff_refresh.schedule_from_bill_details([*SHEET, *later])
+    assert [(rates.day_tier1_yen, rates.day_tier3_yen, rates.unconfirmed) for rates in schedule] == [
+        (31.80, 43.62, ()), (31.85, 43.70, ()), (31.80, 43.62, ()), (31.85, 43.70, ()),
+    ]
+
+    # 2段目が印字されていない期間は、同じ料金と確認できないので使わない。
+    unprinted = {"・１段料金": 31.80, "・夜間時間": 29.50}
+    schedule, _ = tariff_refresh.schedule_from_bill_details([HEADER, *_bill("2026-09", OLD), *_bill("2026-10", unprinted)])
+    assert schedule[-1].unconfirmed == ("day_tier2_yen", "day_tier3_yen")
+
+
 def test_change_without_a_split_bill_starts_with_its_billing_period() -> None:
     schedule, _ = tariff_refresh.schedule_from_bill_details([*SHEET, *_bill("2027-05", {**NEW, "・夜間時間": 29.50})])
     assert (schedule[-1].effective_from, schedule[-1].night_yen) == ("2027-04-15", 29.50)
