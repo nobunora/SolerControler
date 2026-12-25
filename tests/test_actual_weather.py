@@ -68,7 +68,7 @@ def test_provider_failure_is_reported_and_does_not_stop_the_import(monkeypatch, 
         load_recorded=lambda *_: {}, save=lambda _: pytest.fail("nothing to save"),
         now_iso="2026-12-24T16:30:00Z", timezone="Asia/Tokyo",
     ) == []
-    assert "actual weather unavailable reason=Timeout pending=10" in capsys.readouterr().out
+    assert "actual weather unavailable reason=Timeout pending=45" in capsys.readouterr().out
 
 
 def test_provider_values_are_matched_to_their_own_date(monkeypatch) -> None:
@@ -150,3 +150,18 @@ def test_import_without_a_night_plan_still_saves_observations_before_the_hit_rat
         now_utc=workflow.datetime(2026, 12, 24, 16, 30), include_night_plan=False,
     )
     assert calls == ["weather", "hit_rate"]
+
+
+def test_default_lookback_recovers_an_interruption_longer_than_a_month(monkeypatch) -> None:
+    requested: list[str] = []
+
+    def fetch(**kwargs):
+        requested.extend((kwargs["start_date"], kwargs["end_date"]))
+        return {}
+
+    monkeypatch.setattr(actual_weather, "fetch_open_meteo_daily_actuals", fetch)
+    actual_weather.refresh_actual_weather(
+        load_recorded=lambda start, end: {}, save=lambda rows: None,
+        now_iso="2026-12-24T16:30:00Z", timezone="Asia/Tokyo",
+    )
+    assert requested == ["2026-11-10", "2026-12-24"]

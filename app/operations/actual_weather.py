@@ -12,8 +12,8 @@ from app.configuration.environment import env
 from app.operations.domain import fetch_open_meteo_daily_actuals
 
 ACTUAL_WEATHER_SOURCE = "open-meteo-archive"
-# 数回の実行漏れや提供元の遅れを補える長さで、1回の読み取りも少なく済む。
-ACTUAL_WEATHER_LOOKBACK_DAYS = 10
+# 1か月を超える停止も次の実行で自動的に補い、1回の読み取りは最大45件に収める。
+ACTUAL_WEATHER_LOOKBACK_DAYS = 45
 
 ActualWeather = dict[str, float | int | None]
 
