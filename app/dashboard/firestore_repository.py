@@ -425,6 +425,7 @@ def _weather_class_label(weather_class: Any) -> str | None:
         "fog": "霧",
         "rain": "雨",
         "snow": "雪",
+        "storm": "雷雨",
         "thunderstorm": "雷雨",
     }
     value = str(weather_class or "").strip().lower()

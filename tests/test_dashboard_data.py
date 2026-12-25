@@ -1586,3 +1586,12 @@ def test_dashboard_does_not_warn_stale_csv_for_today_window(tmp_path: Path, monk
     codes = {row["code"] for row in sliced.data.dashboard_warnings}
 
     assert "csv_actual_stale" not in codes
+
+
+def test_every_known_weather_class_has_a_dashboard_label() -> None:
+    from app.dashboard.firestore_repository import _weather_class_label
+    from app.domain.weather import open_meteo_weather_class
+
+    classes = {open_meteo_weather_class(code) for code in range(100)} - {"other"}
+    assert "storm" in classes
+    assert all(_weather_class_label(weather_class) for weather_class in classes)
