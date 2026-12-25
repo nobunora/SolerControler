@@ -7,7 +7,6 @@ import os
 import statistics
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Callable
 from zoneinfo import ZoneInfo
 
 from app.kpnet.monitoring_history import iter_charge_soc_points
@@ -30,16 +29,6 @@ def required_charge_percent_from_plan(plan_meta: PlanMeta) -> float:
     if isinstance(capacity_kwh, (int, float)) and isinstance(required_kwh, (int, float)) and capacity_kwh > 0 and required_kwh > 0:
         return max(0.0, 100.0 * float(required_kwh) / float(capacity_kwh))
     return target_soc
-
-
-def estimate_required_charge_kwh(*, plan_meta: PlanMeta, latest_soc_percent: float | None) -> float:
-    target_soc = max(0.0, min(100.0, float(plan_meta.get("target_soc_7_percent", 0.0) or 0.0)))
-    capacity_kwh = plan_meta.get("effective_capacity_kwh")
-    if latest_soc_percent is not None and isinstance(capacity_kwh, (int, float)) and capacity_kwh > 0:
-        soc_now = max(0.0, min(100.0, latest_soc_percent))
-        efficiency = max(0.7, float(os.getenv("KP_NIGHT_CHARGE_EFFICIENCY", "0.93").strip() or "0.93"))
-        return max(0.0, ((target_soc - soc_now) / 100.0 * float(capacity_kwh)) / efficiency)
-    return max(0.0, float(plan_meta.get("required_night_charge_kwh", 0.0) or 0.0))
 
 
 def _env_float_or_default(name: str, default: float) -> float:
@@ -155,18 +144,6 @@ def estimate_required_charge_percent_for_schedule(*, plan_meta: PlanMeta, latest
     if latest_soc_percent is not None:
         return max(0.0, target_soc - max(0.0, min(100.0, latest_soc_percent)))
     return required_charge_percent_from_plan(plan_meta)
-
-
-def estimate_forced_charge_minutes(
-    *, plan_meta: PlanMeta, latest_soc_percent: float | None, csv_paths: list[Path],
-    rate_estimator: Callable[[list[Path]], dict[str, float | int | str]] = estimate_forced_charge_rate_percent_per_hour,
-) -> tuple[int, dict[str, float | int | str]]:
-    charge_rate_info = rate_estimator(csv_paths)
-    required_percent = estimate_required_charge_percent_for_schedule(plan_meta=plan_meta, latest_soc_percent=latest_soc_percent)
-    rate = max(1.0, float(charge_rate_info["percent_per_hour"]))
-    minutes = int(math.ceil((required_percent / rate) * 60.0)) if required_percent > 0 else 0
-    charge_rate_info["required_charge_percent"] = required_percent
-    return minutes, charge_rate_info
 
 
 class ForcedChargeCompletionEstimator:

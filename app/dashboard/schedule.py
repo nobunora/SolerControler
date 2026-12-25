@@ -32,16 +32,6 @@ def _read_operation_conditions_config() -> dict[str, Any]:
     }
 
 
-def _find_variable_condition_value(conditions: dict[str, Any], *, target_id: str, default: str) -> str:
-    for item in conditions.get("variable", []):
-        if not isinstance(item, dict) or str(item.get("id") or "") != target_id:
-            continue
-        value = str(item.get("value") or "").strip()
-        if value:
-            return value
-    return default
-
-
 def _parse_hhmm_minutes(raw: str | None) -> int | None:
     try:
         hour_text, minute_text = str(raw or "").split(":", maxsplit=1)

@@ -52,7 +52,6 @@ from app.forecasting.correction import _build_forecast_correction as _build_fore
 from app.energy_plan.soc_cost import (
     ForecastScenario,
     PvForecastUncertainty,
-    SigmaBucket,
     optimize_soc_request,
 )
 from app.energy_plan.decision_feedback import load_soc_decision_prior_from_firestore
@@ -788,24 +787,12 @@ def _apply_uncertainty_floor(uncertainty: PvForecastUncertainty) -> PvForecastUn
     return apply_uncertainty_floor(uncertainty)
 
 
-def _sigma_buckets_for_cost_optimizer() -> tuple[SigmaBucket, ...]:
-    from app.energy_plan.optimization import sigma_buckets
-
-    return sigma_buckets()
-
-
 def _load_scenarios_for_cost_optimizer(
     forecast_correction: dict[str, object] | None = None,
 ) -> tuple[ForecastScenario, ...] | None:
     from app.energy_plan.optimization import load_scenarios
 
     return load_scenarios(forecast_correction)
-
-
-def _weather_upside_probability_for_cost_optimizer(forecast: dict[str, object]) -> float:
-    from app.energy_plan.optimization import weather_upside_probability
-
-    return weather_upside_probability(forecast)
 
 
 def _estimate_midday_surplus_from_pv_forecast(
