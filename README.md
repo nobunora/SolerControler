@@ -178,10 +178,7 @@ python kpnet_main.py
 - `NIGHT8_DAY_END_HHMM=23:00`
 - `NIGHT8_DAY_TIER1_UPPER_KWH=90`
 - `NIGHT8_DAY_TIER2_UPPER_KWH=230`
-- `NIGHT8_DAY_RATE_TIER1_YEN=31.80`
-- `NIGHT8_DAY_RATE_TIER2_YEN=39.10`
-- `NIGHT8_DAY_RATE_TIER3_YEN=43.62`
-- `NIGHT8_NIGHT_RATE_YEN=28.85`
+- 昼間・夜間の電力量単価は環境変数ではなく、適用開始日つきの料金表（`app/configuration/electricity_tariff.py`）で管理
 - `SOC_EXPORT_CONTRACT_STATUS=inactive`（売電契約状態。`active|inactive|unknown` を明示）
 - `SOC_EXPORT_VALUE_MODE=neutral`（売電未開始・売電収入0円のため、売電を収入にもペナルティにも算入しない）
 - `SOC_SELL_REVENUE_YEN_PER_KWH=0`（`active + revenue` の場合は正の契約単価が必須）

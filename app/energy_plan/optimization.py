@@ -9,6 +9,7 @@ from datetime import date, datetime, time
 from typing import Any, Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from app.configuration.electricity_tariff import current_tariff_schedule, rates_on
 from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
 from app.energy_plan.energy_model import DaytimeSocOptimizationResult
 from app.energy_plan.energy_model import optimize_target_soc_for_daytime, to_dict
@@ -157,11 +158,9 @@ def soc_cost_model_from_env(
 ) -> SocCostModel:
     """Prices intentionally live in one place so the objective is easy to audit."""
 
-    day_rate = _env_float(
-        "SOC_COST_DAY_BUY_RATE_YEN_PER_KWH",
-        _env_float("NIGHT8_DAY_RATE_TIER2_YEN", _env_float("DAY_RATE_YEN_PER_KWH", 39.10)),
-    )
-    night_rate = _env_float("SOC_COST_NIGHT_RATE_YEN_PER_KWH", _env_float("NIGHT8_NIGHT_RATE_YEN", 31.0))
+    schedule = current_tariff_schedule()
+    rates = rates_on(target_date, schedule) if target_date is not None else schedule[-1]
+    day_rate = rates.day_tier2_yen
     sell_value_ratio = _env_float_clamped("SOC_COST_SELL_VALUE_RATIO", 0.0, min_value=0.0, max_value=1.0)
     day_buy_penalty = max(0.0, _env_float("SOC_COST_DAY_BUY_PENALTY_FACTOR", 1.0))
     export_value_mode = os.getenv("SOC_EXPORT_VALUE_MODE", "penalty").strip().lower() or "penalty"
@@ -196,7 +195,7 @@ def soc_cost_model_from_env(
     sell_loss_override = (
         _env_float("SOC_COST_SELL_OPPORTUNITY_LOSS_YEN_PER_KWH", 0.0)
         if sell_loss_raw
-        else _env_float("SOC_EXPORT_PENALTY_YEN_PER_KWH", max(0.0, day_rate))
+        else _env_float("SOC_EXPORT_PENALTY_YEN_PER_KWH", day_rate)
         if export_value_mode == "penalty"
         else None
     )
@@ -208,8 +207,8 @@ def soc_cost_model_from_env(
     meter_available = (as_of is not None
                        and as_of.astimezone(ZoneInfo("Asia/Tokyo")).date() >= date(2026, 12, 14))
     return SocCostModel(
-        day_buy_rate_yen_per_kwh=max(0.0, day_rate),
-        night_buy_rate_yen_per_kwh=max(0.0, night_rate),
+        day_buy_rate_yen_per_kwh=day_rate,
+        night_buy_rate_yen_per_kwh=rates.night_yen,
         # Six complete billing periods: TEPCO / KP-NET night-grid import.
         # Calibrate billing energy, not battery charge or household load.
         night_grid_meter_factor=(TEPCO_NIGHT_GRID_METER_FACTOR
@@ -227,9 +226,9 @@ def soc_cost_model_from_env(
         monthly_day_buy_kwh_before_target=max(0.0, monthly_day_buy_kwh_before_target),
         day_tier1_upper_kwh=_env_float("NIGHT8_DAY_TIER1_UPPER_KWH", 90.0),
         day_tier2_upper_kwh=_env_float("NIGHT8_DAY_TIER2_UPPER_KWH", 230.0),
-        day_tier1_rate_yen_per_kwh=_env_float("NIGHT8_DAY_RATE_TIER1_YEN", 31.80),
-        day_tier2_rate_yen_per_kwh=_env_float("NIGHT8_DAY_RATE_TIER2_YEN", 39.10),
-        day_tier3_rate_yen_per_kwh=_env_float("NIGHT8_DAY_RATE_TIER3_YEN", 43.62),
+        day_tier1_rate_yen_per_kwh=rates.day_tier1_yen,
+        day_tier2_rate_yen_per_kwh=rates.day_tier2_yen,
+        day_tier3_rate_yen_per_kwh=rates.day_tier3_yen,
         monthly_tariff_projection_enabled=_env_bool(
             "SOC_MONTHLY_TARIFF_PROJECTION_ENABLED", True
         ),

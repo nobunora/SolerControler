@@ -46,10 +46,6 @@ class PipelineConfig:
     night8_day_end_hhmm: str
     night8_day_tier1_upper_kwh: float
     night8_day_tier2_upper_kwh: float
-    night8_day_rate_tier1_yen: float
-    night8_day_rate_tier2_yen: float
-    night8_day_rate_tier3_yen: float
-    night8_night_rate_yen: float
     storage_gcs_db_uri: str
     storage_gcs_daily_prefix: str
     storage_sync_enabled: bool
@@ -95,10 +91,6 @@ class PipelineConfig:
             night8_day_end_hhmm=env("NIGHT8_DAY_END_HHMM", default="23:00").strip() or "23:00",
             night8_day_tier1_upper_kwh=env_float("NIGHT8_DAY_TIER1_UPPER_KWH", default=90.0),
             night8_day_tier2_upper_kwh=env_float("NIGHT8_DAY_TIER2_UPPER_KWH", default=230.0),
-            night8_day_rate_tier1_yen=env_float("NIGHT8_DAY_RATE_TIER1_YEN", default=31.80),
-            night8_day_rate_tier2_yen=env_float("NIGHT8_DAY_RATE_TIER2_YEN", default=39.10),
-            night8_day_rate_tier3_yen=env_float("NIGHT8_DAY_RATE_TIER3_YEN", default=43.62),
-            night8_night_rate_yen=env_float("NIGHT8_NIGHT_RATE_YEN", default=28.85),
             storage_gcs_db_uri=env("DATA_GCS_DB_URI", default=""),
             storage_gcs_daily_prefix=env("DATA_GCS_DAILY_PREFIX", default=""),
             storage_sync_enabled=sync_enabled,

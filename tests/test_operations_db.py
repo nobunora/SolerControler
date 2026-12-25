@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.configuration.electricity_tariff import ElectricityRates
 from app.operations.cost_daily import DailyCostPolicy
 from app.operations import sqlite as ops
 from app.operations.domain import tiered_increment_cost
@@ -123,10 +124,6 @@ def test_recalc_cost_daily_night8_tiered(tmp_path: Path) -> None:
                 day_end_hhmm="23:00",
                 day_tier1_upper_kwh=90.0,
                 day_tier2_upper_kwh=230.0,
-                day_rate_tier1_yen=31.80,
-                day_rate_tier2_yen=39.10,
-                day_rate_tier3_yen=43.62,
-                night_rate_yen=28.85,
             ),
             updated_at="2026-05-02T00:00:00Z",
         )
@@ -203,10 +200,7 @@ def test_recalc_cost_daily_characterizes_missing_negative_and_day_boundaries(tmp
             policy=DailyCostPolicy(
                 day_rate_yen_per_kwh=31.0,
                 tariff_mode="night8_tiered",
-                day_rate_tier1_yen=1.0,
-                day_rate_tier2_yen=2.0,
-                day_rate_tier3_yen=3.0,
-                night_rate_yen=4.0,
+                tariff=(ElectricityRates("2000-01-01", 1.0, 2.0, 3.0, 4.0),),
             ),
             updated_at="2026-05-03T00:00:00Z",
         )

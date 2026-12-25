@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Iterable
 
 from app.configuration.billing_period import billing_period_for_target
-from app.domain.tariff import tiered_day_increment_cost
+from app.configuration.electricity_tariff import TariffSchedule, current_tariff_schedule, rates_on
+from app.domain.tariff import TieredTariff
 from app.domain.time_windows import DailyWindow, parse_hhmm
 
 
@@ -19,20 +20,17 @@ class EnergyInterval:
 
 @dataclass(frozen=True)
 class DailyCostPolicy:
-    # tiered モードで使う単価・境界は Night8 の契約値を初期値にする。flat モードでは日中単価だけを使う。
+    # tiered モードは適用日つき料金表の単価と段階境界を使う。flat モードでは日中単価だけを使う。
     tariff_mode: str = "flat"
     day_rate_yen_per_kwh: float = 0.0
     day_start_hhmm: str = "07:00"
     day_end_hhmm: str = "23:00"
     day_tier1_upper_kwh: float = 90.0
     day_tier2_upper_kwh: float = 230.0
-    day_rate_tier1_yen: float = 31.80
-    day_rate_tier2_yen: float = 39.10
-    day_rate_tier3_yen: float = 43.62
-    night_rate_yen: float = 28.85
+    tariff: TariffSchedule = field(default_factory=current_tariff_schedule)
 
 
-def daily_cost_policy(config: Any) -> DailyCostPolicy:
+def daily_cost_policy(config: Any, *, tariff: TariffSchedule | None = None) -> DailyCostPolicy:
     """Build the policy once from pipeline settings so every caller prices energy identically."""
     return DailyCostPolicy(
         tariff_mode=config.cost_tariff_mode,
@@ -41,10 +39,7 @@ def daily_cost_policy(config: Any) -> DailyCostPolicy:
         day_end_hhmm=config.night8_day_end_hhmm,
         day_tier1_upper_kwh=config.night8_day_tier1_upper_kwh,
         day_tier2_upper_kwh=config.night8_day_tier2_upper_kwh,
-        day_rate_tier1_yen=config.night8_day_rate_tier1_yen,
-        day_rate_tier2_yen=config.night8_day_rate_tier2_yen,
-        day_rate_tier3_yen=config.night8_day_rate_tier3_yen,
-        night_rate_yen=config.night8_night_rate_yen,
+        tariff=current_tariff_schedule() if tariff is None else tariff,
     )
 
 
@@ -111,19 +106,21 @@ def calculate_daily_costs(
         counterfactual_day_total = 0.0
         for day in days_by_period[period_start]:
             item = metrics[day]
-            actual = tiered_day_increment_cost(
-                previous_kwh=actual_day_total, delta_kwh=item["buy_day"],
-                tier1_upper_kwh=policy.day_tier1_upper_kwh, tier2_upper_kwh=policy.day_tier2_upper_kwh,
-                rate_tier1_yen=policy.day_rate_tier1_yen, rate_tier2_yen=policy.day_rate_tier2_yen,
-                rate_tier3_yen=policy.day_rate_tier3_yen,
-            ) + item["buy_night"] * policy.night_rate_yen
+            # A mid-period revision changes the price per kWh but not the accumulated tier usage.
+            rates = rates_on(day, policy.tariff)
+            tariff = TieredTariff(
+                tier1_upper_kwh=policy.day_tier1_upper_kwh,
+                tier2_upper_kwh=policy.day_tier2_upper_kwh,
+                tier1_rate_yen=rates.day_tier1_yen,
+                tier2_rate_yen=rates.day_tier2_yen,
+                tier3_rate_yen=rates.day_tier3_yen,
+            )
             counterfactual_day_kwh = item["buy_day"] + item["self_day"]
-            counterfactual = tiered_day_increment_cost(
-                previous_kwh=counterfactual_day_total, delta_kwh=counterfactual_day_kwh,
-                tier1_upper_kwh=policy.day_tier1_upper_kwh, tier2_upper_kwh=policy.day_tier2_upper_kwh,
-                rate_tier1_yen=policy.day_rate_tier1_yen, rate_tier2_yen=policy.day_rate_tier2_yen,
-                rate_tier3_yen=policy.day_rate_tier3_yen,
-            ) + (item["buy_night"] + item["self_night"]) * policy.night_rate_yen
+            actual = tariff.incremental_cost(actual_day_total, item["buy_day"]) + item["buy_night"] * rates.night_yen
+            counterfactual = (
+                tariff.incremental_cost(counterfactual_day_total, counterfactual_day_kwh)
+                + (item["buy_night"] + item["self_night"]) * rates.night_yen
+            )
             savings[day] = counterfactual - actual
             actual_day_total += item["buy_day"]
             counterfactual_day_total += counterfactual_day_kwh

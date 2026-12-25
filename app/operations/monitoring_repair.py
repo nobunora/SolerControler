@@ -21,6 +21,7 @@ from google.cloud.firestore_v1 import _helpers
 from google.cloud.firestore_v1.types import Document
 
 from app.configuration.billing_period import billing_period_for_target
+from app.configuration.electricity_tariff import current_tariff_schedule, schedule_from_rows, schedule_to_rows
 from app.operations.cost_daily import (
     DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs, daily_cost_policy,
 )
@@ -148,12 +149,13 @@ def _save_stage(state_path: Path, stage: str, receipt: dict[str, Any]) -> dict[s
 def _policy(cfg: PipelineConfig) -> dict[str, Any]:
     return {"day_rate_yen_per_kwh": cfg.day_rate_yen_per_kwh, "tariff_mode": cfg.cost_tariff_mode,
             **{name: getattr(cfg, name) for name in (
-                "night8_day_start_hhmm", "night8_day_end_hhmm", "night8_day_tier1_upper_kwh", "night8_day_tier2_upper_kwh",
-                "night8_day_rate_tier1_yen", "night8_day_rate_tier2_yen", "night8_day_rate_tier3_yen", "night8_night_rate_yen")}}
+                "night8_day_start_hhmm", "night8_day_end_hhmm", "night8_day_tier1_upper_kwh", "night8_day_tier2_upper_kwh")},
+            "tariff": schedule_to_rows(current_tariff_schedule())}
 
 
 def _cost_policy(policy: dict[str, Any]) -> DailyCostPolicy:
-    return daily_cost_policy(SimpleNamespace(cost_tariff_mode=policy["tariff_mode"], **policy))
+    return daily_cost_policy(SimpleNamespace(cost_tariff_mode=policy["tariff_mode"], **policy),
+                             tariff=schedule_from_rows(policy["tariff"]))
 
 
 def _calibration_current_preimage(cfg: PipelineConfig, deadline: float) -> tuple[dict[str, Any], dict[str, Any]]:

@@ -114,10 +114,6 @@ def test_firestore_actual_only_import_does_not_write_night_plan(monkeypatch) -> 
         night8_day_end_hhmm="23:00",
         night8_day_tier1_upper_kwh=90.0,
         night8_day_tier2_upper_kwh=230.0,
-        night8_day_rate_tier1_yen=31.8,
-        night8_day_rate_tier2_yen=39.1,
-        night8_day_rate_tier3_yen=43.62,
-        night8_night_rate_yen=28.85,
     )
 
     _ingest_firestore(

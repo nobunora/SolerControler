@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.configuration.electricity_tariff import ElectricityRates
 from app.operations.cost_daily import DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs
 
 
@@ -16,10 +17,7 @@ def test_calculate_daily_costs_characterizes_tiered_boundaries_and_missing_value
     ]
     policy = DailyCostPolicy(
         tariff_mode="night8_tiered",
-        day_rate_tier1_yen=1.0,
-        day_rate_tier2_yen=2.0,
-        day_rate_tier3_yen=3.0,
-        night_rate_yen=4.0,
+        tariff=(ElectricityRates("2000-01-01", 1.0, 2.0, 3.0, 4.0),),
     )
 
     results = calculate_daily_costs(intervals, policy)
@@ -104,3 +102,22 @@ def test_day_tier_reset_follows_configured_closing_day(monkeypatch: pytest.Monke
     assert [result.savings_yen for result in results] == [
         pytest.approx(10 * 39.10), pytest.approx(10 * 39.10), pytest.approx(10 * 31.80),
     ]
+
+
+def test_revised_prices_apply_from_their_own_date_without_resetting_the_tier() -> None:
+    schedule = (
+        ElectricityRates("2024-11-15", 31.80, 39.10, 43.62, 28.85),
+        ElectricityRates("2026-11-01", 31.85, 39.15, 43.62, 28.90),
+    )
+    results = calculate_daily_costs(
+        [
+            EnergyInterval("2026-10-31T01:00:00", 10.0, 0.0),
+            EnergyInterval("2026-10-31T12:00:00", 100.0, 90.0),
+            EnergyInterval("2026-11-01T01:00:00", 10.0, 0.0),
+            EnergyInterval("2026-11-01T12:00:00", 20.0, 10.0),
+        ],
+        DailyCostPolicy(tariff_mode="night8_tiered", tariff=schedule),
+    )
+
+    assert results[0].savings_yen == pytest.approx(10 * 39.10 + 10 * 28.85)
+    assert results[1].savings_yen == pytest.approx(10 * 39.15 + 10 * 28.90)
