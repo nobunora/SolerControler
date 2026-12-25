@@ -57,6 +57,36 @@ class RevisionReader:
             return list(method(timeout=self.timeout(), retry=self.retry, read_time=self.read_time))
         return list(self.run(read))
 
+    def pages(self, query: Any, field: str, *, max_documents: int, label: str) -> tuple[list[list[Any]], int]:
+        """Read every page of a query ordered by field and __name__.
+
+        Returns the pages and how many look-ahead rows were read twice.
+        """
+        pages: list[list[Any]] = []
+        sentinel_reads = 0
+        count = 0
+        cursor: tuple[str, str] | None = None
+        seen: set[str] = set()
+        while True:
+            page = self.query(query.limit(PAGE_SIZE + 1))
+            self.timeout()
+            # Sentinels are read again by the following query and counted as reads.
+            sentinel_reads += max(0, len(page) - PAGE_SIZE)
+            accepted = page[:PAGE_SIZE]
+            count += len(accepted)
+            if count > max_documents:
+                raise ValueError(f"dashboard {label} source exceeds {max_documents} documents")
+            for snapshot in accepted:
+                current = (str((snapshot.to_dict() or {}).get(field, "")), str(snapshot.id))
+                if not current[0] or (cursor is not None and current <= cursor) or snapshot.id in seen:
+                    raise ValueError(f"dashboard {label} source cursor did not advance")
+                cursor = current
+                seen.add(snapshot.id)
+            pages.append(accepted)
+            if len(page) <= PAGE_SIZE:
+                return pages, sentinel_reads
+            query = query.start_after(accepted[-1])
+
     def documents(self, client: Any, refs: list[Any], fields: list[str]) -> list[Any]:
         return list(self.run(lambda: list(client.get_all(refs, field_paths=fields, timeout=self.timeout(),
                                                        retry=self.retry, read_time=self.read_time))))
