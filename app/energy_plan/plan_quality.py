@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from typing import Any, cast
 
+from app.energy_plan.env_values import _env_float
 from app.energy_plan.soc_cost import PvForecastUncertainty, SocCostModel
+
+
 def _to_optional_float(value: object) -> float | None:
     if value is None:
         return None
@@ -24,31 +26,6 @@ def _to_optional_int(value: object) -> int | None:
     if as_float is None:
         return None
     return int(as_float)
-
-
-# readable-code-audit: skip DUP-01 — unknown non-empty values intentionally mean false here, unlike the shared helper which returns its default for unknown values.
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name, "").strip().lower()
-    if not raw:
-        return default
-    return raw in {"1", "true", "yes", "y", "on"}
-
-
-# readable-code-audit: skip DUP-01 — malformed numeric planning settings must fall back locally instead of raising like the strict shared parser.
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name, "").strip()
-    if not raw:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
-# readable-code-audit: skip DUP-01 — this clamp deliberately keeps Energy Plan's malformed-value fallback behavior from `_env_float`.
-def _env_float_clamped(name: str, default: float, *, min_value: float, max_value: float) -> float:
-    value = _env_float(name, default)
-    return max(min_value, min(max_value, value))
 
 
 def _pv_uncertainty_from_forecast(pv_forecast: dict[str, object] | None) -> PvForecastUncertainty:

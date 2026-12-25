@@ -9,6 +9,7 @@ from datetime import date, datetime, time
 from typing import Any, Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
 from app.energy_plan.energy_model import DaytimeSocOptimizationResult
 from app.energy_plan.energy_model import optimize_target_soc_for_daytime, to_dict
 from app.energy_plan.decision_feedback import load_soc_decision_prior_from_firestore
@@ -574,23 +575,6 @@ def run_current_optimizer(
         cost_optimization_payload=cost_payload,
     )
 
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name, "").strip().lower()
-    return default if not raw else raw in {"1", "true", "yes", "on"}
-
-
-def _env_float(name: str, default: float) -> float:
-    try:
-        value = float(os.getenv(name, str(default)))
-    except ValueError:
-        return default
-    return value if math.isfinite(value) else default
-
-
-def _env_float_clamped(name: str, default: float, *, min_value: float, max_value: float) -> float:
-    return max(min_value, min(max_value, _env_float(name, default)))
 
 
 def _optional_float(value: object) -> float | None:
