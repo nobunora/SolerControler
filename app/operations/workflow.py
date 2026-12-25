@@ -20,7 +20,6 @@ from app.operations.tariff_refresh import activate_electricity_tariff
 _SUCCESSFUL_SETTING_STATUSES = {"applied", "skipped-no-change"}
 
 
-# readable-code-audit: skip DUP-01 — unknown non-empty pipeline flags intentionally disable the optional step, unlike the shared helper which returns its default.
 def _monitoring_full_backfill_requested() -> bool:
     return _env_bool("DATA_MONITORING_FULL_BACKFILL", False)
 
