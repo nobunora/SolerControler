@@ -20,6 +20,7 @@ def test_forecast_job_ingests_csv_actuals_before_plan_and_forecast_persistence(m
             Path(env["KP_NIGHT_PLAN_PATH"]).write_bytes(b"{}")
     monkeypatch.setattr(forecast_job, "_run", run)
     monkeypatch.setattr(forecast_job, "open_firestore", lambda: "client")
+    monkeypatch.setattr(forecast_job, "activate_electricity_tariff", lambda _client: None)
     recovered: list[dict] = []
     monkeypatch.setattr(forecast_job, "recover_missing_forecast_snapshots", lambda client, **kwargs: recovered.append({"client": client, **kwargs}) or {})
     # A unit test must never rebuild/upload the real dashboard snapshot when

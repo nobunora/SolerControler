@@ -13,6 +13,7 @@ from app.dashboard.snapshots import dashboard_snapshot_prefix, write_dashboard_s
 from app.operations.forecast_persistence import persist_forecast_only_plan
 from app.operations.forecast_recovery import recover_missing_forecast_snapshots
 from app.operations.pv_ideal_max import ideal_max_archive_prefix
+from app.operations.tariff_refresh import activate_electricity_tariff
 from app.runtime.command_adapter import _run
 from app.runtime.night_soc_time_contract import FORCED_MONITOR_CUTOFF
 
@@ -38,6 +39,7 @@ def generate_forecast_plan(*, target_date: str | None = None) -> Path:
     # HISTORICAL_FAILURE_LOCK: recover prior saved forecasts before refreshing
     # actuals/bootstrap; a successful new day must not leave yesterday missing.
     client = open_firestore()
+    activate_electricity_tariff(client)
     recovery = recover_missing_forecast_snapshots(
         client, target_date=target_date,
         recorded_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),

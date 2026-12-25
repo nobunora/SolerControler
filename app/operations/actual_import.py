@@ -19,6 +19,7 @@ from app.dashboard.incremental_revisions import IncrementalRevisionClient
 from app.kpnet.monitoring_history import find_latest_kpnet_csv_paths
 from app.operations.cost_daily import daily_cost_policy
 from app.operations import firestore as source
+from app.operations.tariff_refresh import activate_electricity_tariff
 from app.operations.monitoring_sync import monitoring_sync_window, prepare_monitoring_csvs
 from app.operations.sqlite import PipelineConfig
 from app.runtime.command_adapter import _run
@@ -187,6 +188,7 @@ def save_date_actuals(client: Any, target_date: str, directory: Path) -> list[st
         # With no supplied rows, sync_monitoring_csvs returns without a batch write.
         raise NoActualMeasurementsError("requested date has no actual measurements")
     source.recalc_monitoring_daily_metrics(client, calendar_dates={target_date}, dashboard_affected_dates={target_date}, updated_at=now)
+    activate_electricity_tariff(client)
     period_start = billing_period_for_target(day)[0].isoformat()
     source.recalc_cost_daily_from(client, start_date=period_start, end_ts=window.end_ts, updated_at=now,
                                  policy=daily_cost_policy(cfg), write_dates={target_date})

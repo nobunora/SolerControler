@@ -499,6 +499,7 @@ def test_single_date_import_rebuilds_cost_from_the_billing_period(tmp_path, monk
     monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "14")
     calls = []
     monkeypatch.setattr(worker, "find_latest_kpnet_csv_paths", lambda _: [tmp_path / "actual.csv"])
+    monkeypatch.setattr(worker, "activate_electricity_tariff", lambda _client: None)
     monkeypatch.setattr(worker.source, "sync_monitoring_csvs",
                         lambda *_, **__: SimpleNamespace(materialization_dates=(target,), changed_count=0))
     monkeypatch.setattr(worker.source, "recalc_monitoring_daily_metrics", lambda *_, **__: None)

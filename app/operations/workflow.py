@@ -14,6 +14,7 @@ from app.operations.cost_daily import daily_cost_policy
 from app.operations.forecast_snapshot import persist_forecast_snapshots
 from app.operations.monitoring_sync import earliest_changed_billing_period_start, prepare_monitoring_csvs, window_from_ingested_at
 from app.operations.pv_ideal_max import update_ideal_max_after_import
+from app.operations.tariff_refresh import activate_electricity_tariff
 
 _SUCCESSFUL_SETTING_STATUSES = {"applied", "skipped-no-change"}
 
@@ -393,6 +394,7 @@ def _ingest_firestore(
 
     client = firestore_ops.open_firestore()
     firestore_ops.ensure_schema(client)
+    activate_electricity_tariff(client)
     csv_rows = 0
     monitoring_changes = None
     csv_run_id = csv_run_dir.name if csv_run_dir else ""

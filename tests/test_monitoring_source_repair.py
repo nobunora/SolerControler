@@ -80,6 +80,7 @@ def workflow_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(firestore_ops, "recalc_cost_daily_from", cost)
     monkeypatch.setattr(workflow, "_refresh_dashboard_snapshots", refresh_calls.append)
     monkeypatch.setattr(workflow, "refresh_actual_weather", lambda **_kwargs: [])
+    monkeypatch.setattr(workflow, "activate_electricity_tariff", lambda _client: None)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("actual-only repair must not invoke forecast/settings/backup producers")

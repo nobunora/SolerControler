@@ -103,6 +103,7 @@ def test_firestore_actual_only_import_does_not_write_night_plan(monkeypatch) -> 
     monkeypatch.setattr(firestore_ops, "upsert_pipeline_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(workflow, "_refresh_dashboard_snapshots", lambda _cfg: None)
     monkeypatch.setattr(workflow, "refresh_actual_weather", lambda **_kwargs: [])
+    monkeypatch.setattr(workflow, "activate_electricity_tariff", lambda _client: None)
     cfg = SimpleNamespace(
         site_id="test-site",
         slot="manual-csv",
