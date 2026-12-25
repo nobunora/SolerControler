@@ -364,36 +364,36 @@ dashboard metricsとPV endのために同一日rangeを重複取得しないこ�
 
 既存 calculate_daily_costs のflat fixtureとbounded recompute結果が一致。
 
-### T-COST-002 earliest changed month startからquery
+### T-COST-002 earliest changed billing period startからquery
 
 earliest changed = 2026-09-18。
 
 Expected:
-- cost source read start = 2026-09-01
+- cost source read start = 2026-09-15
 - それ以前の monitoring row を読まない
 
 ### T-COST-003 cumulative baseline
 
-8/31 cost_daily:
+9/14 cost_daily:
 - cumulative_kwh=100
 - cumulative_yen=2000
 
-9/1以降の再計算へbaselineが正しく加算される。
+9/15以降の再計算へbaselineが正しく加算される。
 
 ### T-COST-004 no baseline
 
 過去cost_dailyが無い場合 baseline=0。
 
-### T-COST-005 tiered month cumulative
+### T-COST-005 tiered billing period cumulative
 
 9/18訂正がtier boundary前後へ影響するfixtureを作る。
-9/18だけ単独計算した値ではなく、9/1からの月内累積で正しく計算されること。
+9/18だけ単独計算した値ではなく、9/15からの請求期間内累積で正しく計算されること。
 
-### T-COST-006 month boundary
+### T-COST-006 billing period boundary
 
-10/01実行で9/30が変更。
-Expected: cost_recalc_start = 2026-09-01。
-9月と10月の月内tier resetも正しい。
+10/15実行で10/14が変更。
+Expected: cost_recalc_start = 2026-09-15。
+10/14と10/15の間でtierがresetし、9/30と10/1の間ではresetしない。
 
 ### T-COST-007 unrelated history scanなし
 

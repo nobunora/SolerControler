@@ -120,21 +120,32 @@ def test_progress_callback_failure_after_ack_keeps_write_and_marks_unknown():
     assert [event["event"] for event in events] == ["unit_prepared", "commit_ack", "progress_unknown"]
 
 
-def test_cost_tier_boundaries_following_day_october_reset_and_prior_baseline():
+def test_cost_tiers_reset_on_billing_day_not_month_start_and_keep_prior_baseline():
     client = RepairClient()
-    client.put("cost_daily/2026-08-31", {"date": "2026-08-31", "cumulative_kwh": 100.0, "cumulative_yen": 1000.0})
-    for day, buy, load in (("2026-09-01", 90.0, 100.0), ("2026-09-21", 140.0, 150.0), ("2026-10-01", 90.0, 100.0)):
+    client.put("cost_daily/2026-09-14", {"date": "2026-09-14", "cumulative_kwh": 100.0, "cumulative_yen": 1000.0})
+    for day, buy, load in (("2026-09-15", 90.0, 100.0), ("2026-10-01", 50.0, 60.0), ("2026-10-15", 90.0, 100.0)):
         ts = day + "T07:00:00"
         client.put("monitoring_samples/" + ts, {"ts": ts, "load_kwh": load, "buy_kwh": buy})
-    producer.recalc_cost_daily_from(client, start_date="2026-09-01", end_ts="2026-10-02T00:00:00",
+    producer.recalc_cost_daily_from(client, start_date="2026-09-15", end_ts="2026-10-16T00:00:00",
         day_rate_yen_per_kwh=31, tariff_mode="night8_tiered", updated_at="fixed",
         deadline=time.monotonic() + 60, on_progress=lambda event: None)
-    assert client.data["cost_daily/2026-09-01"]["savings_yen"] == pytest.approx(10 * 39.1)
-    assert client.data["cost_daily/2026-09-21"]["savings_yen"] == pytest.approx(130 * 39.1 + 20 * 43.62 - 140 * 39.1)
-    october = client.data["cost_daily/2026-10-01"]
-    assert october["savings_yen"] == pytest.approx(10 * 39.1)
-    assert october["cumulative_kwh"] == 130
-    assert october["cumulative_yen"] == pytest.approx(1000 + 391 + 481.4 + 391)
+    assert client.data["cost_daily/2026-09-15"]["savings_yen"] == pytest.approx(10 * 39.1)
+    # October 1 continues at 90 kWh in tier 2; a month-start reset would give 10 * 31.8.
+    assert client.data["cost_daily/2026-10-01"]["savings_yen"] == pytest.approx(10 * 39.1)
+    reset = client.data["cost_daily/2026-10-15"]
+    assert reset["savings_yen"] == pytest.approx(10 * 39.1)
+    assert reset["cumulative_kwh"] == 130
+    assert reset["cumulative_yen"] == pytest.approx(1000 + 3 * 391)
+
+
+def test_cost_stage_rejects_state_prepared_with_month_start(prepared_repair, monkeypatch):
+    client, cfg, path = apply_fixture(prepared_repair)
+    original = repair._load
+    assert original(path, client)["cost_start_date"] == "2026-09-15"
+    monkeypatch.setattr(repair, "_load", lambda *args: {**original(*args), "cost_start_date": "2026-09-01"})
+    with pytest.raises(ValueError, match="not a billing period start"):
+        repair.regenerate_derived(client=client, cfg=cfg, state_path=path, stage="cost")
+    assert client.writes == []
 
 
 def test_verified_same_source_resume_has_no_extra_derived_commit(prepared_repair):

@@ -66,3 +66,41 @@ def test_apply_cumulative_baseline_preserves_daily_values_and_offsets_totals() -
     assert adjusted[0].cumulative_yen == pytest.approx(2010.0)
     assert adjusted[1].cumulative_kwh == pytest.approx(103.0)
     assert adjusted[1].cumulative_yen == pytest.approx(2030.0)
+
+
+def test_day_tiers_continue_over_month_start_and_reset_on_the_fifteenth(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SOC_MONTHLY_TIER_CLOSE_DAY", raising=False)
+    monkeypatch.delenv("DASHBOARD_AGGREGATION_CLOSE_DAY", raising=False)
+    # Each day has 10 kWh of daytime self-consumption, valued at the marginal tier.
+    results = calculate_daily_costs(
+        [
+            EnergyInterval("2026-08-31T12:00:00", 100.0, 90.0),
+            EnergyInterval("2026-09-01T12:00:00", 150.0, 140.0),
+            EnergyInterval("2026-09-14T12:00:00", 20.0, 10.0),
+            EnergyInterval("2026-09-15T12:00:00", 20.0, 10.0),
+        ],
+        DailyCostPolicy(tariff_mode="night8_tiered"),
+    )
+
+    assert [(result.date, result.savings_yen) for result in results] == [
+        ("2026-08-31", pytest.approx(10 * 39.10)),
+        ("2026-09-01", pytest.approx(130 * 39.10 + 20 * 43.62 - 140 * 39.10)),
+        ("2026-09-14", pytest.approx(10 * 43.62)),
+        ("2026-09-15", pytest.approx(10 * 31.80)),
+    ]
+
+
+def test_day_tier_reset_follows_configured_closing_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "20")
+    results = calculate_daily_costs(
+        [
+            EnergyInterval("2026-09-14T12:00:00", 100.0, 90.0),
+            EnergyInterval("2026-09-15T12:00:00", 20.0, 10.0),
+            EnergyInterval("2026-09-21T12:00:00", 20.0, 10.0),
+        ],
+        DailyCostPolicy(tariff_mode="night8_tiered"),
+    )
+
+    assert [result.savings_yen for result in results] == [
+        pytest.approx(10 * 39.10), pytest.approx(10 * 39.10), pytest.approx(10 * 31.80),
+    ]

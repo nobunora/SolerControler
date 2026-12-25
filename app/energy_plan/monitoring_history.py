@@ -8,11 +8,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.configuration.billing_period import billing_period_for_target
 from app.energy_plan.monthly_projection import (
     _clock_minutes,
     _is_within_window,
     _parse_hhmm,
-    billing_period_for_target,
     previous_billing_period_for_target,
 )
 from app.parsing.numbers import to_float

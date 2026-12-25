@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from google.cloud import firestore
 from dataclasses import replace
 
+from app.configuration.billing_period import billing_period_for_target
 from app.dashboard.date_snapshots import capture_date_refresh, publish_date_refresh
 from app.dashboard.incremental_revisions import IncrementalRevisionClient
 from app.kpnet.monitoring_history import find_latest_kpnet_csv_paths
@@ -185,11 +186,11 @@ def save_date_actuals(client: Any, target_date: str, directory: Path) -> list[st
         # With no supplied rows, sync_monitoring_csvs returns without a batch write.
         raise NoActualMeasurementsError("requested date has no actual measurements")
     source.recalc_monitoring_daily_metrics(client, calendar_dates={target_date}, dashboard_affected_dates={target_date}, updated_at=now)
-    month_start = day.replace(day=1).isoformat()
+    period_start = billing_period_for_target(day)[0].isoformat()
     cost_options = {name: getattr(cfg, name) for name in (
         "night8_day_start_hhmm", "night8_day_end_hhmm", "night8_day_tier1_upper_kwh", "night8_day_tier2_upper_kwh",
         "night8_day_rate_tier1_yen", "night8_day_rate_tier2_yen", "night8_day_rate_tier3_yen", "night8_night_rate_yen")}
-    source.recalc_cost_daily_from(client, start_date=month_start, end_ts=window.end_ts, updated_at=now,
+    source.recalc_cost_daily_from(client, start_date=period_start, end_ts=window.end_ts, updated_at=now,
                                  day_rate_yen_per_kwh=cfg.day_rate_yen_per_kwh, tariff_mode=cfg.cost_tariff_mode,
                                  write_dates={target_date}, **cost_options)
     # A correction can invalidate later cumulative figures/night-window totals.

@@ -391,12 +391,12 @@ D   00:00～07:00
 
 ### 12.1 再計算開始日
 
-最古の変更日が属する月の1日を `cost_recalc_start` とする。
+最古の変更日が属する請求期間の開始日（既定は15日）を `cost_recalc_start` とする。締め日は `SOC_MONTHLY_TIER_CLOSE_DAY`（既定14）で決まる。
 
 理由:
 
-- `night8_tiered` は同一月内の累積買電量で段階料金が変化する。
-- 月途中だけを独立再計算すると段階境界が壊れる。
+- `night8_tiered` は同一請求期間（前月15日〜当月14日）内の累積買電量で段階料金が変化する。
+- 請求期間の途中だけを独立再計算すると段階境界が壊れる。
 
 ### 12.2 再計算終了日
 
@@ -527,7 +527,7 @@ snapshot_updated=true|false
 - 既存と同一の監視rowへのwrite禁止
 - KP-NET取得月は直近4日が属する月のみ
 - dashboard/PV集計readはaffected datesに限定
-- cost readは最古変更月の月初以降に限定
+- cost readは最古変更日の請求期間開始日以降に限定
 - 変更0件ならmonitoring由来の再集計を行わない
 
 ### 目標
@@ -575,7 +575,7 @@ daily materialization writes: 0
 9. CSV内部競合を安全にskip/reportする。
 10. 通常pipelineから monitoring_samples 全履歴scanが消える。
 11. dashboard/PV日次集計はaffected datesだけ再計算する。
-12. cost_dailyは月初baseline方式で有界再計算する。
+12. cost_dailyは請求期間開始日baseline方式で有界再計算する。
 13. 変更0件ではmonitoring由来の再集計を行わない。
 14. bootstrap/historyの既存更新契約を維持する。
 15. SQLite/PostgreSQL/Firestoreの一意性契約を維持する。

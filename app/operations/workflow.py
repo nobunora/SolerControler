@@ -9,7 +9,7 @@ from typing import Any
 from app.operations import sqlite as sqlite_ops
 from app.backup.weekly import create_weekly_diff_backup
 from app.operations.forecast_snapshot import persist_forecast_snapshots
-from app.operations.monitoring_sync import earliest_changed_month_start, prepare_monitoring_csvs, window_from_ingested_at
+from app.operations.monitoring_sync import earliest_changed_billing_period_start, prepare_monitoring_csvs, window_from_ingested_at
 from app.operations.pv_ideal_max import update_ideal_max_after_import
 
 _SUCCESSFUL_SETTING_STATUSES = {"applied", "skipped-no-change"}
@@ -227,7 +227,7 @@ def _ingest_sqlite(
         hit_rate = sqlite_ops.recalc_model_hit_rates(conn, updated_at=now_iso)
         print(f"[db_pipeline] model hit_rate={hit_rate!r}")
         if monitoring_changes is not None and monitoring_changes.changed_count:
-            cost_start = earliest_changed_month_start(monitoring_changes)
+            cost_start = earliest_changed_billing_period_start(monitoring_changes)
             if cost_start is not None:
                 cost_rows = sqlite_ops.recalc_cost_daily_from(
                     conn,
@@ -350,7 +350,7 @@ def _ingest_postgres(
         hit_rate = postgres_ops.recalc_model_hit_rates(conn, updated_at=now_iso)
         print(f"[db_pipeline] model hit_rate={hit_rate!r}")
         if monitoring_changes is not None and monitoring_changes.changed_count:
-            cost_start = earliest_changed_month_start(monitoring_changes)
+            cost_start = earliest_changed_billing_period_start(monitoring_changes)
             if cost_start is not None:
                 cost_rows = postgres_ops.recalc_cost_daily_from(
                     conn,
@@ -490,7 +490,7 @@ def _ingest_firestore(
     hit_rate = firestore_ops.recalc_model_hit_rates(client, updated_at=now_iso)
     print(f"[db_pipeline] model hit_rate={hit_rate!r}")
     if monitoring_changes is not None and monitoring_changes.changed_count:
-        cost_start = earliest_changed_month_start(monitoring_changes)
+        cost_start = earliest_changed_billing_period_start(monitoring_changes)
         if cost_start is not None:
             cost_rows = firestore_ops.recalc_cost_daily_from(
                 client,

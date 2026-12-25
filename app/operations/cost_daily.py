@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Iterable
 
+from app.configuration.billing_period import billing_period_for_target
 from app.domain.tariff import tiered_day_increment_cost
 from app.domain.time_windows import DailyWindow, parse_hhmm
 
@@ -85,13 +86,14 @@ def calculate_daily_costs(
             item["buy_night"] += buy_kwh
 
     savings: dict[str, float] = {}
-    days_by_month: dict[str, list[str]] = defaultdict(list)
+    # The contract tiers reset at the start of the billing period (the 15th), not on the 1st.
+    days_by_period: dict[date, list[str]] = defaultdict(list)
     for day in sorted(metrics):
-        days_by_month[day[:7]].append(day)
-    for month in sorted(days_by_month):
+        days_by_period[billing_period_for_target(date.fromisoformat(day))[0]].append(day)
+    for period_start in sorted(days_by_period):
         actual_day_total = 0.0
         counterfactual_day_total = 0.0
-        for day in days_by_month[month]:
+        for day in days_by_period[period_start]:
             item = metrics[day]
             actual = tiered_day_increment_cost(
                 previous_kwh=actual_day_total, delta_kwh=item["buy_day"],

@@ -19,6 +19,7 @@ from typing import Any, Literal
 from google.cloud.firestore_v1 import _helpers
 from google.cloud.firestore_v1.types import Document
 
+from app.configuration.billing_period import billing_period_for_target
 from app.operations.monitoring_sync import MONITORING_FIELDS, prepare_monitoring_csvs
 from app.operations.sqlite import PipelineConfig
 
@@ -245,7 +246,7 @@ def prepare_source_repair(
     if not candidates and any(isinstance((snapshots[f"monitoring_samples/{ts}"].to_dict() or {}).get(field), bool)
                               for ts in expected for field in MONITORING_FIELDS[1:]):
         raise ValueError("verified existing source contains invalid boolean energy/SOC")
-    cost_start = target_dates[0].replace(day=1).isoformat()
+    cost_start = billing_period_for_target(target_dates[0])[0].isoformat()
     if datetime.fromisoformat(cost_end_ts) <= datetime.fromisoformat(f"{target}T00:00:00"):
         raise ValueError("cost end must include the repaired day")
     affected = [target, (target_dates[0] + timedelta(days=1)).isoformat()]
@@ -518,6 +519,8 @@ def regenerate_derived(
     state = _load(state_path, client)
     if _policy(cfg) != state["policy"] or cfg.data_backend != "firestore":
         raise ValueError("prepared calculation policy changed")
+    if stage == "cost" and state["cost_start_date"] != billing_period_for_target(date.fromisoformat(min(state["target_dates"])))[0].isoformat():
+        raise ValueError("prepared cost start is not a billing period start; prepare the repair again")
     if verify_source_repair(client=client, state_path=state_path)["status"] != "verified":
         raise ValueError("source repair is not verified")
     if stage == "history":
