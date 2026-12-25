@@ -265,189 +265,44 @@ def _clear_tables(conn: sqlite3.Connection, table_names: list[str]) -> None:
         conn.execute(f"DELETE FROM {table}")
 
 
-def _insert_sqlite_row(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
-    columns = TABLE_SPECS[table]["columns"]
-    values = [_row_value(row, col) for col in columns if col != "event_id"]
+def _storage_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
+    """Map one source document to the SQLite columns of its table, in one place for insert and upsert."""
+    values = {column: _row_value(row, column) for column in TABLE_SPECS[table]["columns"] if column != "event_id"}
     if table == "settings_events":
-        conn.execute(
-            """
-            INSERT INTO settings_events (
-                run_id, slot, profile, status, changed_fields_json, detail_json, source_doc_id, recorded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                row.get("run_id"),
-                row.get("slot"),
-                row.get("profile"),
-                row.get("status"),
-                _json_text(row.get("changed_fields_json")),
-                _json_text(row.get("detail_json")),
-                row.get("source_doc_id") or row.get("event_id"),
-                row.get("recorded_at"),
-            ),
-        )
-        return
+        values["source_doc_id"] = row.get("source_doc_id") or row.get("event_id")
     if table == "forecast_hourly":
-        conn.execute(
-            """
-            INSERT INTO forecast_hourly (
-                date, hour, forecast_pv_kwh, forecast_load_kwh, forecast_charge_kwh,
-                forecast_soc_percent, forecast_grid_charge_kwh,
-                forecast_weather_code, forecast_precipitation_mm, forecast_precipitation_probability,
-                forecast_cloud_cover, forecast_shortwave_radiation_w_m2,
-                forecast_temp_c, forecast_relative_humidity_percent,
-                forecast_dew_point_c, forecast_wind_speed_10m,
-                source, is_reconstructed, forecast_reconstruction_id,
-                forecast_reconstructed_at, forecast_reconstruction_model_version,
-                forecast_reconstruction_basis, updated_at, forecast_run_id, forecast_issued_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                row.get("date"),
-                _as_int(row.get("hour")),
-                _as_float(row.get("forecast_pv_kwh")),
-                _as_float(row.get("forecast_load_kwh")),
-                _as_float(row.get("forecast_charge_kwh")),
-                _as_float(row.get("forecast_soc_percent")),
-                _as_float(row.get("forecast_grid_charge_kwh")),
-                _as_int(row.get("forecast_weather_code")),
-                _as_float(row.get("forecast_precipitation_mm")),
-                _as_float(row.get("forecast_precipitation_probability")),
-                _as_float(row.get("forecast_cloud_cover")),
-                _as_float(row.get("forecast_shortwave_radiation_w_m2")),
-                _as_float(row.get("forecast_temp_c")),
-                _as_float(row.get("forecast_relative_humidity_percent")),
-                _as_float(row.get("forecast_dew_point_c")),
-                _as_float(row.get("forecast_wind_speed_10m")),
-                row.get("source"),
-                1 if row.get("is_reconstructed") is True else 0 if row.get("is_reconstructed") is False else None,
-                row.get("forecast_reconstruction_id"),
-                row.get("forecast_reconstructed_at"),
-                row.get("forecast_reconstruction_model_version"),
-                row.get("forecast_reconstruction_basis"),
-                row.get("updated_at") or row.get("forecast_reconstructed_at") or row.get("forecast_issued_at"),
-                row.get("forecast_run_id"),
-                row.get("forecast_issued_at"),
-            ),
+        for column in ("forecast_dew_point_c", "forecast_wind_speed_10m"):
+            values[column] = _as_float(row.get(column))
+        reconstructed = row.get("is_reconstructed")
+        values["is_reconstructed"] = int(reconstructed) if isinstance(reconstructed, bool) else None
+        values["updated_at"] = (
+            row.get("updated_at") or row.get("forecast_reconstructed_at") or row.get("forecast_issued_at")
         )
-        return
+    return values
 
-    cols = [col for col in columns if col != "event_id"]
-    placeholders = ", ".join(["?"] * len(cols))
+
+def _insert_sqlite_row(
+    conn: sqlite3.Connection, table: str, row: dict[str, Any], *, conflict_clause: str = "",
+) -> None:
+    values = _storage_row(table, row)
+    placeholders = ", ".join(["?"] * len(values))
     conn.execute(
-        f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders})",
-        values,
+        f"INSERT INTO {table} ({', '.join(values)}) VALUES ({placeholders}) {conflict_clause}",
+        list(values.values()),
     )
 
 
-# readable-code-audit: skip STRUCT-04 — column normalization and SQL execution share the same dynamic row schema at this database adapter boundary
 def _sqlite_upsert_row(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
-    spec = TABLE_SPECS[table]
-    columns = [col for col in spec["columns"] if col != "event_id"]
-    key_cols = spec["key_cols"]
     if table == "settings_events":
+        # SQLite assigns event_id itself, so events are only ever appended here.
         doc_id = str(row.get("source_doc_id") or row.get("event_id") or "").strip()
-        if not doc_id:
-            return
-        conn.execute(
-            """
-            INSERT INTO settings_events (
-                run_id, slot, profile, status, changed_fields_json, detail_json, source_doc_id, recorded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                row.get("run_id"),
-                row.get("slot"),
-                row.get("profile"),
-                row.get("status"),
-                _json_text(row.get("changed_fields_json")),
-                _json_text(row.get("detail_json")),
-                doc_id,
-                row.get("recorded_at"),
-            ),
-        )
+        if doc_id:
+            _insert_sqlite_row(conn, table, {**row, "source_doc_id": doc_id})
         return
-
-    if table == "forecast_hourly":
-        conn.execute(
-            """
-            INSERT INTO forecast_hourly (
-                date, hour, forecast_pv_kwh, forecast_load_kwh, forecast_charge_kwh,
-                forecast_soc_percent, forecast_grid_charge_kwh,
-                forecast_weather_code, forecast_precipitation_mm, forecast_precipitation_probability,
-                forecast_cloud_cover, forecast_shortwave_radiation_w_m2,
-                forecast_temp_c, forecast_relative_humidity_percent,
-                forecast_dew_point_c, forecast_wind_speed_10m,
-                source, is_reconstructed, forecast_reconstruction_id,
-                forecast_reconstructed_at, forecast_reconstruction_model_version,
-                forecast_reconstruction_basis, updated_at, forecast_run_id, forecast_issued_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(date, hour) DO UPDATE SET
-                forecast_pv_kwh=excluded.forecast_pv_kwh,
-                forecast_load_kwh=excluded.forecast_load_kwh,
-                forecast_charge_kwh=excluded.forecast_charge_kwh,
-                forecast_soc_percent=excluded.forecast_soc_percent,
-                forecast_grid_charge_kwh=excluded.forecast_grid_charge_kwh,
-                forecast_weather_code=excluded.forecast_weather_code,
-                forecast_precipitation_mm=excluded.forecast_precipitation_mm,
-                forecast_precipitation_probability=excluded.forecast_precipitation_probability,
-                forecast_cloud_cover=excluded.forecast_cloud_cover,
-                forecast_shortwave_radiation_w_m2=excluded.forecast_shortwave_radiation_w_m2,
-                forecast_temp_c=excluded.forecast_temp_c,
-                forecast_relative_humidity_percent=excluded.forecast_relative_humidity_percent,
-                forecast_dew_point_c=excluded.forecast_dew_point_c,
-                forecast_wind_speed_10m=excluded.forecast_wind_speed_10m,
-                source=excluded.source,
-                is_reconstructed=excluded.is_reconstructed,
-                forecast_reconstruction_id=excluded.forecast_reconstruction_id,
-                forecast_reconstructed_at=excluded.forecast_reconstructed_at,
-                forecast_reconstruction_model_version=excluded.forecast_reconstruction_model_version,
-                forecast_reconstruction_basis=excluded.forecast_reconstruction_basis,
-                forecast_run_id=excluded.forecast_run_id,
-                forecast_issued_at=excluded.forecast_issued_at,
-                updated_at=excluded.updated_at
-            """,
-            (
-                row.get("date"),
-                _as_int(row.get("hour")),
-                _as_float(row.get("forecast_pv_kwh")),
-                _as_float(row.get("forecast_load_kwh")),
-                _as_float(row.get("forecast_charge_kwh")),
-                _as_float(row.get("forecast_soc_percent")),
-                _as_float(row.get("forecast_grid_charge_kwh")),
-                _as_int(row.get("forecast_weather_code")),
-                _as_float(row.get("forecast_precipitation_mm")),
-                _as_float(row.get("forecast_precipitation_probability")),
-                _as_float(row.get("forecast_cloud_cover")),
-                _as_float(row.get("forecast_shortwave_radiation_w_m2")),
-                _as_float(row.get("forecast_temp_c")),
-                _as_float(row.get("forecast_relative_humidity_percent")),
-                _as_float(row.get("forecast_dew_point_c")),
-                _as_float(row.get("forecast_wind_speed_10m")),
-                row.get("source"),
-                1 if row.get("is_reconstructed") is True else 0 if row.get("is_reconstructed") is False else None,
-                row.get("forecast_reconstruction_id"),
-                row.get("forecast_reconstructed_at"),
-                row.get("forecast_reconstruction_model_version"),
-                row.get("forecast_reconstruction_basis"),
-                row.get("updated_at") or row.get("forecast_reconstructed_at") or row.get("forecast_issued_at"),
-                row.get("forecast_run_id"),
-                row.get("forecast_issued_at"),
-            ),
-        )
-        return
-
-    insert_cols = ", ".join(columns)
-    placeholders = ", ".join(["?"] * len(columns))
-    updates = ", ".join([f"{col}=excluded.{col}" for col in columns if col not in key_cols])
-    conn.execute(
-        f"""
-        INSERT INTO {table} ({insert_cols})
-        VALUES ({placeholders})
-        ON CONFLICT({", ".join(key_cols)}) DO UPDATE SET
-            {updates}
-        """,
-        [_row_value(row, col) for col in columns],
+    key_cols = TABLE_SPECS[table]["key_cols"]
+    updates = ", ".join(f"{column}=excluded.{column}" for column in TABLE_SPECS[table]["columns"] if column not in key_cols)
+    _insert_sqlite_row(
+        conn, table, row, conflict_clause=f"ON CONFLICT({', '.join(key_cols)}) DO UPDATE SET {updates}",
     )
 
 
