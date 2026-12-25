@@ -12,6 +12,7 @@
 
 - 03スロットは最も多くの外部I/Oと失敗処理を担う。
 - 23・07スロットへ予測や保存を追加しない。
-- 時刻の正本は `scripts/deploy_gcp_jobs.ps1` とする。
+- 時刻の正本は `app/runtime/night_soc_time_contract.py` とする。`scripts/deploy_gcp_jobs.ps1` はその値を読んでSchedulerへ設定する。
+- 「03時」はスロットの名前であり、起動時刻は正本の `NIGHT_CHARGE_START`（現在02:00）に従う。
 
 参照: [実行基盤](../02-runtime-and-deployment.md)、[判断フロー](../06-decision-flow.md)

@@ -306,10 +306,10 @@ pwsh -NoProfile -File .\scripts\run_drive_backup_cloud_from_env.ps1
 - Docker build/push（Cloud Run Jobs runner は `requirements-runner.txt` を使い、未使用のPlaywright/Chromiumは含めない）
 - Secret Manager に監視ログイン情報登録
 - 実行用 / Scheduler用の専用サービスアカウント作成
-- Cloud Run Job 3本（23時モード変更 / 03:00夜間コントローラ / 7時用）デプロイ
-- Cloud Scheduler 3本（`0 23 * * *`, `0 3 * * *`, `0 7 * * *` JST）作成/更新
+- Cloud Run Job 3本（23時モード変更 / 03スロット夜間コントローラ / 7時用）デプロイ
+- Cloud Scheduler 3本（`0 23 * * *`, `0 2 * * *`, `0 7 * * *` JST）作成/更新。03スロットの起動時刻は `app/runtime/night_soc_time_contract.py` の `NIGHT_CHARGE_START` に従う
 - `solar-battery-run-23` は待機モードへの変更用として有効化
-- SheetsエクスポートとDriveデータバックアップは03:00ジョブ内で実行
+- SheetsエクスポートとDriveデータバックアップは03スロットのジョブ内で実行
 - 既存の `solar-sheets-export*` / `solar-drive-backup*` 専用Job・Schedulerは削除
 - 東京リージョン（`asia-northeast1`）の既存Schedulerは `pause` して停止（削除しない）
 - Schedulerは3本に集約するため、Cloud Scheduler無料枠内に収まります
@@ -340,7 +340,7 @@ gcloud run jobs create $JOB_NAME `
   --env-vars-file=.env.prod
 ```
 
-## 6. 07:00/03:00/23:00 実行の Scheduler 設定例
+## 6. 07:00/02:00/23:00 実行の Scheduler 設定例
 
 ```powershell
 $SCHEDULER_REGION="us-central1"
@@ -356,7 +356,7 @@ gcloud scheduler jobs create http "solar-battery-run-23" `
 
 gcloud scheduler jobs create http "solar-battery-run-03" `
   --location=$SCHEDULER_REGION `
-  --schedule="0 3 * * *" `
+  --schedule="0 2 * * *" `
   --time-zone="Asia/Tokyo" `
   --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/solar-battery-03:run" `
   --http-method=POST `

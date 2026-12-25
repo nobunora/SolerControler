@@ -13,7 +13,7 @@ flowchart TB
     dashboard[Cloud Run Service] --> server[dashboard_server.py]
 ```
 
-デプロイ時刻の正本は `scripts/deploy_gcp_jobs.ps1` です。Scheduler は `0 23 * * *`、`0 3 * * *`、`0 7 * * *` を Asia/Tokyo で設定します。
+夜間の時刻の正本は `app/runtime/night_soc_time_contract.py` です。`scripts/deploy_gcp_jobs.ps1` はその値を読み、Scheduler を Asia/Tokyo で設定します。現在は予測が `30 1 * * *`、03スロットが `0 2 * * *`、日中復帰が `0 7 * * *`、待機切替が `0 23 * * *` です。「03」はスロットの名前で、起動時刻ではありません。
 
 | スロット | 責務 | 外部取得・保存 |
 | --- | --- | --- |
