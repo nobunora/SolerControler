@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.operations.cost_daily import DailyCostPolicy
 from app.operations.firestore import recalc_battery_pv_charge_end_soc, recalc_cost_daily
 
 
@@ -58,7 +59,7 @@ def test_firestore_daily_cost_maps_domain_result_to_existing_document() -> None:
 
     recalc_cost_daily(
         client,
-        day_rate_yen_per_kwh=31.0,
+        policy=DailyCostPolicy(day_rate_yen_per_kwh=31.0),
         updated_at="2026-05-02T00:00:00Z",
     )
 

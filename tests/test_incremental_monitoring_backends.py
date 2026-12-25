@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from app.operations.cost_daily import DailyCostPolicy
 from app.operations import firestore as firestore_ops
 from app.operations import sqlite as sqlite_ops
 
@@ -306,7 +307,7 @@ def test_sqlite_bounded_cost_recalculation_applies_prior_cumulative_baseline(tmp
         conn,
         start_date="2026-09-01",
         end_ts="2026-09-03T00:00:00",
-        day_rate_yen_per_kwh=10.0,
+        policy=DailyCostPolicy(day_rate_yen_per_kwh=10.0),
         updated_at="now",
     )
 

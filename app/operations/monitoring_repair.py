@@ -14,12 +14,16 @@ import traceback
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from google.cloud.firestore_v1 import _helpers
 from google.cloud.firestore_v1.types import Document
 
 from app.configuration.billing_period import billing_period_for_target
+from app.operations.cost_daily import (
+    DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs, daily_cost_policy,
+)
 from app.operations.monitoring_sync import MONITORING_FIELDS, prepare_monitoring_csvs
 from app.operations.sqlite import PipelineConfig
 
@@ -146,6 +150,10 @@ def _policy(cfg: PipelineConfig) -> dict[str, Any]:
             **{name: getattr(cfg, name) for name in (
                 "night8_day_start_hhmm", "night8_day_end_hhmm", "night8_day_tier1_upper_kwh", "night8_day_tier2_upper_kwh",
                 "night8_day_rate_tier1_yen", "night8_day_rate_tier2_yen", "night8_day_rate_tier3_yen", "night8_night_rate_yen")}}
+
+
+def _cost_policy(policy: dict[str, Any]) -> DailyCostPolicy:
+    return daily_cost_policy(SimpleNamespace(cost_tariff_mode=policy["tariff_mode"], **policy))
 
 
 def _calibration_current_preimage(cfg: PipelineConfig, deadline: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -442,13 +450,9 @@ def _source_digest(rows: list[Any]) -> str:
 
 
 def _cost_expected(source: list[Any], state: dict[str, Any], client: Any, deadline: float) -> dict[str, dict[str, Any]]:
-    from app.operations.cost_daily import DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs
-    policy = state["policy"]
-    kwargs = {key.removeprefix("night8_"): value for key, value in policy.items() if key.startswith("night8_")}
-    kwargs.update(tariff_mode=policy["tariff_mode"], day_rate_yen_per_kwh=policy["day_rate_yen_per_kwh"])
     intervals = [EnergyInterval(timestamp=str((row.to_dict() or {}).get("ts", row.id)),
                                load_kwh=(row.to_dict() or {}).get("load_kwh"), buy_kwh=(row.to_dict() or {}).get("buy_kwh")) for row in source]
-    results = calculate_daily_costs(intervals, DailyCostPolicy(**kwargs))
+    results = calculate_daily_costs(intervals, _cost_policy(state["policy"]))
     baseline = _read_refs(client, [client.document(path) for path in state["cost_baseline"]], deadline) if state["cost_baseline"] else {}
     prior = next(iter(baseline.values())).to_dict() if baseline else {}
     results = apply_cumulative_baseline(results, base_kwh=float(prior.get("cumulative_kwh") or 0), base_yen=float(prior.get("cumulative_yen") or 0))
@@ -607,7 +611,7 @@ def regenerate_derived(
                     dashboard_affected_dates=set(state["affected_dates"]), updated_at=state["prepared_at"], deadline=deadline, on_progress=on_progress)
             else:
                 counts = {"cost": recalc_cost_daily_from(client, start_date=state["cost_start_date"], end_ts=state["cost_end_ts"],
-                    updated_at=state["prepared_at"], deadline=deadline, on_progress=on_progress, **state["policy"])}
+                    updated_at=state["prepared_at"], deadline=deadline, on_progress=on_progress, policy=_cost_policy(state["policy"]))}
         except Exception as exc:
             error = exc
             counts = {}

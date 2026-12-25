@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.operations.cost_daily import DailyCostPolicy
 from app.operations import sqlite as ops
 from app.operations.domain import tiered_increment_cost
 from app.operations.sqlite import (
@@ -81,7 +82,7 @@ def test_ingest_and_cost_daily(tmp_path: Path) -> None:
         )
         count = ingest_monitoring_csvs(conn, csv_paths=[csv_path], ingested_at="2026-05-02T00:00:00Z")
         assert count == 2
-        recalc_cost_daily(conn, day_rate_yen_per_kwh=31.0, updated_at="2026-05-02T00:00:00Z")
+        recalc_cost_daily(conn, policy=DailyCostPolicy(day_rate_yen_per_kwh=31.0), updated_at="2026-05-02T00:00:00Z")
         row = conn.execute("SELECT self_consumption_kwh, savings_yen FROM cost_daily WHERE date='2026-05-01'").fetchone()
         assert row is not None
         # self = (load-buy) = (0.8-0.2)+(0.7-0.1)=1.2
@@ -115,17 +116,19 @@ def test_recalc_cost_daily_night8_tiered(tmp_path: Path) -> None:
 
         recalc_cost_daily(
             conn,
-            day_rate_yen_per_kwh=31.0,
+            policy=DailyCostPolicy(
+                day_rate_yen_per_kwh=31.0,
+                tariff_mode="night8_tiered",
+                day_start_hhmm="07:00",
+                day_end_hhmm="23:00",
+                day_tier1_upper_kwh=90.0,
+                day_tier2_upper_kwh=230.0,
+                day_rate_tier1_yen=31.80,
+                day_rate_tier2_yen=39.10,
+                day_rate_tier3_yen=43.62,
+                night_rate_yen=28.85,
+            ),
             updated_at="2026-05-02T00:00:00Z",
-            tariff_mode="night8_tiered",
-            night8_day_start_hhmm="07:00",
-            night8_day_end_hhmm="23:00",
-            night8_day_tier1_upper_kwh=90.0,
-            night8_day_tier2_upper_kwh=230.0,
-            night8_day_rate_tier1_yen=31.80,
-            night8_day_rate_tier2_yen=39.10,
-            night8_day_rate_tier3_yen=43.62,
-            night8_night_rate_yen=28.85,
         )
 
         rows = conn.execute(
@@ -197,13 +200,15 @@ def test_recalc_cost_daily_characterizes_missing_negative_and_day_boundaries(tmp
 
         recalc_cost_daily(
             conn,
-            day_rate_yen_per_kwh=31.0,
+            policy=DailyCostPolicy(
+                day_rate_yen_per_kwh=31.0,
+                tariff_mode="night8_tiered",
+                day_rate_tier1_yen=1.0,
+                day_rate_tier2_yen=2.0,
+                day_rate_tier3_yen=3.0,
+                night_rate_yen=4.0,
+            ),
             updated_at="2026-05-03T00:00:00Z",
-            tariff_mode="night8_tiered",
-            night8_day_rate_tier1_yen=1.0,
-            night8_day_rate_tier2_yen=2.0,
-            night8_day_rate_tier3_yen=3.0,
-            night8_night_rate_yen=4.0,
         )
 
         actual = conn.execute(
@@ -224,9 +229,8 @@ def test_recalc_cost_daily_empty_input_writes_no_rows(tmp_path: Path) -> None:
 
         recalc_cost_daily(
             conn,
-            day_rate_yen_per_kwh=31.0,
+            policy=DailyCostPolicy(day_rate_yen_per_kwh=31.0, tariff_mode="night8_tiered"),
             updated_at="2026-05-03T00:00:00Z",
-            tariff_mode="night8_tiered",
         )
 
         assert conn.execute("SELECT COUNT(*) FROM cost_daily").fetchone()[0] == 0

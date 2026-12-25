@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Iterable
+from typing import Any, Iterable
 
 from app.configuration.billing_period import billing_period_for_target
 from app.domain.tariff import tiered_day_increment_cost
@@ -30,6 +30,22 @@ class DailyCostPolicy:
     day_rate_tier2_yen: float = 39.10
     day_rate_tier3_yen: float = 43.62
     night_rate_yen: float = 28.85
+
+
+def daily_cost_policy(config: Any) -> DailyCostPolicy:
+    """Build the policy once from pipeline settings so every caller prices energy identically."""
+    return DailyCostPolicy(
+        tariff_mode=config.cost_tariff_mode,
+        day_rate_yen_per_kwh=config.day_rate_yen_per_kwh,
+        day_start_hhmm=config.night8_day_start_hhmm,
+        day_end_hhmm=config.night8_day_end_hhmm,
+        day_tier1_upper_kwh=config.night8_day_tier1_upper_kwh,
+        day_tier2_upper_kwh=config.night8_day_tier2_upper_kwh,
+        day_rate_tier1_yen=config.night8_day_rate_tier1_yen,
+        day_rate_tier2_yen=config.night8_day_rate_tier2_yen,
+        day_rate_tier3_yen=config.night8_day_rate_tier3_yen,
+        night_rate_yen=config.night8_night_rate_yen,
+    )
 
 
 @dataclass(frozen=True)

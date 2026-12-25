@@ -538,17 +538,8 @@ def record_planned_day_mode(conn: Any, *, settings_summary_path: Path, recorded_
 def recalc_cost_daily(
     conn: Any,
     *,
-    day_rate_yen_per_kwh: float,
+    policy: DailyCostPolicy,
     updated_at: str,
-    tariff_mode: str = "flat",
-    night8_day_start_hhmm: str = "07:00",
-    night8_day_end_hhmm: str = "23:00",
-    night8_day_tier1_upper_kwh: float = 90.0,
-    night8_day_tier2_upper_kwh: float = 230.0,
-    night8_day_rate_tier1_yen: float = 31.80,
-    night8_day_rate_tier2_yen: float = 39.10,
-    night8_day_rate_tier3_yen: float = 43.62,
-    night8_night_rate_yen: float = 28.85,
 ) -> None:
     with conn.cursor() as cur:
         sample_rows = cur.execute(
@@ -559,18 +550,7 @@ def recalc_cost_daily(
                 EnergyInterval(str(row["ts"] or ""), row["load_kwh"], row["buy_kwh"])
                 for row in sample_rows
             ],
-            DailyCostPolicy(
-                tariff_mode=tariff_mode,
-                day_rate_yen_per_kwh=day_rate_yen_per_kwh,
-                day_start_hhmm=night8_day_start_hhmm,
-                day_end_hhmm=night8_day_end_hhmm,
-                day_tier1_upper_kwh=night8_day_tier1_upper_kwh,
-                day_tier2_upper_kwh=night8_day_tier2_upper_kwh,
-                day_rate_tier1_yen=night8_day_rate_tier1_yen,
-                day_rate_tier2_yen=night8_day_rate_tier2_yen,
-                day_rate_tier3_yen=night8_day_rate_tier3_yen,
-                night_rate_yen=night8_night_rate_yen,
-            ),
+            policy,
         )
         for result in results:
             cur.execute(
@@ -596,17 +576,8 @@ def recalc_cost_daily_from(
     *,
     start_date: str,
     end_ts: str,
-    day_rate_yen_per_kwh: float,
+    policy: DailyCostPolicy,
     updated_at: str,
-    tariff_mode: str = "flat",
-    night8_day_start_hhmm: str = "07:00",
-    night8_day_end_hhmm: str = "23:00",
-    night8_day_tier1_upper_kwh: float = 90.0,
-    night8_day_tier2_upper_kwh: float = 230.0,
-    night8_day_rate_tier1_yen: float = 31.80,
-    night8_day_rate_tier2_yen: float = 39.10,
-    night8_day_rate_tier3_yen: float = 43.62,
-    night8_night_rate_yen: float = 28.85,
 ) -> int:
     start_ts = f"{start_date}T00:00:00"
     with conn.cursor() as cur:
@@ -640,18 +611,7 @@ def recalc_cost_daily_from(
             EnergyInterval(str(row["ts"] or ""), row["load_kwh"], row["buy_kwh"])
             for row in sample_rows
         ],
-        DailyCostPolicy(
-            tariff_mode=tariff_mode,
-            day_rate_yen_per_kwh=day_rate_yen_per_kwh,
-            day_start_hhmm=night8_day_start_hhmm,
-            day_end_hhmm=night8_day_end_hhmm,
-            day_tier1_upper_kwh=night8_day_tier1_upper_kwh,
-            day_tier2_upper_kwh=night8_day_tier2_upper_kwh,
-            day_rate_tier1_yen=night8_day_rate_tier1_yen,
-            day_rate_tier2_yen=night8_day_rate_tier2_yen,
-            day_rate_tier3_yen=night8_day_rate_tier3_yen,
-            night_rate_yen=night8_night_rate_yen,
-        ),
+        policy,
     )
     results = apply_cumulative_baseline(results, base_kwh=base_kwh, base_yen=base_yen)
     with conn.cursor() as cur:
