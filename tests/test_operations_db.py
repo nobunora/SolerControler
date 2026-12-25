@@ -513,7 +513,6 @@ def test_ingest_sunshine_from_night_plan_persists_hourly_forecast(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(ops, "_fetch_open_meteo_daily_actual", lambda **_kwargs: {})
     db_path = tmp_path / "solar.db"
     conn = open_db(db_path)
     try:
@@ -571,7 +570,6 @@ def test_ingest_sunshine_from_night_plan_persists_hourly_forecast(
         ingest_sunshine_from_night_plan(
             conn,
             night_plan_path=night_plan_path,
-            timezone="Asia/Tokyo",
             ingested_at="2026-05-02T23:00:00Z",
         )
 

@@ -198,7 +198,6 @@ def test_sqlite_keeps_multiple_vintages_while_latest_contract_still_overwrites(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sqlite_ops, "_fetch_open_meteo_daily_actual", lambda **_kwargs: {})
     conn = sqlite_ops.open_db(tmp_path / "solar.db")
     plan_path = tmp_path / "night_charge_plan.json"
     try:
@@ -209,7 +208,6 @@ def test_sqlite_keeps_multiple_vintages_while_latest_contract_still_overwrites(
         sqlite_ops.ingest_sunshine_from_night_plan(
             conn,
             night_plan_path=plan_path,
-            timezone="Asia/Tokyo",
             ingested_at="2026-08-25T15:00:00Z",
         )
         assert persist_forecast_snapshots(
@@ -226,7 +224,6 @@ def test_sqlite_keeps_multiple_vintages_while_latest_contract_still_overwrites(
         sqlite_ops.ingest_sunshine_from_night_plan(
             conn,
             night_plan_path=plan_path,
-            timezone="Asia/Tokyo",
             ingested_at="2026-08-25T17:00:00Z",
         )
         assert persist_forecast_snapshots(

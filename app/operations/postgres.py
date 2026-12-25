@@ -10,13 +10,13 @@ import psycopg
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
+from app.operations.actual_weather import ACTUAL_WEATHER_SOURCE, ActualWeather, existing_observations
 from app.operations.cost_daily import DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs
 from app.operations.domain import (
     extract_battery_daily_from_summary as _extract_battery_daily_from_summary,
     extract_final_pv_source_from_plan as _extract_final_pv_source_from_plan,
     extract_final_pv_totals_from_plan as _extract_final_pv_totals_from_plan,
     extract_hourly_forecast_from_plan as _extract_hourly_forecast_from_plan,
-    fetch_open_meteo_today_actual as _fetch_open_meteo_today_actual,
     is_within_window as _is_within_window,  # noqa: F401
     iter_monitoring_rows as _iter_monitoring_rows,
     parse_hhmm_to_minute as _parse_hhmm_to_minute,  # noqa: F401
@@ -31,7 +31,6 @@ from app.operations.monitoring_sync import (
     prepare_monitoring_csvs,
     window_from_ingested_at,
 )
-from app.configuration.environment import env
 from app.parsing.numbers import to_float
 
 
@@ -340,7 +339,6 @@ def ingest_sunshine_from_night_plan(
     conn: Any,
     *,
     night_plan_path: Path,
-    timezone: str,
     ingested_at: str,
 ) -> None:
     if not night_plan_path.exists():
@@ -354,8 +352,6 @@ def ingest_sunshine_from_night_plan(
     pv_totals = _extract_final_pv_totals_from_plan(data)
     pv_calibration = pv_forecast.get("calibration", {}) if isinstance(pv_forecast, dict) else {}
     forecast_source = _extract_final_pv_source_from_plan(data)
-    lat = float(env("FORECAST_LATITUDE", default="35.67452"))
-    lon = float(env("FORECAST_LONGITUDE", default="139.48216"))
 
     with conn.cursor() as cur:
         if forecast_date:
@@ -447,38 +443,32 @@ def ingest_sunshine_from_night_plan(
                 ],
             )
 
-        today_date = datetime.now().date().isoformat()
-        actual_hours = None
-        actual_temp = None
-        try:
-            actual_hours, actual_temp = _fetch_open_meteo_today_actual(
-                lat=lat,
-                lon=lon,
-                date_ymd=today_date,
-                timezone=timezone,
-            )
-        except Exception:
-            actual_hours, actual_temp = None, None
+    conn.commit()
 
-        if actual_hours is not None or actual_temp is not None:
-            cur.execute(
-                """
-                INSERT INTO sunshine_daily (date, forecast_hours, actual_hours, forecast_temp_c, actual_temp_c, source, updated_at)
-                VALUES (%s, NULL, %s, NULL, %s, %s, %s)
-                ON CONFLICT(date) DO UPDATE SET
-                    actual_hours=excluded.actual_hours,
-                    actual_temp_c=excluded.actual_temp_c,
-                    source=excluded.source,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    today_date,
-                    actual_hours,
-                    actual_temp,
-                    "open-meteo-archive",
-                    ingested_at,
-                ),
-            )
+
+def load_actual_weather_dates(conn: Any, start_date: str, end_date: str) -> dict[str, bool]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT date, actual_hours FROM sunshine_daily WHERE date BETWEEN %s AND %s", (start_date, end_date),
+        )
+        return existing_observations(cur.fetchall())
+
+
+def upsert_actual_weather(conn: Any, actuals: dict[str, ActualWeather], *, updated_at: str) -> None:
+    # An existing row keeps its source: that column records where the forecast came from.
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO sunshine_daily (date, actual_hours, actual_temp_c, source, updated_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT(date) DO UPDATE SET
+                actual_hours=excluded.actual_hours,
+                actual_temp_c=excluded.actual_temp_c,
+                updated_at=excluded.updated_at
+            """,
+            [(day, values["actual_hours"], values["actual_temp_c"], ACTUAL_WEATHER_SOURCE, updated_at)
+             for day, values in actuals.items()],
+        )
     conn.commit()
 
 
