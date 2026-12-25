@@ -596,7 +596,7 @@ def load_actual_weather_dates(conn: sqlite3.Connection, start_date: str, end_dat
 def upsert_actual_weather(
     conn: sqlite3.Connection, actuals: dict[str, ActualWeather], *, updated_at: str,
 ) -> None:
-    # An existing row keeps its source: that column records where the forecast came from.
+    # 既存行の source は予測の出所を示すため、書き換えない。
     conn.executemany(
         """
         INSERT INTO sunshine_daily (

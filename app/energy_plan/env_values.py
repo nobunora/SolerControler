@@ -1,7 +1,7 @@
-"""Tolerant environment parsing shared by Energy Plan modules.
+"""充電計画の各モジュールで共有する、誤記に寛容な環境変数の読み取り。
 
-Unlike app.configuration.environment, an unknown boolean means false and a malformed
-or non-finite number falls back to its default, so planning never stops on a typo.
+app.configuration.environment と異なり、不明な真偽値は偽、不正または有限でない数値は
+既定値として扱い、入力ミスで計画が止まらないようにする。
 """
 
 from __future__ import annotations

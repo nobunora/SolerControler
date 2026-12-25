@@ -261,7 +261,7 @@ def _daily_value(daily: dict[str, Any], key: str, index: int) -> float | None:
 def fetch_open_meteo_daily_actuals(
     *, lat: float, lon: float, start_date: str, end_date: str, timezone: str,
 ) -> dict[str, dict[str, float | int | None]]:
-    """Return observed weather by local date for an inclusive date range."""
+    """指定期間（両端を含む）の天気実績を、現地日付ごとに返す。"""
     params: dict[str, str | float] = {
         "latitude": lat, "longitude": lon, "start_date": start_date, "end_date": end_date,
         "daily": "sunshine_duration,temperature_2m_mean,weather_code,precipitation_sum,shortwave_radiation_sum",

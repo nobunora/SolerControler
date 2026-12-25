@@ -278,7 +278,7 @@ def upsert_actual_weather(client: Any, actuals: dict[str, ActualWeather], *, upd
     for day, values in actuals.items():
         payload: dict[str, Any] = {**values, "date": day, "updated_at": updated_at}
         if day not in stored:
-            # An existing row keeps its source: that field records where the forecast came from.
+            # 既存行の source は予測の出所を示すため、書き換えない。
             payload["source"] = ACTUAL_WEATHER_SOURCE
         batch.set(client.collection("sunshine_daily").document(day), payload, merge=True)
     batch.commit()

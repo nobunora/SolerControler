@@ -58,9 +58,9 @@ class RevisionReader:
         return list(self.run(read))
 
     def pages(self, query: Any, field: str, *, max_documents: int, label: str) -> tuple[list[list[Any]], int]:
-        """Read every page of a query ordered by field and __name__.
+        """日付項目と __name__ の順に並んだクエリの全ページを読む。
 
-        Returns the pages and how many look-ahead rows were read twice.
+        ページの一覧と、先読みのため二重に読んだ行数を返す。
         """
         pages: list[list[Any]] = []
         sentinel_reads = 0
@@ -70,7 +70,7 @@ class RevisionReader:
         while True:
             page = self.query(query.limit(PAGE_SIZE + 1))
             self.timeout()
-            # Sentinels are read again by the following query and counted as reads.
+            # 先読みした行は次のクエリでもう一度読むため、読み取り件数に数える。
             sentinel_reads += max(0, len(page) - PAGE_SIZE)
             accepted = page[:PAGE_SIZE]
             count += len(accepted)

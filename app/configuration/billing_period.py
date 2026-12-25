@@ -1,4 +1,4 @@
-"""Contract billing period shared by tariff tiers, projections, and recalculation bounds."""
+"""料金の段階、月間予測、再計算範囲で共有する契約上の請求期間。"""
 
 from __future__ import annotations
 

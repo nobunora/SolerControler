@@ -36,7 +36,7 @@ def _refresh(monkeypatch, recorded: dict[str, bool], actuals: dict[str, Any], *,
 
 
 def test_utc_clock_requests_completed_jst_days_and_never_today(monkeypatch) -> None:
-    # 16:30 UTC is already 01:30 on December 25 in Japan, when the forecast job runs.
+    # 予測ジョブが動く 16:30 UTC は、日本では翌12月25日の 01:30。
     actuals = {day: OBSERVED for day in ("2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25")}
     requested, saved = _refresh(monkeypatch, {}, actuals, now_iso="2026-12-24T16:30:00Z")
     assert requested == [("2026-12-22", "2026-12-24")]
@@ -137,7 +137,7 @@ def test_firestore_observation_is_bounded_and_keeps_forecast_source() -> None:
 
 
 def test_import_without_a_night_plan_still_saves_observations_before_the_hit_rate(monkeypatch, tmp_path) -> None:
-    # Regression 2026-08-29: observations stopped because only night-plan ingestion saved them.
+    # 2026-08-29 の再発防止: 夜間計画の取り込みでしか実績を保存せず、記録が止まった。
     calls: list[str] = []
     monkeypatch.setattr(workflow, "refresh_actual_weather", lambda **_kwargs: calls.append("weather"))
     monkeypatch.setattr(sqlite_ops, "recalc_model_hit_rates", lambda *_args, **_kwargs: calls.append("hit_rate"))

@@ -69,7 +69,7 @@ def test_apply_cumulative_baseline_preserves_daily_values_and_offsets_totals() -
 def test_day_tiers_continue_over_month_start_and_reset_on_the_fifteenth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SOC_MONTHLY_TIER_CLOSE_DAY", raising=False)
     monkeypatch.delenv("DASHBOARD_AGGREGATION_CLOSE_DAY", raising=False)
-    # Each day has 10 kWh of daytime self-consumption, valued at the marginal tier.
+    # 毎日、昼間の自家消費が10 kWhあり、その時点の段階の単価で評価する。
     results = calculate_daily_costs(
         [
             EnergyInterval("2026-08-31T12:00:00", 100.0, 90.0),

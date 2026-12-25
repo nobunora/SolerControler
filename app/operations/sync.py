@@ -266,7 +266,7 @@ def _clear_tables(conn: sqlite3.Connection, table_names: list[str]) -> None:
 
 
 def _storage_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
-    """Map one source document to the SQLite columns of its table, in one place for insert and upsert."""
+    """元データ1件をSQLiteの列へ変換する。追加と更新の両方で使う。"""
     values = {column: _row_value(row, column) for column in TABLE_SPECS[table]["columns"] if column != "event_id"}
     if table == "settings_events":
         values["source_doc_id"] = row.get("source_doc_id") or row.get("event_id")
@@ -294,7 +294,7 @@ def _insert_sqlite_row(
 
 def _sqlite_upsert_row(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
     if table == "settings_events":
-        # SQLite assigns event_id itself, so events are only ever appended here.
+        # event_id はSQLiteが採番するため、ここではイベントを追加するだけにする。
         doc_id = str(row.get("source_doc_id") or row.get("event_id") or "").strip()
         if doc_id:
             _insert_sqlite_row(conn, table, {**row, "source_doc_id": doc_id})

@@ -131,7 +131,7 @@ def test_cost_tiers_reset_on_billing_day_not_month_start_and_keep_prior_baseline
         policy=DailyCostPolicy(day_rate_yen_per_kwh=31, tariff_mode="night8_tiered"), updated_at="fixed",
         deadline=time.monotonic() + 60, on_progress=lambda event: None)
     assert client.data["cost_daily/2026-09-15"]["savings_yen"] == pytest.approx(10 * 39.1)
-    # October 1 continues at 90 kWh in tier 2; a month-start reset would give 10 * 31.8.
+    # 10月1日は累積90 kWhの2段目から続く。月初リセットなら 10 * 31.8 になる。
     assert client.data["cost_daily/2026-10-01"]["savings_yen"] == pytest.approx(10 * 39.1)
     reset = client.data["cost_daily/2026-10-15"]
     assert reset["savings_yen"] == pytest.approx(10 * 39.1)

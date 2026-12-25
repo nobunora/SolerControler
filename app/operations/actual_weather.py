@@ -1,4 +1,4 @@
-"""Save observed weather for completed local days, independently of night-plan ingestion."""
+"""夜間計画の取り込みとは独立に、終了した日の天気実績を保存する。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from app.configuration.environment import env
 from app.operations.domain import fetch_open_meteo_daily_actuals
 
 ACTUAL_WEATHER_SOURCE = "open-meteo-archive"
-# Long enough to recover from several missed runs or late provider data, yet one small read per run.
+# 数回の実行漏れや提供元の遅れを補える長さで、1回の読み取りも少なく済む。
 ACTUAL_WEATHER_LOOKBACK_DAYS = 10
 
 ActualWeather = dict[str, float | int | None]
@@ -26,10 +26,10 @@ def refresh_actual_weather(
     timezone: str,
     lookback_days: int = ACTUAL_WEATHER_LOOKBACK_DAYS,
 ) -> list[str]:
-    """Fetch recent completed days whose observation is missing and return the saved dates.
+    """終了した直近の日のうち実績がない日を取得し、保存した日付を返す。
 
-    ``load_recorded`` maps each stored date in the range to whether it already has an
-    observation. The current day is never requested because its values are incomplete.
+    ``load_recorded`` は、範囲内の保存済み日付ごとに実績の有無を返す。
+    当日は値が確定していないため取得しない。
     """
     now = datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
     today = now.astimezone(ZoneInfo(timezone)).date()
@@ -47,7 +47,7 @@ def refresh_actual_weather(
             timezone=timezone,
         )
     except (requests.RequestException, ValueError) as error:
-        # Weather is supplementary: keep the import running and retry these dates next time.
+        # 天気は補助情報なので、取り込みは続行し、次回に同じ日付を再取得する。
         print(f"[db_pipeline] actual weather unavailable reason={type(error).__name__} pending={len(missing)}")
         return []
     rows: dict[str, ActualWeather] = {
@@ -60,5 +60,5 @@ def refresh_actual_weather(
 
 
 def existing_observations(rows: list[Any]) -> dict[str, bool]:
-    """Map stored sunshine rows to whether each already holds an observation."""
+    """保存済みの日照行ごとに、実績が入っているかどうかを返す。"""
     return {str(row["date"]): row["actual_hours"] is not None for row in rows}

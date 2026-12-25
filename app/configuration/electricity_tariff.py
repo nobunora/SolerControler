@@ -1,4 +1,4 @@
-"""Dated unit prices of the electricity contract, shared by billing, planning, and the dashboard."""
+"""請求計算・充電計画・ダッシュボードで共有する、適用日付きの電気料金単価。"""
 
 from __future__ import annotations
 
@@ -9,36 +9,36 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Any
 
-# A parent process hands a newer schedule to its children through this variable.
+# 親プロセスが、より新しい単価表を子プロセスへ渡すための変数。
 TARIFF_SCHEDULE_ENV = "ELECTRICITY_TARIFF_SCHEDULE"
 RATE_FIELDS = ("day_tier1_yen", "day_tier2_yen", "day_tier3_yen", "night_yen")
 
 
 @dataclass(frozen=True)
 class ElectricityRates:
-    """Tax-included yen per kWh from ``effective_from`` until the next entry."""
+    """``effective_from`` から次の改定までの税込単価（円/kWh）。"""
 
     effective_from: str
     day_tier1_yen: float
     day_tier2_yen: float
     day_tier3_yen: float
     night_yen: float
-    # Prices carried over because no bill has printed them since the revision.
+    # 改定後の請求書にまだ印字がなく、前の単価を引き継いでいる項目。
     unconfirmed: tuple[str, ...] = ()
 
 
 TariffSchedule = tuple[ElectricityRates, ...]
 
-# Source: TEPCO bill details. The first entry also covers every earlier date.
+# 出典: TEPCO 請求明細。先頭の単価は、それより前の日付にも使う。
 BUNDLED_TARIFF_SCHEDULE: TariffSchedule = (
     ElectricityRates("2024-11-15", 31.80, 39.10, 43.62, 28.85),
-    # The November 2026 bill never reached tier 3, so its revised price is not known yet.
+    # 2026年11月請求は3段目に達しておらず、改定後の3段単価はまだ確認できていない。
     ElectricityRates("2026-11-01", 31.85, 39.15, 43.62, 28.90, unconfirmed=("day_tier3_yen",)),
 )
 
 
 def validate_schedule(schedule: TariffSchedule) -> TariffSchedule:
-    """Reject schedules that could misprice energy instead of silently using them."""
+    """誤った料金計算につながる単価表を、黙って使わずに拒否する。"""
     if not schedule:
         raise ValueError("electricity tariff schedule is empty")
     starts = [date.fromisoformat(rates.effective_from) for rates in schedule]
@@ -72,7 +72,7 @@ def current_tariff_schedule() -> TariffSchedule:
 
 
 def rates_on(day: str, schedule: TariffSchedule | None = None) -> ElectricityRates:
-    """Return the prices in force on an ISO date; dates before the first entry use the first entry."""
+    """指定日（ISO形式）に有効な単価を返す。最初の適用日より前は先頭の単価を使う。"""
     entries = current_tariff_schedule() if schedule is None else schedule
     applicable = [rates for rates in entries if rates.effective_from <= day]
     return applicable[-1] if applicable else entries[0]

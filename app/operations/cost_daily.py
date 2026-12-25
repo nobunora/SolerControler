@@ -31,7 +31,7 @@ class DailyCostPolicy:
 
 
 def daily_cost_policy(config: Any, *, tariff: TariffSchedule | None = None) -> DailyCostPolicy:
-    """Build the policy once from pipeline settings so every caller prices energy identically."""
+    """どの呼び出し元でも同じ料金計算になるよう、設定から計算条件を一度だけ作る。"""
     return DailyCostPolicy(
         tariff_mode=config.cost_tariff_mode,
         day_rate_yen_per_kwh=config.day_rate_yen_per_kwh,
@@ -97,7 +97,7 @@ def calculate_daily_costs(
             item["buy_night"] += buy_kwh
 
     savings: dict[str, float] = {}
-    # The contract tiers reset at the start of the billing period (the 15th), not on the 1st.
+    # 契約の段階は、1日ではなく請求期間の開始日（15日）にリセットする。
     days_by_period: dict[date, list[str]] = defaultdict(list)
     for day in sorted(metrics):
         days_by_period[billing_period_for_target(date.fromisoformat(day))[0]].append(day)
@@ -106,7 +106,7 @@ def calculate_daily_costs(
         counterfactual_day_total = 0.0
         for day in days_by_period[period_start]:
             item = metrics[day]
-            # A mid-period revision changes the price per kWh but not the accumulated tier usage.
+            # 期間途中の改定で変わるのは単価だけで、段階の累積使用量は引き継ぐ。
             rates = rates_on(day, policy.tariff)
             tariff = TieredTariff(
                 tier1_upper_kwh=policy.day_tier1_upper_kwh,

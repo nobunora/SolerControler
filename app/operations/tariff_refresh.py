@@ -1,4 +1,4 @@
-"""Adopt unit prices from the TEPCO bill details in the spreadsheet, once per billing month."""
+"""スプレッドシートのTEPCO請求明細から、請求月ごとに1回、最新単価を取り込む。"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ TARIFF_TAB = "TEPCO_月次料金明細"
 _ITEM_FIELDS = {"1段料金": "day_tier1_yen", "2段料金": "day_tier2_yen", "3段料金": "day_tier3_yen", "夜間時間": "night_yen"}
 _REVISED = "料金改定後"
 _REVISION_NOTE = re.compile(r"改定日\((\d{1,2})/(\d{1,2})\)")
-# A larger step is more likely a misread cell than a real revision, so a person must look at it.
+# これより大きな変化は改定より読み違いの可能性が高いため、人の確認を必要とする。
 _MAX_CHANGE_RATIO = 0.5
 
 
@@ -36,7 +36,7 @@ def _bill_period(month: str) -> tuple[date, date]:
 
 
 def schedule_from_bill_details(values: list[list[Any]]) -> tuple[TariffSchedule, str]:
-    """Build the dated schedule and return it with the latest bill month found."""
+    """適用日付きの単価表を作り、見つかった最新の請求月とともに返す。"""
     if not values:
         raise ValueError("tariff sheet is empty")
     header = [_text(cell) for cell in values[0]]
@@ -89,7 +89,7 @@ def _apply_prices(schedule: list[ElectricityRates], start: date, printed: dict[s
         previous = getattr(current, name)
         if abs(price - previous) > previous * _MAX_CHANGE_RATIO:
             raise ValueError(f"implausible change of {name} from {previous} to {price}")
-    # A price first printed after a revision has applied since that revision.
+    # 改定後に初めて印字された単価は、その改定日から適用されていたものとして扱う。
     late = {name: price for name, price in printed.items() if name in current.unconfirmed}
     current = replace(current, **late, unconfirmed=tuple(name for name in current.unconfirmed if name not in late))
     schedule[-1] = current
@@ -118,11 +118,10 @@ def _log(event: str, **details: Any) -> None:
 
 
 def activate_electricity_tariff(client: Any, *, now: datetime | None = None) -> TariffSchedule:
-    """Use the newest adopted prices in this process and its children.
+    """このプロセスと子プロセスで、取り込み済みの最新単価を使う。
 
-    The sheet is read only until the latest completed bill has been adopted, so a normal
-    month needs one successful check. Any failure keeps the last adopted prices: a price
-    lookup must never stop night charging.
+    シートを読むのは直近の確定請求を取り込むまでなので、通常は月1回の確認で済む。
+    失敗時は前回の単価を使い続け、単価の確認で夜間充電を止めない。
     """
     if os.getenv(TARIFF_SCHEDULE_ENV, "").strip():
         return current_tariff_schedule()
