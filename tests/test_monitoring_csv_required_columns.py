@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.operations.monitoring_csv import iter_monitoring_points
+from app.operations.monitoring_csv import iter_monitoring_points, missing_financial_columns
 from app.operations.monitoring_sync import prepare_monitoring_csvs
 
 _FULL_HEADER = (
@@ -20,14 +20,16 @@ def _write(path: Path, *lines: str) -> Path:
     return path
 
 
-def test_csv_with_all_columns_is_read_as_before(tmp_path: Path) -> None:
+def test_csv_with_all_columns_is_prepared_as_before(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = _write(tmp_path / "full.csv", _FULL_HEADER, "2026/12/25,12:00,1.2,2.5,0.3,1.6,0.1,0.2,40")
 
-    points = list(iter_monitoring_points(path))
+    prepared = prepare_monitoring_csvs([path], window=None)
 
-    assert len(points) == 1
-    assert points[0].buy_kwh == pytest.approx(1.6)
-    assert points[0].sell_kwh == pytest.approx(0.3)
+    assert missing_financial_columns(path) == []
+    assert len(prepared.rows) == 1
+    assert prepared.rows[0]["buy_kwh"] == pytest.approx(1.6)
+    assert prepared.rows[0]["sell_kwh"] == pytest.approx(0.3)
+    assert capsys.readouterr().out == ""
 
 
 def test_csv_without_buy_and_sell_columns_is_skipped_and_logged(
@@ -39,7 +41,7 @@ def test_csv_without_buy_and_sell_columns_is_skipped_and_logged(
         "2026/12/25,12:00,1.2,2.5,0.1,0.2,40",
     )
 
-    assert list(iter_monitoring_points(path)) == []
+    assert prepare_monitoring_csvs([path], window=None).rows == ()
 
     event = json.loads(capsys.readouterr().out.strip())
     assert event["event"] == "monitoring_csv_skipped"
@@ -51,7 +53,17 @@ def test_csv_without_buy_and_sell_columns_is_skipped_and_logged(
 def test_error_page_saved_as_csv_is_skipped(tmp_path: Path) -> None:
     path = _write(tmp_path / "error.csv", "<html><body>error</body></html>")
 
-    assert list(iter_monitoring_points(path)) == []
+    assert prepare_monitoring_csvs([path], window=None).rows == ()
+
+
+def test_basic_reader_still_returns_missing_values_as_missing(tmp_path: Path) -> None:
+    # 基本の読取り関数の契約(ない値は欠損のまま返す)は変えない。飛ばすのは保存の準備だけ。
+    path = _write(tmp_path / "partial.csv", "年月日,時刻,消費電力量[kWh]", "2026/12/25,12:00,1.5")
+
+    points = list(iter_monitoring_points(path))
+
+    assert [point.load_kwh for point in points] == [1.5]
+    assert points[0].buy_kwh is None
 
 
 def test_bad_file_does_not_stop_or_blank_the_rows_of_a_good_file(tmp_path: Path) -> None:

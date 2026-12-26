@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Iterable
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from app.configuration.billing_period import billing_period_for_target
 from app.operations.domain import iter_monitoring_rows
+from app.operations.monitoring_csv import missing_financial_columns
 
 
 MONITORING_FIELDS = (
@@ -200,6 +202,16 @@ def prepare_monitoring_csvs(
 ) -> PreparedMonitoringRows:
     def rows() -> Iterable[dict[str, Any]]:
         for csv_path in csv_paths:
+            missing_columns = missing_financial_columns(csv_path)
+            if missing_columns:
+                # 買電・売電の列がないCSVを保存に使うと、保存済みの値が空で上書きされる。
+                # このファイルだけを飛ばして記録し、ほかのCSVの処理は続ける。
+                print(json.dumps({
+                    "event": "monitoring_csv_skipped", "severity": "WARNING",
+                    "reason_code": "required_columns_missing",
+                    "missing_columns": missing_columns, "file": csv_path.name,
+                }, ensure_ascii=False), flush=True)
+                continue
             for row in iter_monitoring_rows(csv_path):
                 yield {**row, "_source_csv": str(csv_path)}
 

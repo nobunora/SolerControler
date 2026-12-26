@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-import json
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
@@ -14,22 +13,16 @@ from app.parsing.numbers import to_float
 REQUIRED_FINANCIAL_COLUMNS = ("買電電力量[kWh]", "売電電力量[kWh]")
 
 
+def missing_financial_columns(csv_path: Path) -> list[str]:
+    """買電・売電の列のうち、CSVの見出しにないものを返す。"""
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        fieldnames = csv.DictReader(stream).fieldnames or ()
+    return [column for column in REQUIRED_FINANCIAL_COLUMNS if column not in fieldnames]
+
+
 def iter_monitoring_points(csv_path: Path) -> Iterator[MonitoringPoint]:
     with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        missing_columns = [
-            column for column in REQUIRED_FINANCIAL_COLUMNS if column not in (reader.fieldnames or ())
-        ]
-        if missing_columns:
-            # 買電・売電の列がないCSVを保存に使うと、保存済みの値が空で上書きされる。
-            # このファイルだけを飛ばして記録し、ほかのCSVの処理は続ける。
-            print(json.dumps({
-                "event": "monitoring_csv_skipped", "severity": "WARNING",
-                "reason_code": "required_columns_missing",
-                "missing_columns": missing_columns, "file": csv_path.name,
-            }, ensure_ascii=False), flush=True)
-            return
-        for row in reader:
+        for row in csv.DictReader(stream):
             date_text = (row.get("年月日") or "").strip()
             time_text = (row.get("時刻") or "").strip()
             if not date_text or not time_text:
