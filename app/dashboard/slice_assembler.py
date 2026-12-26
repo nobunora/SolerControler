@@ -285,6 +285,97 @@ def _build_pv_model_summary(
     return finish("valid", None)
 
 
+_PLAN_CLOCK = re.compile(r"\d{2}:\d{2}")
+_PLAN_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,96}")
+
+
+def _build_plan_decision_summary(data: dict[str, Any]) -> dict[str, Any]:
+    """計画が実際に使った値だけを小さくまとめる。GETでは再計算も採否判定もしない。"""
+    def section(parent: Any, key: str) -> dict[str, Any]:
+        value = parent.get(key) if isinstance(parent, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    def number(value: Any, low: float, high: float) -> float | None:
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+            return None
+        return round(float(value), 6)
+
+    def count(value: Any) -> int | None:
+        return value if type(value) is int and 0 <= value <= 1_000_000 else None
+
+    def flag(value: Any) -> bool | None:
+        return value if isinstance(value, bool) else None
+
+    def clock(value: Any) -> str | None:
+        return value if isinstance(value, str) and _PLAN_CLOCK.fullmatch(value) else None
+
+    def label(value: Any) -> str | None:
+        return value if isinstance(value, str) and _PLAN_LABEL.fullmatch(value) else None
+
+    def instant(value: Any) -> str | None:
+        if not isinstance(value, str) or len(value) > 40:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        return value if parsed.tzinfo is not None else None
+
+    result, inputs = section(data, "result"), section(data, "inputs")
+    rationale = section(data, "decision_rationale")
+    projection = section(rationale, "night_soc_projection")
+    rate = section(projection, "charge_rate")
+    response = section(rationale, "battery_response")
+    calibration = section(rationale, "battery_calibration")
+    training = section(calibration, "training_counts")
+    costs = section(rationale, "cost_breakdown_yen")
+    tariff = section(section(data, "daytime_soc_optimization"), "cost_model")
+    # 蓄電池応答は、今回採用・前回の学習値を継続・基準値のどれを使ったかを保存値から示す。
+    response_source = None
+    if response:
+        retained = calibration.get("retained_previous_model") is True or calibration.get("retained_previous_response") is True
+        response_source = "adopted" if calibration.get("adopted") is True else "retained" if retained else "baseline"
+    summary: dict[str, Any] = {
+        "target_soc_percent": number(result.get("target_soc_7_percent"), 0, 100),
+        "night_charge_kwh": number(result.get("required_night_charge_kwh"), 0, 1000),
+        "expected_morning_soc_percent": number(result.get("expected_morning_soc_percent"), 0, 100),
+        "predicted_pv_kwh": number(result.get("predicted_pv_kwh"), 0, 1000),
+        "expected_day_buy_kwh": number(result.get("soc_expected_day_buy_kwh"), 0, 1000),
+        "expected_sell_kwh": number(result.get("soc_expected_sell_kwh"), 0, 1000),
+        "daytime_load_forecast_kwh": number(inputs.get("daytime_load_forecast_kwh"), 0, 1000),
+        "reserve_soc_percent": number(inputs.get("reserve_soc_percent"), 0, 100),
+        "night_charge_cost_yen": number(costs.get("night_charge_yen"), 0, 1_000_000),
+        "expected_day_buy_cost_yen": number(costs.get("expected_day_buy_yen"), 0, 1_000_000),
+        "expected_total_cost_yen": number(costs.get("total_expected_yen"), -1_000_000, 1_000_000),
+        "initial_soc_percent": number(projection.get("initial_soc_percent"), 0, 100),
+        "charge_start_time": clock(projection.get("charge_start_time")),
+        "charge_end_time": clock(projection.get("charge_end_time")),
+        "target_reachable": flag(projection.get("target_reachable")),
+        "target_reached_at": instant(projection.get("target_reached_at")),
+        "estimated_soc_at_cutoff_percent": number(projection.get("estimated_soc_at_cutoff_percent"), 0, 100),
+        "grid_limit_kw": number(projection.get("grid_limit_kw_assuming_unity_power_factor"), 0, 1000),
+        "charge_rate_percent_per_hour": number(rate.get("percent_per_hour"), 0, 1000),
+        "charge_rate_sample_count": count(rate.get("sample_count")),
+        "charge_rate_lookback_days": count(rate.get("lookback_days")),
+        "charge_rate_source": label(rate.get("source")),
+        "battery_response_source": response_source,
+        "charge_soc_per_kwh": number(response.get("charge_soc_per_kwh"), 0, 1000),
+        "discharge_soc_per_kwh": number(response.get("discharge_soc_per_kwh"), 0, 1000),
+        "drift_soc_per_hour": number(response.get("drift_soc_per_hour"), 0, 100),
+        "battery_training_intervals": count(training.get("intervals")),
+        "battery_training_dates": count(training.get("dates")),
+        "night_buy_rate_yen_per_kwh": number(tariff.get("night_buy_rate_yen_per_kwh"), 0, 1000),
+        "day_tier1_rate_yen_per_kwh": number(tariff.get("day_tier1_rate_yen_per_kwh"), 0, 1000),
+        "day_tier2_rate_yen_per_kwh": number(tariff.get("day_tier2_rate_yen_per_kwh"), 0, 1000),
+        "day_tier3_rate_yen_per_kwh": number(tariff.get("day_tier3_rate_yen_per_kwh"), 0, 1000),
+        "day_tier1_upper_kwh": number(tariff.get("day_tier1_upper_kwh"), 0, 100_000),
+        "day_tier2_upper_kwh": number(tariff.get("day_tier2_upper_kwh"), 0, 100_000),
+        "sell_revenue_yen_per_kwh": number(tariff.get("sell_revenue_yen_per_kwh"), 0, 1000),
+        "monthly_day_buy_kwh_before_target": number(tariff.get("monthly_day_buy_kwh_before_target"), 0, 100_000),
+    }
+    return {key: value for key, value in summary.items() if value is not None}
+
+
 def extract_pv_forecast_diagnostics(
     data: dict[str, Any], *, producer_identity: dict[str, str] | None = None,
     forecast_run_id: str | None = None,
@@ -296,7 +387,7 @@ def extract_pv_forecast_diagnostics(
     def mapping(key: str) -> dict[str, Any]:
         value = source.get(key) if isinstance(source, dict) else None
         return value if isinstance(value, dict) else {}
-    return {"plan_date": forecast.get("date") if isinstance(forecast, dict) else None, "physical": mapping("pv_physical_forecast"), "forecast_correction": mapping("forecast_correction"), "hourly_weather_pv_shape": mapping("hourly_weather_pv_shape"), "overnight_load_forecast": mapping("overnight_discharge_guard"), "pv_model": _build_pv_model_summary(data, producer_identity=producer_identity, forecast_run_id=forecast_run_id)}
+    return {"plan_date": forecast.get("date") if isinstance(forecast, dict) else None, "physical": mapping("pv_physical_forecast"), "forecast_correction": mapping("forecast_correction"), "hourly_weather_pv_shape": mapping("hourly_weather_pv_shape"), "plan_decision": _build_plan_decision_summary(data), "pv_model": _build_pv_model_summary(data, producer_identity=producer_identity, forecast_run_id=forecast_run_id)}
 
 
 def read_latest_pv_forecast_diagnostics() -> dict[str, Any]:

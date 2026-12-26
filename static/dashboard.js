@@ -277,23 +277,6 @@
     const periodState = window.DashboardStore.createPeriodState();
 
     const charts = {};
-    const paramAlias = {
-      soc_per_kwh_charge: { code: "Cg", label: "充電1kWhあたりSOC上昇率" },
-      soc_per_kwh_discharge: { code: "Dg", label: "放電1kWhあたりSOC低下率" },
-      soc_drift_per_slot: { code: "Sd", label: "30分ごとのSOC自然変動" },
-      battery_round_trip_efficiency: { code: "Ef", label: "蓄電池の往復効率" },
-      battery_usable_capacity_kwh: { code: "Cp", label: "実効蓄電容量[kWh]" },
-      pv_direct_use_ratio: { code: "Kr", label: "朝のPV直接利用率" },
-      pv_to_battery_ratio: { code: "Ks", label: "余剰PVの蓄電寄与率" },
-      pv_self_consumption_ratio: { code: "Sc", label: "PV自家消費率" },
-      pv_array_calibration_factor: { code: "Pa", label: "面別PV予測の実績補正係数" },
-      pv_forecast_error_ratio_mean: { code: "Pem", label: "PV予測倍率の中心値（確率ではない）" },
-      pv_forecast_error_ratio_std: { code: "Pes", label: "PV予測倍率のばらつき（確率ではない）" },
-      pv_forecast_error_ratio_variance: { code: "Pev", label: "PV予測倍率の分散" },
-      pv_forecast_error_ratio_sample_count: { code: "Pen", label: "PV予測誤差サンプル数" },
-      physical_pv_radiation_scale: { code: "Prs", label: "短波放射からPVへ変換する物理モデル係数" },
-      physical_pv_global_bias_scale: { code: "Pbs", label: "物理PV予測の全体バイアス補正係数" },
-    };
 
     function mergeRows(map, rows, overwrite = true) {
       for (const row of rows || []) {
@@ -850,13 +833,13 @@
       }
     }
 
-    const staticParameterNames = new Set([
-      "battery_cycle_capacity_fade_per_cycle",
-      "battery_temp_coeff_per_deg",
-      "pv_array_total_capacity_kw",
-      "pv_kwh_per_sunhour",
-      "pv_temp_coeff_per_deg",
-    ]);
+    // 最下部の表に出す保存係数。計画または寿命グラフが実際に使うものだけを並べる。
+    const displayedModelParameters = [
+      { name: "battery_usable_capacity_kwh", label: "実効蓄電容量", digits: 3, unit: " kWh", meaning: "実績から推定した、いま使える容量。劣化が進むと小さくなる" },
+      { name: "battery_round_trip_efficiency", label: "蓄電池の往復効率", digits: 4, unit: "", meaning: "充電した電力のうち取り出せる割合の推定値。低下は劣化の目安" },
+      { name: "battery_cycle_capacity_fade_per_cycle", label: "1サイクルあたりの容量低下率", digits: 5, unit: "", constant: true, meaning: "寿命グラフの計算に使用" },
+      { name: "battery_temp_coeff_per_deg", label: "気温1℃あたりの容量変化率", digits: 5, unit: "", constant: true, meaning: "寿命グラフの計算に使用" },
+    ];
 
     function addLearningParameterRow(tbody, category, name, value, sampleCount, meaning) {
       const tr = document.createElement("tr");
@@ -975,6 +958,55 @@
       const idealMax = newModel && ["physical_pv_ideal_max_global_v1", "physical_pv_ideal_max_local_v1"].includes(summary.model_id);
       const legacy = binding.status === "legacy";
       const shownNumber = (value) => displayFinite(value) === null ? "-" : String(value);
+      const fixed = (value, digits, unit = "") => displayFinite(value) === null ? null : `${value.toFixed(digits)}${unit}`;
+      // 値が保存されている行だけを出す。常に「-」になる行は作らない。
+      const addRow = (category, name, value, count, meaning) => {
+        if (value !== null && value !== undefined) addLearningParameterRow(tbody, category, name, value, count, meaning);
+      };
+      const paramRow = (name) => (store.params || []).find((row) => String(row.name || "") === name && displayFinite(row.mean_value) !== null) || null;
+      const saveCount = (row) => displayFinite(row.sample_count) === null ? "-" : `${row.sample_count} 計画保存回`;
+      const decision = diag.plan_decision || {};
+      const schedule = store.latestSchedule || {};
+      const sameDate = !!diag.plan_date && schedule.plan_date === diag.plan_date;
+
+      const planGroup = "夜間充電の計画";
+      addRow(planGroup, "目標SOC", fixed(decision.target_soc_percent ?? (sameDate ? schedule.planned_target_soc_percent : null), 1, " %"), "計画値", "強制充電を止めるSOC。見込み費用が最小になる候補を採用");
+      addRow(planGroup, "夜間充電量", fixed(decision.night_charge_kwh ?? (sameDate ? schedule.planned_night_charge_kwh : null), 2, " kWh"), "計画値", "目標SOCまでに系統から買う電力量");
+      addRow(planGroup, "充電開始時のSOC", fixed(decision.initial_soc_percent, 1, " %"), "計画時の実測", "計画を作った時点のSOC。ここから目標SOCまで充電");
+      if (decision.charge_start_time && decision.charge_end_time) {
+        addRow(planGroup, "充電時間帯", `${decision.charge_start_time} 開始 / 遅くとも ${decision.charge_end_time} 停止`, "固定", "目標SOCに達した時点で停止");
+      }
+      addRow(planGroup, "充電速度", fixed(decision.charge_rate_percent_per_hour, 1, " %/時"),
+        displayFinite(decision.charge_rate_sample_count) === null ? "-" : `${decision.charge_rate_sample_count} 回（過去${decision.charge_rate_lookback_days ?? "-"}日）`,
+        "直近の充電実績から学習。目標SOCへの到達時刻の試算に使用");
+      const reachedAt = decision.target_reached_at ? new Date(decision.target_reached_at) : null;
+      if (decision.target_reachable === true && reachedAt && Number.isFinite(reachedAt.getTime())) {
+        addRow(planGroup, "目標SOCへの到達見込み", `${reachedAt.toLocaleTimeString("ja-JP", { timeZone: "Asia/Tokyo", hour12: false, hour: "2-digit", minute: "2-digit" })} ごろ`, "計画値", "充電速度と系統上限からの試算");
+      } else if (decision.target_reachable === false) {
+        addRow(planGroup, "目標SOCへの到達見込み", `停止時刻までに届かない見込み（${fixed(decision.estimated_soc_at_cutoff_percent, 1, " %") ?? "-"}）`, "計画値", "充電速度と系統上限からの試算");
+      }
+      addRow(planGroup, "翌朝7時のSOC見込み", fixed(decision.expected_morning_soc_percent, 1, " %"), "計画値", "充電終了後、07:00時点の見込み");
+      addRow(planGroup, "系統からの充電上限", fixed(decision.grid_limit_kw, 1, " kW"), "固定", "夜間充電量の試算に使う上限");
+      addRow(planGroup, "目標SOCの下限", fixed(decision.reserve_soc_percent, 1, " %"), "設定値", "目標SOCの候補は、この値と開始時SOCの大きい方から100%まで");
+
+      const dayGroup = "計画日の見込み";
+      addRow(dayGroup, "発電予測（1日）", fixed(decision.predicted_pv_kwh, 2, " kWh"), "予測値", "天気予報から計算した発電量の合計");
+      addRow(dayGroup, "日中の消費予測", fixed(decision.daytime_load_forecast_kwh, 2, " kWh"), "予測値", "07:00〜23:00の家の消費");
+      addRow(dayGroup, "日中の買電見込み", fixed(decision.expected_day_buy_kwh, 2, " kWh"), "予測値", "発電と蓄電池で足りない分");
+      addRow(dayGroup, "売電見込み", fixed(decision.expected_sell_kwh, 2, " kWh"), "予測値", "使い切れずに売る分");
+      addRow(dayGroup, "見込み費用", fixed(decision.expected_total_cost_yen, 0, " 円"), "予測値",
+        `夜間充電 ${fixed(decision.night_charge_cost_yen, 0, " 円") ?? "-"} ＋ 日中買電 ${fixed(decision.expected_day_buy_cost_yen, 0, " 円") ?? "-"} − 売電収入 − 翌日へ持ち越す電力の価値。この合計が最小の目標SOCを採用`);
+
+      const tariffGroup = "料金単価";
+      addRow(tariffGroup, "夜間の買電単価", fixed(decision.night_buy_rate_yen_per_kwh, 2, " 円/kWh"), "計画に使用", "23:00〜07:00の買電");
+      const tiers = [decision.day_tier1_rate_yen_per_kwh, decision.day_tier2_rate_yen_per_kwh, decision.day_tier3_rate_yen_per_kwh].map((value) => fixed(value, 2));
+      if (tiers.every((value) => value !== null)) {
+        addRow(tariffGroup, "昼間の買電単価", `${tiers.join(" / ")} 円/kWh`,
+          `〜${fixed(decision.day_tier1_upper_kwh, 0) ?? "-"} / 〜${fixed(decision.day_tier2_upper_kwh, 0) ?? "-"} kWh / それ以上`, "当月の昼間買電量で3段階に変わる");
+      }
+      addRow(tariffGroup, "当月の昼間買電量", fixed(decision.monthly_day_buy_kwh_before_target, 1, " kWh"), "計画時点", "昼間の単価がどの段階になるかの判定に使用");
+      addRow(tariffGroup, "売電単価", fixed(decision.sell_revenue_yen_per_kwh, 2, " 円/kWh"), "計画に使用", "売電収入の試算に使用");
+
       if (newModel && !idealMax) {
         addLearningParameterRow(tbody, "NEW100", "認定晴天日数", summary.training_day_count, `${summary.training_day_count} 日`, "校正原本の日数。計画保存回数・誤差学習件数とは別");
         addLearningParameterRow(tbody, "NEW100", "訓練区間数", summary.training_sample_count, `${summary.training_sample_count} 時間区間`, "完全な13時間区間 × 認定日数");
@@ -984,35 +1016,26 @@
       if (idealMax) {
         const bias = summary.pv_bias || {};
         const pairText = (pair, unit) => pair && displayFinite(pair.baseline) !== null && displayFinite(pair.candidate) !== null
-          ? `${pair.baseline.toFixed(4)} → ${pair.candidate.toFixed(4)} ${unit}` : "未保存";
+          ? `${pair.baseline.toFixed(4)} → ${pair.candidate.toFixed(4)} ${unit}` : null;
         addLearningParameterRow(tbody, "発電能力", "最大量の係数C", summary.coefficient.toFixed(6), `${summary.revision} 更新`, "発電見込みは、この能力に日射予報を適用して計算");
-        addLearningParameterRow(tbody, "時間別PV補正", "PV誤差（MAE）", pairText(bias.pv_mae, "kWh/時"), `${shownNumber(bias.validation_day_count)} 前向き評価日`, "基準 → 候補。PV改善だけでは補正を採用しない");
+        // 現在の補正方式が保存しない項目は行を作らない。
+        addRow("時間別PV補正", "PV誤差（MAE）", pairText(bias.pv_mae, "kWh/時"), `${shownNumber(bias.validation_day_count)} 前向き評価日`, "基準 → 候補。PV改善だけでは補正を採用しない");
+        const evaluatedDays = displayFinite(bias.economic_day_count) !== null ? `${bias.economic_day_count} 完全評価日`
+          : displayFinite(bias.validation_day_count) !== null ? `${bias.validation_day_count} 検証日` : "-";
         for (const [key, label, unit] of [["soc_mae", "SOC誤差", "pt"], ["buy_mae", "買電誤差", "kWh/30分"], ["fee_mae", "料金誤差", "円/30分"]]) {
           const pair = bias.validation_errors?.[key];
           const regressed = (bias.regressed_metrics || []).includes(key);
-          addLearningParameterRow(tbody, "補正の採否", label, pairText(pair, unit), `${shownNumber(bias.economic_day_count)} 完全評価日`,
-            `${regressed ? "不成立" : pair && displayFinite(pair.baseline) !== null && displayFinite(pair.candidate) !== null ? "成立" : "未確認"}：候補 ≤ 基準 + 1e-9（誤差の比較。買電ゼロ・料金削減額の指標ではない）`);
+          addRow("補正の採否", label, pairText(pair, unit), evaluatedDays,
+            `${regressed ? "不成立" : "成立"}：候補 ≤ 基準 + 1e-9（誤差の比較。買電ゼロ・料金削減額の指標ではない）`);
         }
       }
-      for (const p of store.params) {
-        const name = String(p.name || "");
-        if (staticParameterNames.has(name)) continue;
-        const meta = paramAlias[name] || { label: "計画ごとに更新される補助係数" };
-        addLearningParameterRow(
-          tbody,
-          name.startsWith("pv_forecast_error_ratio_") && newModel ? "不確実性の保存設定参照／実績学習とは別"
-            : name.startsWith("pv_") || name.startsWith("physical_pv_") ? "旧方式履歴" : "蓄電池・補助係数",
-          meta.label,
-          shownNumber(p.mean_value),
-          displayFinite(p.sample_count) === null ? "-" : `${p.sample_count} 計画保存回`,
-          `${name}${name === "pv_forecast_error_ratio_sample_count" ? "（誤差sample 0は晴天学習0・完全精度を意味しない）" : ""}`,
-        );
-      }
+      const pvSpread = paramRow("pv_forecast_error_ratio_std");
+      if (pvSpread) addRow("発電予測", "発電予測のばらつき想定", fixed(pvSpread.mean_value, 2), "設定値", "見込み費用の試算で、発電が予測より多い・少ない場合の幅に使用");
+
       const physical = diag.physical || {};
       const scales = physical.scales || {};
       const quality = physical.data_quality || {};
       const correction = diag.forecast_correction || {};
-      const overnight = diag.overnight_load_forecast || {};
       if (legacy) {
         addLearningParameterRow(tbody, "旧物理PV", "短波放射変換係数", shownNumber(scales.radiation_scale), `${scales.radiation_scale_fit?.sample_count ?? "-"} 有効区間`, "短波放射からPVへの変換");
         addLearningParameterRow(tbody, "旧物理PV", "全体バイアス補正", shownNumber(scales.global_bias_scale), `${quality.global_days ?? "-"} 有効日`, "旧物理PVの実績比による全体補正");
@@ -1021,10 +1044,38 @@
         }
         addLearningParameterRow(tbody, "旧PV補正", "PV比率EWMA", shownNumber(correction.pv_ratio_ewma_raw), `${correction.pv_sample_count ?? "-"} 有効日`, "旧PV候補の実績比。NEW100へ適用しない");
       }
-      addLearningParameterRow(tbody, "負荷補正", "負荷比率EWMA", shownNumber(correction.load_ratio_ewma_applied), `${correction.load_sample_count ?? "-"} 有効日`, "日別の消費予測に掛ける実績比補正");
-      const evening = correction.evening_load_temperature || {};
-      addLearningParameterRow(tbody, "負荷補正", "夜間気温補正倍率", shownNumber(evening.multiplier), `${evening.sample_count ?? "-"} 有効日`, "気温と夜間負荷残差から求める補正");
-      addLearningParameterRow(tbody, "夜間負荷", "翌朝までの予測消費", displayFinite(overnight.expected_kwh) === null ? "-" : `${overnight.expected_kwh.toFixed(2)} kWh`, `${overnight.sample_count ?? "-"} 有効日`, "23:00-07:00の実績から推定");
+
+      // 消費予測は、この計画で実際に使った方式だけを出す。
+      const loadGroup = "消費予測";
+      const comfort = correction.comfort_load_model || {};
+      if (comfort.applied === true) {
+        addRow(loadGroup, "気温・時間帯モデル", "適用中", displayFinite(comfort.sample_count) === null ? "-" : `${comfort.sample_count} 時間`,
+          `学習誤差 ${fixed(comfort.training_mae_kwh, 3, " kWh/時") ?? "-"}、信頼度 ${fixed(comfort.confidence, 2) ?? "-"}。1時間ごとの消費予測に使用`);
+      } else {
+        const evening = correction.evening_load_temperature || {};
+        addRow(loadGroup, "負荷比率EWMA", fixed(correction.load_ratio_ewma_applied, 4), `${correction.load_sample_count ?? "-"} 有効日`, "日別の消費予測に掛ける実績比補正");
+        addRow(loadGroup, "夜間気温補正倍率", fixed(evening.multiplier, 4), `${evening.sample_count ?? "-"} 有効日`, "気温と夜間負荷残差から求める補正");
+      }
+
+      // 蓄電池の応答は、計画が実際に使った値を出す。届いていない場合だけ保存済みの基準値を基準値として示す。
+      const responseGroup = "蓄電池の応答";
+      const responseSource = { adopted: "今回の学習値を採用", retained: "前回の学習値を継続", baseline: "基準値を使用（今回の学習値は不採用）" }[decision.battery_response_source];
+      if (responseSource && displayFinite(decision.charge_soc_per_kwh) !== null) {
+        const basis = decision.battery_response_source === "adopted" && displayFinite(decision.battery_training_intervals) !== null
+          ? `${decision.battery_training_intervals} 区間・${decision.battery_training_dates ?? "-"} 日` : decision.battery_response_source === "retained" ? "前回の学習値" : "基準値";
+        addRow(responseGroup, "充電1kWhあたりのSOC上昇", fixed(decision.charge_soc_per_kwh, 4, " %/kWh"), basis, `${responseSource}。充電量とSOCの換算に使用`);
+        addRow(responseGroup, "放電1kWhあたりのSOC低下", fixed(decision.discharge_soc_per_kwh, 4, " %/kWh"), basis, `${responseSource}。放電量とSOCの換算に使用`);
+        addRow(responseGroup, "待機中のSOC低下", fixed(decision.drift_soc_per_hour, 4, " %/時"), basis, `${responseSource}。充放電していない時間の減り`);
+      } else {
+        for (const [name, label, unit] of [["soc_per_kwh_charge", "充電1kWhあたりのSOC上昇", " %/kWh"], ["soc_per_kwh_discharge", "放電1kWhあたりのSOC低下", " %/kWh"], ["soc_drift_per_slot", "30分ごとのSOC自然変動", " %/30分"]]) {
+          const row = paramRow(name);
+          if (row) addRow(responseGroup, label, fixed(row.mean_value, 4, unit), saveCount(row), "基準値（計画に採用された値は未保存）");
+        }
+      }
+      for (const item of displayedModelParameters) {
+        const row = paramRow(item.name);
+        if (row) addRow("蓄電池の劣化", item.label, fixed(row.mean_value, item.digits, item.unit), item.constant ? "固定値" : saveCount(row), item.meaning);
+      }
     }
 
     function fillLearningParams() {

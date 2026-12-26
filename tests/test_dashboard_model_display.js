@@ -120,8 +120,10 @@ async function tests() {
   assert.match(h.elements.get("pvModelExplanation").textContent, /365または366/);
   assert.ok(h.table().some((row) => row[1] === "theta1 (x)" && row[2] === "-0.000001"));
   assert.ok(h.table().some((row) => row[1] === "theta2 (cos_phi)" && row[2] === "0"));
-  assert.ok(h.table().some((row) => row[0] === "旧方式履歴" && row[2] === "999" && row[3] === "7 計画保存回"));
-  assert.ok(h.table().some((row) => row[1] === "PV予測誤差サンプル数" && row[2] === "0" && row[4].includes("完全精度を意味しない")));
+  // 使われていない保存値と、常に0の件数は表に出さない。
+  assert.equal(h.table().some((row) => row[2] === "999" || row[0] === "旧方式履歴"), false);
+  assert.equal(h.table().some((row) => row[1] === "PV予測誤差サンプル数"), false);
+  assert.ok(h.table().some((row) => row[1] === "発電予測のばらつき想定" && row[2] === "0.30" && row[3] === "設定値"));
   assert.equal(h.table().some((row) => row[0] === "旧物理PV"), false);
   assert.equal(h.requests.length, 0);
   assert.equal((h.template.match(/<canvas\b/g) || []).length, 8);
@@ -234,6 +236,78 @@ async function tests() {
     assert.match(n.elements.get("pvModelLearningPeriod").textContent, /学習対象にしません/);
     assert.equal(n.requests.length, 0);
   }
+  // 最下部の表: 計画が実際に使った値を出し、保存されていない行は作らない。
+  const decided = JSON.parse(JSON.stringify(native));
+  decided.pv_forecast_diagnostics.plan_date = "2026-07-20";
+  decided.pv_forecast_diagnostics.plan_decision = {
+    target_soc_percent: 100, night_charge_kwh: 9.149539, expected_morning_soc_percent: 100,
+    predicted_pv_kwh: 7.578856, expected_day_buy_kwh: 8.734954, expected_sell_kwh: 0, daytime_load_forecast_kwh: 23.467775,
+    reserve_soc_percent: 0, night_charge_cost_yen: 266.461022, expected_day_buy_cost_yen: 341.973447, expected_total_cost_yen: 608.43447,
+    initial_soc_percent: 0, charge_start_time: "02:00", charge_end_time: "06:45", target_reachable: true,
+    target_reached_at: "2026-07-20T04:42:36.538166+09:00", estimated_soc_at_cutoff_percent: 100, grid_limit_kw: 5,
+    charge_rate_percent_per_hour: 36.898334, charge_rate_sample_count: 12, charge_rate_lookback_days: 14,
+    battery_response_source: "adopted", charge_soc_per_kwh: 10.909178, discharge_soc_per_kwh: 12.783018, drift_soc_per_hour: 0.011821,
+    battery_training_intervals: 2076, battery_training_dates: 72,
+    night_buy_rate_yen_per_kwh: 28.9, day_tier1_rate_yen_per_kwh: 31.85, day_tier2_rate_yen_per_kwh: 39.15, day_tier3_rate_yen_per_kwh: 43.62,
+    day_tier1_upper_kwh: 90, day_tier2_upper_kwh: 230, sell_revenue_yen_per_kwh: 24, monthly_day_buy_kwh_before_target: 102.236,
+  };
+  decided.pv_forecast_diagnostics.forecast_correction = {
+    load_ratio_ewma_applied: 1.077742, load_sample_count: 60, evening_load_temperature: { multiplier: 0.994664, sample_count: 60 },
+    comfort_load_model: { applied: true, sample_count: 1440, training_mae_kwh: 0.07558, confidence: 0.810811 },
+  };
+  decided.model_parameters = [
+    { name: "battery_usable_capacity_kwh", mean_value: 8.591458708760186, sample_count: 1643 },
+    { name: "battery_round_trip_efficiency", mean_value: 0.932232802342538, sample_count: 1643 },
+    { name: "battery_cycle_capacity_fade_per_cycle", mean_value: 0.0003, sample_count: 1643 },
+    { name: "battery_temp_coeff_per_deg", mean_value: 0, sample_count: 1643 },
+    { name: "soc_per_kwh_charge", mean_value: 10.850692925893913, sample_count: 1643 },
+    { name: "soc_per_kwh_discharge", mean_value: 12.485579735551473, sample_count: 1643 },
+    { name: "soc_drift_per_slot", mean_value: -0.009610188719652277, sample_count: 1643 },
+    { name: "pv_to_battery_ratio", mean_value: 1.9134534433406296, sample_count: 1643 },
+    { name: "pv_array_calibration_factor", mean_value: 0.9692, sample_count: 1533 },
+    { name: "physical_pv_radiation_scale", mean_value: 0.907974, sample_count: 1326 },
+    { name: "pv_forecast_error_ratio_sample_count", mean_value: 0, sample_count: 1628 },
+  ];
+  const d = await harness(decided);
+  const rowOf = (name) => d.table().find((row) => row[1] === name);
+  assert.deepEqual(rowOf("目標SOC").slice(0, 3), ["夜間充電の計画", "目標SOC", "100.0 %"]);
+  assert.deepEqual(rowOf("充電速度").slice(2, 4), ["36.9 %/時", "12 回（過去14日）"]);
+  assert.equal(rowOf("充電時間帯")[2], "02:00 開始 / 遅くとも 06:45 停止");
+  assert.equal(rowOf("目標SOCへの到達見込み")[2], "04:42 ごろ");
+  assert.equal(rowOf("昼間の買電単価")[2], "31.85 / 39.15 / 43.62 円/kWh");
+  assert.match(rowOf("見込み費用")[4], /夜間充電 266 円 ＋ 日中買電 342 円/);
+  // 蓄電池の応答は採用された値を出し、採用されなかった基準値(10.8507)は出さない。
+  assert.deepEqual(rowOf("充電1kWhあたりのSOC上昇").slice(2, 4), ["10.9092 %/kWh", "2076 区間・72 日"]);
+  assert.match(rowOf("充電1kWhあたりのSOC上昇")[4], /今回の学習値を採用/);
+  assert.equal(d.table().some((row) => row[2].startsWith("10.8507")), false);
+  // 劣化に関する係数は残す。
+  for (const name of ["実効蓄電容量", "蓄電池の往復効率", "1サイクルあたりの容量低下率", "気温1℃あたりの容量変化率"]) {
+    assert.equal(rowOf(name)[0], "蓄電池の劣化");
+  }
+  assert.equal(rowOf("1サイクルあたりの容量低下率")[2], "0.00030");
+  // 使われていない保存値・使わなかった方式・値のない行は出さない。
+  assert.equal(d.table().some((row) => ["1.9135", "0.9692", "0.907974"].some((value) => row[2].includes(value))), false);
+  assert.ok(rowOf("気温・時間帯モデル"));
+  assert.equal(rowOf("負荷比率EWMA"), undefined);
+  assert.equal(rowOf("翌朝までの予測消費"), undefined);
+  assert.equal(d.table().some((row) => row[2] === "-"), false);
+  assert.equal(d.requests.length, 0);
+  // 採用値がまだ届いていない計画では、保存済みの値を基準値として示す。
+  const undecided = JSON.parse(JSON.stringify(decided));
+  delete undecided.pv_forecast_diagnostics.plan_decision;
+  undecided.pv_forecast_diagnostics.forecast_correction.comfort_load_model.applied = false;
+  await d.replace(undecided);
+  assert.deepEqual(rowOf("充電1kWhあたりのSOC上昇").slice(2, 5), ["10.8507 %/kWh", "1643 計画保存回", "基準値（計画に採用された値は未保存）"]);
+  assert.equal(rowOf("目標SOC")[2], "50.0 %");
+  assert.equal(rowOf("充電速度"), undefined);
+  assert.equal(rowOf("負荷比率EWMA")[2], "1.0777");
+  // 学習値が不採用のときは、基準値を使ったことを示す。
+  const baseline = JSON.parse(JSON.stringify(decided));
+  baseline.pv_forecast_diagnostics.plan_decision.battery_response_source = "baseline";
+  await d.replace(baseline);
+  assert.equal(rowOf("充電1kWhあたりのSOC上昇")[3], "基準値");
+  assert.match(rowOf("充電1kWhあたりのSOC上昇")[4], /今回の学習値は不採用/);
+  assert.equal(d.requests.length, 0);
   console.log("dashboard model display: PASS");
 }
 

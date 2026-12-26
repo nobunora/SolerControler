@@ -70,7 +70,7 @@ def test_valid_summary_is_small_same_original_and_preserves_legacy_diagnostics()
     assert result["raw_plan_sha256"] == "c" * 64 and result["control_version_id"] == "d" * 64
     assert value["physical"] == data["decision_rationale"]["pv_physical_forecast"]
     assert value["forecast_correction"] == {"consumption": "preserved"}
-    assert value["hourly_weather_pv_shape"] == {"enabled": False} and value["overnight_load_forecast"] == {"legacy": 1}
+    assert value["hourly_weather_pv_shape"] == {"enabled": False} and "overnight_load_forecast" not in value
     assert result == summary(data) == summary(data) and data == before
     serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     assert len(serialized.encode()) <= 4096
