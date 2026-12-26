@@ -272,6 +272,7 @@
     const store = window.DashboardStore.createStore();
     const reviewDateRequests = new Map();
     const reviewDatesLoaded = new Set();
+    let lastReviewStep = Promise.resolve();
 
     const periodState = window.DashboardStore.createPeriodState();
 
@@ -542,12 +543,10 @@
       }
       const latestButton = document.getElementById("dailyReviewLatestBtn");
       if (latestButton) latestButton.disabled = !store.selectedReviewDate;
-      const reviewDates = Array.from(store.dailyReviews.keys()).sort();
-      const reviewIndex = review.date ? reviewDates.indexOf(String(review.date)) : -1;
-      if (prevButton) prevButton.disabled = reviewIndex <= 0;
-      if (nextButton) {
-        nextButton.disabled = reviewIndex < 0 || reviewIndex >= reviewDates.length - 1;
-      }
+      // 読込済みのレビューに限らず、カレンダーで選べる範囲の端まで1日ずつ移動できる。
+      const oldest = oldestAvailableDate();
+      if (prevButton) prevButton.disabled = !review.date || !oldest || review.date <= oldest;
+      if (nextButton) nextButton.disabled = !review.date || review.date >= isoDateAdd(todayIsoJst(), -1);
       if (!review.date) {
         note.textContent = "24時間分が揃った予実レビュー対象日がまだありません。";
         grid.innerHTML = "";
@@ -614,14 +613,12 @@
     function moveDailyReview(deltaDays) {
       const current = store.dailyReview && store.dailyReview.date ? String(store.dailyReview.date) : "";
       if (!current) return;
-      const reviewDates = Array.from(store.dailyReviews.keys()).sort();
-      const currentIndex = reviewDates.indexOf(current);
-      const nextIndex = currentIndex + (deltaDays < 0 ? -1 : 1);
-      if (currentIndex < 0 || nextIndex < 0 || nextIndex >= reviewDates.length) return;
-      return selectDailyReview(reviewDates[nextIndex]);
+      // 連打で通り過ぎた日は読み込まず、読込中の1件が終わった後に最後の選択日だけを読む。
+      lastReviewStep = selectDailyReview(isoDateAdd(current, deltaDays), lastReviewStep);
+      return lastReviewStep;
     }
 
-    async function selectDailyReview(date) {
+    async function selectDailyReview(date, previousStep = null) {
       const oldest = oldestAvailableDate();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isoDateAdd(date, 0) !== date
         || (oldest && date < oldest) || date > isoDateAdd(todayIsoJst(), -1)) {
@@ -632,8 +629,10 @@
       store.dailyReview = store.dailyReviews.get(date) || { date };
       let pending = reviewDateRequests.get(date);
       if (!pending && (!store.hourly.has(date) || (!store.dailyReviews.has(date) && !reviewDatesLoaded.has(date)))) {
-        pending = fetchSlice({ window_days: 1, end_date: date, include_static: !store.dailyReviews.has(date) })
+        const load = () => fetchSlice({ window_days: 1, end_date: date, include_static: !store.dailyReviews.has(date) });
+        pending = (previousStep ? previousStep.then(() => store.selectedReviewDate === date ? load() : null) : load())
           .then((payload) => {
+            if (!payload) return;
             // A single-day response must not move the history frontier or replace the latest plan.
             mergeHourlyRows((payload.forecast_hourly || []).filter((row) => row.date === date));
             mergeRows(store.battery, (payload.battery_daily || []).filter((row) => row.date === date));

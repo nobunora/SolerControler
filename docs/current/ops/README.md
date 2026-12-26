@@ -8,6 +8,7 @@
 | 本番デプロイする | [PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md](PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md)（必読） |
 | 無料枠を意識して初期構築する | [GCP_FREE_BEGINNER_JA.md](GCP_FREE_BEGINNER_JA.md) |
 | 実際に発生した利用料金を確認する | [GCP_ACTUAL_COST_CLI_JA.md](GCP_ACTUAL_COST_CLI_JA.md) |
+| 昼夜の使用量・電気代をTEPCO明細と毎月比べる | [TEPCO_BILL_COMPARISON_JA.md](TEPCO_BILL_COMPARISON_JA.md) |
 | SKUの公開価格を調べる | [GCP_PRICING_CLI_JA.md](GCP_PRICING_CLI_JA.md) |
 | リモートCodexを安全に使う | [REMOTE_CODEX_SETUP_JA.md](REMOTE_CODEX_SETUP_JA.md) |
 

@@ -140,7 +140,9 @@ exact executionをread-only照合する。成功済みbuildは再buildしない�
 保存DB更新後、bootstrap/historyの指定日部分の公開成功まで確認して完了とする。保存済み予測は削除・再計算しない。
 対象日は受付時に固定する。未指定は当日、過去日は利用者が明示した場合だけ。未来と1095日超は拒否する。
 CSVの保存は指定日00:00以上・翌日00:00未満かつ取得時点以前だけ。元時刻を変更しない。
-対象外の表示行は保存済みcopyを保持し、全履歴再生成へ自動拡大しない。既存表示が既に別日のsourceと不一致なら停止する。
+対象外の表示行は保存済みcopyを保持する。直近約30日の別日のsourceが既存表示と不一致なら停止する。
+それより古い日付のsource（天気の自動補充など）が変わっていた場合だけ、実績を保存する前に履歴artifactを
+1回だけ作り直して続行する（2026-12-26 利用者指示）。初期表示・予測原本・保存DBは書き換えない。
 過去実績の訂正で後日の夜間集計・累計が影響する場合は`partial`と対象外の関連日を報告し、暗黙に再生成しない。
 本番受入では予測の原本SHA/発行時刻/値の前後一致、実績の最新観測時刻、夜間保存予測、点線/実線、
 初期history 0回と明示遷移後1回、Web/専用Jobの固定digest、他Job/Scheduler不変を確認する。
@@ -164,7 +166,8 @@ running/unknownでは`-Stage verify`の読み取りだけを行い、applyを再
 計画採用と重なった取込みは公開前後のcurrent-plan identity/source epoch不一致で停止する。
 DB保存後に停止した場合はactuals_savedと公開失敗を区別し、再取込みを自動実行しない。
 bootstrapとhistoryの近日日付は生成時刻が異なり得る。画面の既存bootstrap優先を維持し、
-指定外の履歴行を暗黙に再生成しない。古い保持範囲のsource revision不一致は明示修復まで停止する。
+古い保持範囲のsource revision不一致は、取込み開始時の履歴の作り直しを1回だけ行って解消する。
+作り直しに失敗した場合や直後に再び変わった場合は、実績を保存せずに停止する。
 
 `-DeploymentScope control-readonly` は control Job を更新できない（即時エラー）。23/03/07 の image-only 反映は `scripts/deploy_control_jobs_image_only.ps1` を使い、clean worktree と immutable digest を確認した上で、CSV/plan/実機 settings round-trip（60秒保持・read-back 復元）を含む必須 live probe が成功する場合だけ完了とする。probe が失敗したら既存 image へ rollback し、完了扱いにしない。
 
