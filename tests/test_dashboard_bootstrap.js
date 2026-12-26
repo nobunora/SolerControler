@@ -267,5 +267,30 @@ setImmediate(async () => {
   assert.equal(elements.get("dailyReviewDate").value, "2026-07-16");
   assert.equal(fetchCount, countBeforeNavigation + 1);
   assert.match(fetchRequests.at(-1), /window_days=1&end_date=2026-07-16&include_static=0/);
+
+  // 初回表示に含まれない日へも前日ボタンで遡り、その1日分だけを読み込む。
+  assert.equal(elements.get("dailyReviewPrevBtn").disabled, false);
+  await elements.get("dailyReviewPrevBtn").listeners.click();
+  assert.equal(elements.get("dailyReviewDate").value, "2026-07-15");
+  assert.equal(fetchCount, countBeforeNavigation + 2);
+  assert.match(fetchRequests.at(-1), /window_days=1&end_date=2026-07-15&include_static=1/);
+  assert.equal(elements.get("dailyReviewPrevBtn").disabled, false);
+  assert.equal(elements.get("dailyReviewNextBtn").disabled, false);
+
+  // 保存済みデータの最も古い日で前日ボタンが、昨日で翌日ボタンが止まる。
+  elements.get("dailyReviewDate").value = "2026-01-02";
+  await elements.get("dailyReviewDate").listeners.change({ target: elements.get("dailyReviewDate") });
+  await elements.get("dailyReviewPrevBtn").listeners.click();
+  assert.equal(elements.get("dailyReviewDate").value, "2026-01-01");
+  assert.equal(elements.get("dailyReviewPrevBtn").disabled, true);
+  const countAtOldestDate = fetchCount;
+  await elements.get("dailyReviewPrevBtn").listeners.click();
+  assert.equal(elements.get("dailyReviewDate").value, "2026-01-01");
+  assert.equal(fetchCount, countAtOldestDate);
+  elements.get("dailyReviewDate").value = "2026-07-18";
+  await elements.get("dailyReviewDate").listeners.change({ target: elements.get("dailyReviewDate") });
+  await elements.get("dailyReviewNextBtn").listeners.click();
+  assert.equal(elements.get("dailyReviewDate").value, "2026-07-19");
+  assert.equal(elements.get("dailyReviewNextBtn").disabled, true);
   await require("./test_dashboard_actual_import.js")();
 });

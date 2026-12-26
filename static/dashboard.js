@@ -542,12 +542,10 @@
       }
       const latestButton = document.getElementById("dailyReviewLatestBtn");
       if (latestButton) latestButton.disabled = !store.selectedReviewDate;
-      const reviewDates = Array.from(store.dailyReviews.keys()).sort();
-      const reviewIndex = review.date ? reviewDates.indexOf(String(review.date)) : -1;
-      if (prevButton) prevButton.disabled = reviewIndex <= 0;
-      if (nextButton) {
-        nextButton.disabled = reviewIndex < 0 || reviewIndex >= reviewDates.length - 1;
-      }
+      // 読込済みのレビューに限らず、カレンダーで選べる範囲の端まで1日ずつ移動できる。
+      const oldest = oldestAvailableDate();
+      if (prevButton) prevButton.disabled = !review.date || !oldest || review.date <= oldest;
+      if (nextButton) nextButton.disabled = !review.date || review.date >= isoDateAdd(todayIsoJst(), -1);
       if (!review.date) {
         note.textContent = "24時間分が揃った予実レビュー対象日がまだありません。";
         grid.innerHTML = "";
@@ -614,11 +612,7 @@
     function moveDailyReview(deltaDays) {
       const current = store.dailyReview && store.dailyReview.date ? String(store.dailyReview.date) : "";
       if (!current) return;
-      const reviewDates = Array.from(store.dailyReviews.keys()).sort();
-      const currentIndex = reviewDates.indexOf(current);
-      const nextIndex = currentIndex + (deltaDays < 0 ? -1 : 1);
-      if (currentIndex < 0 || nextIndex < 0 || nextIndex >= reviewDates.length) return;
-      return selectDailyReview(reviewDates[nextIndex]);
+      return selectDailyReview(isoDateAdd(current, deltaDays));
     }
 
     async function selectDailyReview(date) {
