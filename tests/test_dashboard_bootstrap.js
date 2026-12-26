@@ -292,5 +292,19 @@ setImmediate(async () => {
   await elements.get("dailyReviewNextBtn").listeners.click();
   assert.equal(elements.get("dailyReviewDate").value, "2026-07-19");
   assert.equal(elements.get("dailyReviewNextBtn").disabled, true);
+
+  // 連打で通り過ぎた日は読み込まない。
+  const countBeforeRapidClicks = fetchCount;
+  elements.get("dailyReviewDate").value = "2026-03-20";
+  const rapidMoves = [elements.get("dailyReviewDate").listeners.change({ target: elements.get("dailyReviewDate") })];
+  for (let click = 0; click < 5; click += 1) rapidMoves.push(elements.get("dailyReviewPrevBtn").listeners.click());
+  await Promise.all(rapidMoves);
+  assert.equal(elements.get("dailyReviewDate").value, "2026-03-15");
+  assert.equal(fetchCount, countBeforeRapidClicks + 2, "only the calendar date and the last button date are read");
+  assert.match(fetchRequests.at(-1), /end_date=2026-03-15/);
+  // 通り過ぎた日を選び直したときは読み込む。
+  await elements.get("dailyReviewNextBtn").listeners.click();
+  assert.equal(elements.get("dailyReviewDate").value, "2026-03-16");
+  assert.equal(fetchCount, countBeforeRapidClicks + 3);
   await require("./test_dashboard_actual_import.js")();
 });

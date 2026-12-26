@@ -272,6 +272,7 @@
     const store = window.DashboardStore.createStore();
     const reviewDateRequests = new Map();
     const reviewDatesLoaded = new Set();
+    let lastReviewStep = Promise.resolve();
 
     const periodState = window.DashboardStore.createPeriodState();
 
@@ -612,10 +613,12 @@
     function moveDailyReview(deltaDays) {
       const current = store.dailyReview && store.dailyReview.date ? String(store.dailyReview.date) : "";
       if (!current) return;
-      return selectDailyReview(isoDateAdd(current, deltaDays));
+      // 連打で通り過ぎた日は読み込まず、読込中の1件が終わった後に最後の選択日だけを読む。
+      lastReviewStep = selectDailyReview(isoDateAdd(current, deltaDays), lastReviewStep);
+      return lastReviewStep;
     }
 
-    async function selectDailyReview(date) {
+    async function selectDailyReview(date, previousStep = null) {
       const oldest = oldestAvailableDate();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isoDateAdd(date, 0) !== date
         || (oldest && date < oldest) || date > isoDateAdd(todayIsoJst(), -1)) {
@@ -626,8 +629,10 @@
       store.dailyReview = store.dailyReviews.get(date) || { date };
       let pending = reviewDateRequests.get(date);
       if (!pending && (!store.hourly.has(date) || (!store.dailyReviews.has(date) && !reviewDatesLoaded.has(date)))) {
-        pending = fetchSlice({ window_days: 1, end_date: date, include_static: !store.dailyReviews.has(date) })
+        const load = () => fetchSlice({ window_days: 1, end_date: date, include_static: !store.dailyReviews.has(date) });
+        pending = (previousStep ? previousStep.then(() => store.selectedReviewDate === date ? load() : null) : load())
           .then((payload) => {
+            if (!payload) return;
             // A single-day response must not move the history frontier or replace the latest plan.
             mergeHourlyRows((payload.forecast_hourly || []).filter((row) => row.date === date));
             mergeRows(store.battery, (payload.battery_daily || []).filter((row) => row.date === date));
