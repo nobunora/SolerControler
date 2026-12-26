@@ -11,11 +11,12 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypeGuard
+from zoneinfo import ZoneInfo
 
 from app.dashboard.aggregation import _aggregation_close_day, _build_cost_monthly, _build_energy_daily, _today_jst_iso
 from app.dashboard.models import DashboardData, DashboardRawData, DashboardSlice
 from app.dashboard.repositories import DashboardQuerySnapshot
-from app.dashboard.schedule import _build_latest_schedule_from_events, _default_latest_schedule
+from app.dashboard.schedule import _build_latest_schedule_from_events, _default_latest_schedule, _parse_hhmm_minutes
 from app.dashboard.service import assemble_dashboard_slice
 from app.dashboard.warnings import build_dashboard_warnings
 from app.parsing.numbers import to_float
@@ -407,6 +408,33 @@ def read_latest_pv_forecast_diagnostics() -> dict[str, Any]:
     return extract_pv_forecast_diagnostics(data) if isinstance(data, dict) else {}
 
 
+def _planned_charge_window(plan: dict[str, Any], *, plan_date: str) -> dict[str, str] | None:
+    """採用計画に保存された充電時間帯を返す。確認できない時刻は作らない。"""
+    rationale = plan.get("decision_rationale")
+    projection = rationale.get("night_soc_projection") if isinstance(rationale, dict) else None
+    if not isinstance(projection, dict) or not plan_date or projection.get("target_date") != plan_date:
+        return None
+    start, cutoff = projection.get("charge_start_time"), projection.get("charge_end_time")
+    if not isinstance(start, str) or not isinstance(cutoff, str) or not _PLAN_CLOCK.fullmatch(start) or not _PLAN_CLOCK.fullmatch(cutoff):
+        return None
+    start_minutes, cutoff_minutes = _parse_hhmm_minutes(start), _parse_hhmm_minutes(cutoff)
+    if start_minutes is None or cutoff_minutes is None or start_minutes >= cutoff_minutes:
+        return None
+    # 同じ日の再計算で試算できなかった場合、保存文書には前の版の停止見込みが残り得るため、readyの版だけを使う。
+    if projection.get("status") == "ready":
+        for key in ("charge_stop_at", "target_reached_at"):
+            try:
+                stop = datetime.fromisoformat(str(projection.get(key) or ""))
+            except ValueError:
+                continue
+            if stop.tzinfo is None:
+                continue
+            stop = stop.astimezone(ZoneInfo("Asia/Tokyo"))
+            if stop.date().isoformat() == plan_date and start_minutes <= stop.hour * 60 + stop.minute <= cutoff_minutes:
+                return {"charge_start_time": start, "charge_end_time": stop.strftime("%H:%M"), "charge_time_source": "plan_projection"}
+    return {"charge_start_time": start, "charge_end_time": cutoff, "charge_time_source": "plan_cutoff"}
+
+
 def merge_latest_plan_into_schedule(schedule: dict[str, Any], plan: dict[str, Any] | None) -> dict[str, Any]:
     """Attach matching persisted plan values to a schedule response."""
     merged = dict(schedule)
@@ -426,6 +454,15 @@ def merge_latest_plan_into_schedule(schedule: dict[str, Any], plan: dict[str, An
         merged["planned_night_charge_kwh"] = night_charge
     if (updated_at := str(plan.get("updated_at") or "").strip()):
         merged["plan_updated_at"] = updated_at
+    # 03ジョブの実行記録がある日はその時刻を優先し、記録なし・逆算値のときだけ計画の時間帯へ置き換える。
+    estimated = merged.get("status") == "estimated-from-night-kwh"
+    recorded = bool(merged.get("charge_start_time") or merged.get("schedule_source")) and not estimated
+    window = None if recorded or merged.get("plan_date") != plan_date else _planned_charge_window(plan, plan_date=plan_date)
+    # 充電量0の計画は停止見込みがなければ、停止期限までの長い充電として見せない。
+    if window and not (window["charge_time_source"] == "plan_cutoff" and night_charge == 0):
+        merged.update(window)
+        if estimated or merged.get("status") == "fallback-default":
+            merged["status"] = "from-adopted-plan"
     return merged
 
 

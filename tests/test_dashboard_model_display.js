@@ -308,6 +308,30 @@ async function tests() {
   assert.equal(rowOf("充電1kWhあたりのSOC上昇")[3], "基準値");
   assert.match(rowOf("充電1kWhあたりのSOC上昇")[4], /今回の学習値は不採用/);
   assert.equal(d.requests.length, 0);
+  // 10番目のカード: 採用計画の時間帯を帯で出し、設定の完了・未確認とは区別する。
+  const gantt = () => d.elements.get("constraintGantt").innerHTML;
+  const planned = JSON.parse(JSON.stringify(decided));
+  Object.assign(planned.latest_schedule, { charge_start_time: "02:00", charge_end_time: "04:42", charge_time_source: "plan_projection",
+    status: "from-adopted-plan", recorded_at: null, settings_completed: false });
+  await d.replace(planned);
+  assert.match(gantt(), /bar-plan-night" style="left:8\.33\d*%;width:11\.25%">夜間充電（計画） 02:00-04:42</);
+  assert.match(gantt(), /計画値<.*計画更新: 2026\/7\/20 3:00:00/);
+  assert.match(gantt(), /02:00 開始、04:42 停止見込み/);
+  assert.doesNotMatch(gantt(), /設定未確認|設定正常完了|未記録のため|プロファイル/);
+  Object.assign(planned.latest_schedule, { charge_end_time: "06:45", charge_time_source: "plan_cutoff" });
+  await d.replace(planned);
+  assert.match(gantt(), /夜間充電（計画） 02:00-06:45.*遅くとも 06:45 停止/s);
+  // 設定の記録がある日は、従来の完了表示を残す。
+  Object.assign(planned.latest_schedule, { recorded_at: "2026-07-19T17:01:00Z", settings_completed: true });
+  await d.replace(planned);
+  assert.match(gantt(), /設定正常完了.*完了確認/);
+  // 計画の時刻がない保存データでは、従来の表示を変えない。
+  const unplanned = JSON.parse(JSON.stringify(decided));
+  Object.assign(unplanned.latest_schedule, { charge_start_time: null, charge_end_time: "06:45", status: "fallback-default" });
+  await d.replace(unplanned);
+  assert.doesNotMatch(gantt(), /bar-plan-night/);
+  assert.match(gantt(), /! 設定未確認.*開始時刻は未記録/s);
+  assert.equal(d.requests.length, 0);
   console.log("dashboard model display: PASS");
 }
 

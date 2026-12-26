@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from app.dashboard.slice_assembler import _build_plan_decision_summary, extract_pv_forecast_diagnostics
+import pytest
+
+from app.dashboard.schedule import _build_latest_schedule_from_events
+from app.dashboard.slice_assembler import _build_plan_decision_summary, extract_pv_forecast_diagnostics, merge_latest_plan_into_schedule
 from app.runtime import night_soc_time_contract as contract
 
 
@@ -122,3 +125,94 @@ def test_explanation_times_match_the_time_contract():
     # 充電開始時刻を逆算していた旧方式の説明を戻さない。
     for obsolete in ("逆算", "カットオフ", "operation_conditions.json", "0時跨ぎ禁止"):
         assert obsolete not in explanation
+
+
+PLAN_DATE = "2026-12-26"
+CUTOFF = contract.FORCED_MONITOR_CUTOFF.strftime("%H:%M")
+
+
+def stored_plan(**changes: Any) -> dict[str, Any]:
+    """計画ジョブが night_charge_plans/<日付> へ保存する形。"""
+    projection = {
+        "status": "ready", "target_date": PLAN_DATE,
+        "charge_start_time": contract.NIGHT_CHARGE_START.strftime("%H:%M"), "charge_end_time": CUTOFF,
+        "charge_stop_at": "2026-12-26T04:42:36.538166+09:00", "target_reached_at": "2026-12-26T04:42:36.538166+09:00",
+        "target_reachable": True, **changes,
+    }
+    return {
+        "date": PLAN_DATE, "updated_at": "2026-12-25T14:10:00Z",
+        "result": {"target_soc_7_percent": 100.0, "required_night_charge_kwh": 9.15},
+        "decision_rationale": {"night_soc_projection": projection},
+    }
+
+
+def schedule_without_events(*, night_kwh: float | None = None, plan_date: str = PLAN_DATE) -> dict[str, Any]:
+    battery = None if night_kwh is None else {"date": plan_date, "night_charge_kwh": night_kwh}
+    return _build_latest_schedule_from_events(event_rows=[], battery_row=battery, plan_date=plan_date)
+
+
+# 本番の「帯が出ない」場合と、充電量から逆算した場合の両方を計画の時刻へ置き換える。
+@pytest.mark.parametrize("night_kwh, before", [(None, (None, "fallback-default")), (4.5, ("04:15", "estimated-from-night-kwh"))])
+def test_schedule_uses_the_adopted_plan_window(night_kwh: float | None, before: tuple[str | None, str]):
+    schedule = schedule_without_events(night_kwh=night_kwh)
+    assert (schedule["charge_start_time"], schedule["status"]) == before
+    merged = merge_latest_plan_into_schedule(schedule, stored_plan())
+    assert (merged["charge_start_time"], merged["charge_end_time"]) == ("02:00", "04:42")
+    assert merged["charge_time_source"] == "plan_projection" and merged["status"] == "from-adopted-plan"
+    # 計画値を、実機の設定完了や実行記録として扱わない。
+    assert merged["settings_completed"] is False and merged["recorded_at"] is None
+    added = {key: value for key, value in merged.items() if key not in schedule}
+    assert all(isinstance(value, (int, float, str)) for value in added.values())
+    assert len(json.dumps(added)) < 256
+
+
+@pytest.mark.parametrize("changes, end, source", [
+    ({"charge_stop_at": "2026-12-25T19:42:36+00:00"}, "04:42", "plan_projection"),
+    ({"charge_stop_at": None}, "04:42", "plan_projection"),
+    ({"charge_stop_at": "2026-12-26T06:45:00+09:00", "target_reached_at": None, "target_reachable": False}, "06:45", "plan_projection"),
+    # 前の版の停止見込みが残っていても、試算できなかった版では使わない。
+    ({"status": "unavailable"}, CUTOFF, "plan_cutoff"),
+    ({"charge_stop_at": "2026-12-26T04:42:36", "target_reached_at": "broken"}, CUTOFF, "plan_cutoff"),
+    ({"charge_stop_at": "2026-12-27T04:42:36+09:00", "target_reached_at": "2026-12-26T07:30:00+09:00"}, CUTOFF, "plan_cutoff"),
+])
+def test_schedule_end_is_the_projected_stop_or_the_cutoff(changes: dict[str, Any], end: str, source: str):
+    merged = merge_latest_plan_into_schedule(schedule_without_events(), stored_plan(**changes))
+    assert (merged["charge_start_time"], merged["charge_end_time"], merged["charge_time_source"]) == ("02:00", end, source)
+
+
+@pytest.mark.parametrize("night_kwh", [None, 4.5])
+@pytest.mark.parametrize("changes", [
+    None, {"charge_start_time": None}, {"charge_start_time": "2:00"}, {"charge_start_time": "25:00"},
+    {"charge_end_time": "01:00"}, {"target_date": "2026-12-25"}, {"target_date": None},
+])
+def test_schedule_is_unchanged_without_a_valid_projection(changes: dict[str, Any] | None, night_kwh: float | None):
+    document = stored_plan(**(changes or {}))
+    if changes is None:
+        del document["decision_rationale"]
+    schedule = schedule_without_events(night_kwh=night_kwh)
+    merged = merge_latest_plan_into_schedule(schedule, document)
+    assert {key: merged[key] for key in schedule} == schedule
+    assert "charge_time_source" not in merged and merged["planned_night_charge_kwh"] == 9.15
+
+
+def test_schedule_ignores_the_window_of_another_plan_date():
+    schedule = schedule_without_events(plan_date="2026-12-27")
+    assert merge_latest_plan_into_schedule(schedule, stored_plan()) == schedule
+
+
+@pytest.mark.parametrize("detail", [
+    {"charge_start_time": "02:43", "charge_end_time": "05:10", "schedule_source": "03-monitor"},
+    {"charge_end_time": "07:00", "schedule_source": "03-no-charge"},
+])
+def test_recorded_03_execution_wins_over_the_plan_window(detail: dict[str, Any]):
+    event = {"run_id": "run", "status": "forced-started", "recorded_at": "2026-12-25T17:00:00Z", "detail_json": {"plan_date": PLAN_DATE, **detail}}
+    schedule = _build_latest_schedule_from_events(event_rows=[event], battery_row=None, plan_date=PLAN_DATE)
+    merged = merge_latest_plan_into_schedule(schedule, stored_plan())
+    assert {key: merged[key] for key in schedule} == schedule and "charge_time_source" not in merged
+
+
+def test_no_charge_plan_without_a_projected_stop_does_not_show_a_long_charge():
+    document = stored_plan(status="unavailable")
+    document["result"]["required_night_charge_kwh"] = 0.0
+    merged = merge_latest_plan_into_schedule(schedule_without_events(), document)
+    assert merged["charge_start_time"] is None and "charge_time_source" not in merged
