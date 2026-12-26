@@ -23,6 +23,7 @@
 | 過去原本のPV再評価と学習 | [PV_BIAS_REFORECAST_IMPLEMENTATION_JA.md](PV_BIAS_REFORECAST_IMPLEMENTATION_JA.md) |
 | KP-NET実績の差分同期 | [仕様](KPNET_INCREMENTAL_MONITORING_SYNC_SPEC_JA.md)、[実装](KPNET_INCREMENTAL_MONITORING_SYNC_IMPLEMENTATION_JA.md)、[テスト](KPNET_INCREMENTAL_MONITORING_SYNC_TEST_SPEC_JA.md) |
 | ダッシュボードの自動取込みと差分照合 | [自動取込み](dashboard_auto_refresh_ja.md)、[差分照合](dashboard_incremental_revisions_ja.md) |
+| ダッシュボード最下部の表(計画の決め方と使用中の値) | [表示契約](DASHBOARD_PARAMETER_TABLE_JA.md) |
 
 ## システムの目的
 
