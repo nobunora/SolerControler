@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+import json
 import math
 import os
 from pathlib import Path
@@ -25,6 +26,9 @@ from app.operations.sqlite import PipelineConfig
 from app.runtime.command_adapter import _run
 from app.operations.actual_publication_resume import decode_checkpoint, encode_checkpoint
 
+# 取込みジョブの制限600秒に余裕300秒を足した、未解決ロックの有効時間。
+_UNRESOLVED_LOCK_SECONDS = 900
+
 
 class NoActualMeasurementsError(ValueError):
     """The import has no source measurements and has not written actuals."""
@@ -35,11 +39,21 @@ def _claim(client: Any, execution: str) -> bool | str:
 
     @firestore.transactional
     def claim(transaction: Any) -> bool | str:
-        current = lock.get(transaction=transaction, timeout=4, retry=None).to_dict() or {}
-        # A killed worker stays unresolved until read-only reconciliation. There
-        # is no expiry that can start another import while the first is unknown.
+        snapshot = lock.get(transaction=transaction, timeout=4, retry=None)
+        current = snapshot.to_dict() or {}
         if current.get("status") == "running" or ("actuals_saved" in current and current["actuals_saved"] is None):
-            return False
+            # Cloud Runは600秒で実行を止めるため、900秒後に前の処理は残っていない。
+            # 保存はtsごとの上書きで再実行でき、csvモードは機器設定を書き込まない。
+            read_time = getattr(snapshot, "read_time", None)
+            update_time = getattr(snapshot, "update_time", None)
+            if read_time is None or update_time is None:
+                return False
+            age_seconds = (read_time - update_time).total_seconds()
+            if age_seconds < _UNRESOLVED_LOCK_SECONDS:
+                return False
+            print(json.dumps({"event": "actual_import_lock_taken_over", "severity": "WARNING",
+                              "previous_execution": current.get("execution"), "previous_status": current.get("status"),
+                              "previous_target_date": current.get("target_date"), "age_seconds": int(age_seconds)}), flush=True)
         resume_from = None
         target_date = os.environ.get("ACTUAL_IMPORT_TARGET_DATE")
         if (target_date and current.get("target_date") == target_date and current.get("actuals_saved") is True

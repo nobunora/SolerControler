@@ -2085,6 +2085,9 @@
             } else if (["failed", "rejected"].includes(result?.status)) {
               write({ ...state, pending: null, paused: true });
               pausedNotice();
+            } else if (result?.status === "released") {
+              // 自動取込みは止めず、次の周期から再開する。
+              write({ ...state, pending: null });
             }
           });
         } catch {
@@ -2167,6 +2170,13 @@
         if (!available.length && !unavailable.length && !unverified.length) return "";
         return `過去の欠損: CSV取得可能 ${available.join("、") || "なし"} / CSV未提供 ${unavailable.join("、") || "なし"} / CSV未確認 ${unverified.join("、") || "なし"}。過去分は日付を指定してください。`;
       }
+      function releasePending(message) {
+        pendingInMemory = null;
+        importStorage.removeItem(storageKey);
+        button.disabled = false;
+        status.textContent = message;
+        return { status: "released" };
+      }
       async function monitor(execution, submittedAt) {
         if (execution === "unknown" && !Number.isFinite(submittedAt)) {
           button.disabled = false;
@@ -2218,23 +2228,28 @@
             importStorage.removeItem(storageKey);
             return { status: "completed", execution };
           }
-          if (["failed", "busy"].includes(result.status)) {
+          // 断られた実行は何も保存していないため、この実行の待ちだけを解除する。
+          if (result.status === "busy") return releasePending("別の取込みが実行中または結果未確認です。");
+          // 受付から20分後にはジョブの制限600秒を過ぎている。二重実行はサーバー側のロックが防ぐ。
+          const expired = Number.isFinite(submittedAt) && Date.now() - submittedAt > 20 * 60 * 1000;
+          const expiredMessage = "前回の取込みは完了を確認できませんでした。新しい取込みを開始できます。";
+          if (result.status === "failed") {
             const savedOutcomeKnown = result.actuals_saved === true || result.actuals_saved === false;
             const finished = typeof result.completed_at === "string" && Number.isFinite(Date.parse(result.completed_at));
-            status.textContent = result.status === "busy" ? "別の取込みが実行中または結果未確認です。"
-              : !savedOutcomeKnown || !finished ? "実績の保存結果または終了が未確認です。再取込みせず状態の確認が必要です。"
-                : result.actuals_saved ? "実績は保存済みですが、表示用データの更新に失敗しました。再取込みは行っていません。"
+            status.textContent = !savedOutcomeKnown || !finished ? "実績の保存結果または終了が未確認です。再取込みせず状態の確認が必要です。"
+              : result.actuals_saved ? "実績は保存済みですが、表示用データの更新に失敗しました。再取込みは行っていません。"
                 : "取込みに失敗しました。予測は保持されています。";
             // A terminal receipt with a known save outcome allows another explicit
-            // user action. Unknown/busy receipts must never unlock or resubmit.
-            if (result.status === "failed" && savedOutcomeKnown && finished) {
+            // user action. 結果不明の受領票は20分を過ぎるまで解除しない。
+            if (savedOutcomeKnown && finished) {
               pendingInMemory = null;
               importStorage.removeItem(storageKey);
               button.disabled = false;
               return { status: "failed" };
             }
-            return;
+            return expired ? releasePending(expiredMessage) : undefined;
           }
+          if (expired) return releasePending(expiredMessage);
           status.textContent = "取込みは実行中です。新しい取込みは開始せず、現在の実行結果を待っています。";
         }
         throw new Error("import_outcome_unknown");

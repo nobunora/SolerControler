@@ -3,6 +3,8 @@ from __future__ import annotations
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
+from pathlib import Path
+import re
 from datetime import datetime, timedelta
 from threading import Thread
 from types import SimpleNamespace
@@ -481,9 +483,11 @@ def test_requested_date_is_fixed_and_future_dates_are_rejected():
 def test_singleton_claim_refuses_an_unresolved_worker(monkeypatch):
     stored = {}
 
+    stamp = datetime(2026, 11, 3, 3, tzinfo=ZoneInfo("UTC"))
+
     class Lock:
         def get(self, **_):
-            return SimpleNamespace(to_dict=lambda: dict(stored))
+            return SimpleNamespace(to_dict=lambda: dict(stored), read_time=stamp, update_time=stamp)
 
     transaction = SimpleNamespace(set=lambda _, row: stored.update(row))
     client = SimpleNamespace(collection=lambda _: SimpleNamespace(document=lambda _: Lock()),
@@ -492,6 +496,45 @@ def test_singleton_claim_refuses_an_unresolved_worker(monkeypatch):
     assert worker._claim(client, "first") is True
     assert worker._claim(client, "second") is False
     assert stored["execution"] == "first"
+
+
+@pytest.mark.parametrize("state", [
+    {"status": "running"},
+    {"status": "failed", "stage": "actual_save", "actuals_saved": None},
+])
+@pytest.mark.parametrize(("age", "taken_over"), [(899, False), (900, True), (None, False)])
+def test_unresolved_lock_is_taken_over_only_after_the_job_limit(monkeypatch, capsys, state, age, taken_over):
+    monkeypatch.setenv("ACTUAL_IMPORT_TARGET_DATE", "2026-11-03")
+    read_time = datetime(2026, 11, 3, 3, tzinfo=ZoneInfo("UTC"))
+    update_time = None if age is None else read_time - timedelta(seconds=age)
+    current = {"execution": "dead", "target_date": "2026-11-03", **state}
+    keys, writes = [], []
+    lock = SimpleNamespace(get=lambda **_: SimpleNamespace(
+        to_dict=lambda: dict(current), read_time=read_time, update_time=update_time))
+    client = SimpleNamespace(
+        collection=lambda _: SimpleNamespace(document=lambda key: keys.append(key) or lock),
+        transaction=lambda **_: SimpleNamespace(set=lambda _, row: writes.append(row)))
+    monkeypatch.setattr(worker.firestore, "transactional", lambda function: function)
+
+    # 停止した処理の状態からは、公開だけの再開に入らない。
+    assert worker._claim(client, "next") is taken_over
+    assert keys == ["active"]
+    output = capsys.readouterr().out
+    if taken_over:
+        assert writes == [{"execution": "next", "status": "running", "target_date": "2026-11-03"}]
+        assert json.loads(output) == {
+            "event": "actual_import_lock_taken_over", "severity": "WARNING", "previous_execution": "dead",
+            "previous_status": state["status"], "previous_target_date": "2026-11-03", "age_seconds": 900}
+    else:
+        assert writes == [] and output == ""
+
+
+def test_unresolved_lock_outlives_the_deployed_job_timeout():
+    script = (Path(__file__).resolve().parents[1] / "scripts/configure_dashboard_actual_import.ps1").read_text(encoding="utf-8")
+    asserted = re.search(r"\[int\]\$task\.timeoutSeconds -ne (\d+)", script)
+    assert asserted is not None
+    assert "[int]$task.maxRetries -ne 0" in script
+    assert worker._UNRESOLVED_LOCK_SECONDS > int(asserted[1])
 
 
 @pytest.mark.parametrize(("target", "expected"), [("2026-11-02", "2026-10-15"), ("2026-11-15", "2026-11-15")])

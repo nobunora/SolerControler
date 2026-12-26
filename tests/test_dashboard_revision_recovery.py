@@ -123,7 +123,8 @@ def test_unknown_actual_commit_blocks_claim_even_after_worker_failure(monkeypatc
 
     monkeypatch.setattr(worker.firestore, 'transactional', lambda callback: callback)
     writes = []
-    document = SimpleNamespace(get=lambda **_: SimpleNamespace(to_dict=lambda: {
+    stamp = datetime(2026, 11, 18, tzinfo=timezone.utc)
+    document = SimpleNamespace(get=lambda **_: SimpleNamespace(read_time=stamp, update_time=stamp, to_dict=lambda: {
         'status': 'failed', 'stage': 'actual_save', 'actuals_saved': None}))
     client = SimpleNamespace(collection=lambda _: SimpleNamespace(document=lambda _: document),
         transaction=lambda **_: SimpleNamespace(set=lambda *args: writes.append(args)))
