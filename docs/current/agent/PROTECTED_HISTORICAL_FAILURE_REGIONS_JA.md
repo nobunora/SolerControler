@@ -10,8 +10,26 @@
 ブラウザ受付不明(`unknown`)のGET照合だけ・POST再送なし、解除時のPOST 0件、保存済み公開の再開条件は変更しない。
 `test_dashboard_actual_import.py`の`test_unresolved_lock_is_taken_over_only_after_the_job_limit`と
 `test_dashboard_actual_import.js`で期限前の拒否、期限後の引継ぎ、`unknown`の非解除を保護する。
-同日、`forecast_job.generate_forecast_plan`と`validate_current_billing_history`は変更していない。
 CSV取得のやり直しは保護領域の外(`app/kpnet/csv_direct.py`)に置き、履歴回復先行の順序は保持する。
+
+2026-12-26 利用者承認の修正(請求期間の欠損日): `validate_current_billing_history`は、現在の請求期間に
+昼間の買電が1件もない日があっても計画を止めず、欠損日を返す。影響は料金段階の見積りだけで、この確認が守る保存データはない。
+計画の`weather_history.history_selection`に`billing_history_status`と`billing_missing_days`を残し、
+ログ`billing_history_degraded`を1行出す。欠損日がない場合の計算結果は変わらない。
+引き続き保護するもの: 欠けた累積だけで安い第1段階と判定しないこと(2026-10-08の障害)、欠けた日の買電量を推測しないこと。
+前の請求期間がそろっていれば既存の見込み(前期間の実績)が不足を補う。そろっていない場合だけ、
+`missing_billing_days_projection`が第2段階(段階を判定しないときの既定単価と同じ)から計算する。
+揃った日が1日もない場合の停止は変えない。`test_forecast_monitoring_history.py`で保護する。
+
+2026-12-26 利用者承認の修正(予測ジョブのやり直し): `forecast_job.generate_forecast_plan`は、DB更新と計算が
+早く失敗した場合だけ、それぞれ1回やり直す。初回のコマンド・環境・240秒の上限は変えない。
+時間切れはやり直さない。ジョブ開始からの経過時間で判定し、600秒から起動待ちと公開の120秒、待機10秒
+(DB更新では計算の60秒も)を除いて240秒残る場合だけ行う。2回とも失敗なら最初の失敗でジョブを終える。
+2回目が安全な根拠: 実績・日次集計・天気・料金はキー指定の上書き、PV台帳とPV校正値は世代照合つき、
+計算の出力は未公開の専用ファイルで、計画の公開は呼出し元が1回だけ行う。機器への書込みはない。
+引き続き保護するもの: 履歴回復→CSV→DB更新→計算の順序、計画の公開と採用の契約、CSV取得にやり直しを重ねないこと。
+`test_forecast_job.py`、`test_recovery_precedes_actual_refresh_and_current_publication`、
+`test_retry_after_a_partial_database_step_does_not_duplicate_saved_rows`で保護する。
 
 2026-12-06 利用者承認の時間境界修正: 通常の予測生成は06:45まで当日の復旧を許し、
 06:45以降は翌日を選ぶ。対象日は計算・採用・保存まで固定し、終了済みの夜を現在SOCから再計算しない。
@@ -109,12 +127,13 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
 当日・未来・欠損・非有限・負の発電/消費を含む日を学習せず、有効な実測0は保持する。
 `pv_selection.py` のlockはSQLite校正履歴が選択済み7日を広げることを禁止する。
 料金評価はこの7日に切らず、永続監視実績から現在と直前の請求期間を取得する。
-現在の請求期間に欠けた日がある場合は正常な料金累積を発明せず停止する。
+現在の請求期間に欠けた日がある場合は正常な料金累積を発明しない。2026-12-26の利用者承認により、
+停止はせず、欠損日を記録し、欠けた累積だけで料金段階を決めずに続ける(冒頭の同日の項を参照)。
 10/8の障害では9月分145.960 kWhが欠落し、累積27.161 kWhで朝5%を採用した。
 正しい累積173.121 kWhだけを渡す再計算では朝57%となった。
 既存`541cd60`の直前請求期間参照と、PV欠損を0にしない保護は維持する。
 `tests/test_forecast_monitoring_history.py` が月跨ぎ・年跨ぎ・欠損日・CSV金融値の
-集計・重複排除・期間欠落時の停止を固定する。ダッシュボードSOC起点の契約は変更しない。
+集計・重複排除・期間欠落時に欠けた累積だけで安い段階を使わないことを固定する。ダッシュボードSOC起点の契約は変更しない。
 
 2026-10-15の消費学習修正では、利用者承認により消費専用の学習窓を分離した。
 `recent_forecast_rows` の既定7日とPVの選択済み7日を維持し、消費学習のみ明示日数を指定する。

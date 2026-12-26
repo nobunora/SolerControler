@@ -401,6 +401,7 @@
       const dayEnd = minuteOf(sch.day_discharge_window_end, minuteOf("23:00", 1380));
       const nightStart = minuteOf(sch.night_window_start, minuteOf("23:00", 1380));
       const nightEnd = minuteOf(sch.night_window_end, minuteOf("07:00", 420));
+      const planTimed = sch.charge_time_source === "plan_projection" || sch.charge_time_source === "plan_cutoff";
 
       const planSegments = [];
       if (chargeStart != null && chargeEnd != null) {
@@ -409,7 +410,7 @@
           chargeStart,
           chargeEnd,
           "bar-plan-night",
-          `夜間充電 ${sch.charge_start_time || "--:--"}-${sch.charge_end_time || "--:--"}`
+          `夜間充電${planTimed ? "（計画）" : ""} ${sch.charge_start_time || "--:--"}-${sch.charge_end_time || "--:--"}`
         );
       }
       pushRange(
@@ -460,15 +461,25 @@
       const noteSoc = `SOC(安心)=${sch.soc_safety_mode ?? "-"} / SOC(経済・グリーン)=${sch.soc_economy_mode ?? "-"} / 充電時間帯SOC上限=${sch.soc_charge_mode ?? "-"}`;
       const completedStatus = String(sch.settings_completed_status || sch.status || "");
       const settingsOk = sch.settings_completed === true || completedStatus === "applied" || completedStatus === "skipped-no-change";
+      // 計画の時刻だけがある日は、設定の異常と読める表示にせず、記録がないことをそのまま示す。
+      const planOnly = planTimed && !settingsOk && !sch.recorded_at;
       const statusIcon = settingsOk
         ? `<span class="gantt-status-icon ok">✓ 設定正常完了</span>`
+        : planOnly ? `<span class="gantt-status-icon">計画値</span>`
         : `<span class="gantt-status-icon warn">! 設定未確認</span>`;
       const completedAt = sch.settings_completed_at || sch.recorded_at || "-";
       const completedProfile = sch.settings_completed_profile || sch.profile || sch.mode || "-";
-      const noteMeta = `${statusIcon}更新: ${sch.recorded_at || "-"} / 完了確認: ${completedAt} / スロット: ${sch.slot || "-"} / プロファイル: ${completedProfile}`;
+      const planUpdated = sch.plan_updated_at ? new Date(sch.plan_updated_at) : null;
+      const planUpdatedText = planUpdated && Number.isFinite(planUpdated.getTime())
+        ? planUpdated.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", hour12: false }) : "-";
+      const noteMeta = planOnly
+        ? `${statusIcon}計画更新: ${planUpdatedText} / 実機への設定結果はこの画面に記録がありません`
+        : `${statusIcon}更新: ${sch.recorded_at || "-"} / 完了確認: ${completedAt} / スロット: ${sch.slot || "-"} / プロファイル: ${completedProfile}`;
       const notePlan = chargeStart == null
         ? "夜間充電の開始時刻は未記録のため、最新の夜間充電量からの推定または未表示になる場合があります。"
-        : "";
+        : planTimed
+          ? `夜間充電は採用中の計画の時間帯です（${sch.charge_start_time} 開始、${sch.charge_time_source === "plan_projection" ? `${sch.charge_end_time} 停止見込み` : `遅くとも ${sch.charge_end_time} 停止`}）。目標SOCに達した時点で停止するため、実際の停止時刻とは異なる場合があります。`
+          : "";
 
       root.innerHTML = `
         <div class="gantt-axis"><div>時間（JST）</div><div class="gantt-hours">${hours.join("")}</div></div>

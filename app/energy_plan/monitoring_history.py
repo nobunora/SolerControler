@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.configuration.billing_period import billing_period_for_target
+from app.energy_plan.env_values import _env_float
 from app.energy_plan.monthly_projection import (
     _clock_minutes,
     _is_within_window,
@@ -174,9 +175,13 @@ def load_monitoring_history(*, target_date: str, minimum_complete_days: int = FO
     return sorted(rows, key=lambda row: row["dt"])
 
 
-def validate_current_billing_history(rows: list[dict[str, Any]], *, target_date: str) -> None:
+def validate_current_billing_history(rows: list[dict[str, Any]], *, target_date: str) -> list[str]:
+    """Return the current-period days that have no observed daytime purchase."""
     # HISTORICAL_FAILURE_LOCK: a new CSV month must not reset billing-period buy.
     # Missing prior-month days must stop the plan instead of inventing cheap tariffs.
+    # 2026-12-26 user-approved: missing days are reported and the plan continues, because
+    # they only affect the tariff estimate; cheap tier-1 pricing from an incomplete total
+    # is still prevented by missing_billing_days_projection. No saved data depends on this check.
     target = date.fromisoformat(target_date)
     start, _, _ = billing_period_for_target(target)
     day_start = _clock_minutes(_parse_hhmm(os.getenv("NIGHT8_DAY_START_HHMM", "07:00"), default="07:00"))
@@ -190,6 +195,20 @@ def validate_current_billing_history(rows: list[dict[str, Any]], *, target_date:
             buy = to_float(row.get("buy"))
             if buy is not None and buy >= 0:
                 observed.add(timestamp.date())
-    missing = [(start + timedelta(days=offset)).isoformat() for offset in range((target - start).days) if start + timedelta(days=offset) not in observed]
-    if missing:
-        raise RuntimeError(f"billing-period monitoring history is missing days: {','.join(missing)}")
+    return [(start + timedelta(days=offset)).isoformat() for offset in range((target - start).days) if start + timedelta(days=offset) not in observed]
+
+
+def missing_billing_days_projection(
+    projection: dict[str, object], *, observed_kwh: object, missing_days: object,
+) -> dict[str, object]:
+    """欠損日がある請求期間の累積を、安い第1段階として扱わないようにする。
+
+    前の請求期間がそろっていれば、既存の見込み(前期間の実績)が欠けた分を補うので変更しない。
+    それもない場合だけ、段階を判定しないときの既定単価と同じ第2段階から計算する。
+    欠けた日の買電量は推測しない。
+    """
+    if not missing_days or projection.get("source") != "previous_billing_period_incomplete":
+        return projection
+    tier1_upper_kwh = _env_float("NIGHT8_DAY_TIER1_UPPER_KWH", 90.0)
+    return {**projection, "kwh": round(max(0.0, tier1_upper_kwh - (to_float(observed_kwh) or 0.0)), 4),
+            "source": "tier2_floor_for_missing_billing_days"}

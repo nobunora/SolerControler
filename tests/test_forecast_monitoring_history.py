@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import csv
+import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from app.energy_plan.monitoring_history import (
-    load_monitoring_history, merge_monitoring_rows, recent_forecast_rows,
-    validate_current_billing_history,
+    load_monitoring_history, merge_monitoring_rows, missing_billing_days_projection,
+    recent_forecast_rows, validate_current_billing_history,
 )
-from app.energy_plan.monthly_projection import monthly_day_buy_kwh_before_target
+from app.energy_plan.monthly_projection import (
+    expected_rest_of_month_day_buy_kwh, monthly_day_buy_kwh_before_target,
+)
 from app.energy_plan.financial_contract import apply_financial_contract
 from app.energy_plan.soc_cost import SocCostModel
 from app.energy_plan.workflow import _read_rows, _load_execution_context, EnergyModelConfig
@@ -72,7 +76,7 @@ def test_csv_and_storage_billing_aggregate_crosses_months_without_double_count(t
     fresh = _read_rows([path])
     combined = merge_monitoring_rows(stored + fresh, fresh)
     monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "14")
-    validate_current_billing_history(combined, target_date="2026-10-08")
+    assert validate_current_billing_history(combined, target_date="2026-10-08") == []
     billed = monthly_day_buy_kwh_before_target(combined, target_date="2026-10-08")
     assert billed["kwh"] == pytest.approx(23 * 32 * 0.1)
     assert billed["sample_day_count"] == 23
@@ -84,8 +88,8 @@ def test_csv_and_storage_billing_aggregate_crosses_months_without_double_count(t
     assert cost_model.day_buy_cost_yen(2) == pytest.approx(2 * 39.1)
     assert cost_model.sell_opportunity_loss_yen_per_kwh == -24
     assert len(recent_forecast_rows(combined, target_date="2026-10-08")) == 336
-    with pytest.raises(RuntimeError, match="2026-09-15"):
-        validate_current_billing_history(fresh, target_date="2026-10-08")
+    assert validate_current_billing_history(fresh, target_date="2026-10-08") == [
+        f"2026-09-{day:02d}" for day in range(15, 31)]
 
 
 def test_csv_missing_measurement_is_preserved(tmp_path: Path):
@@ -101,10 +105,9 @@ def test_billing_coverage_uses_configured_day_window(monkeypatch):
     monkeypatch.setenv("NIGHT8_DAY_START_HHMM", "08:00")
     monkeypatch.setenv("NIGHT8_DAY_END_HHMM", "09:00")
     rows = [{"dt": datetime(2026, 10, day, 7), "buy": 0.1} for day in range(15, 16)]
-    with pytest.raises(RuntimeError, match="2026-10-15"):
-        validate_current_billing_history(rows, target_date="2026-10-16")
+    assert validate_current_billing_history(rows, target_date="2026-10-16") == ["2026-10-15"]
     rows[0]["dt"] = datetime(2026, 10, 15, 8)
-    validate_current_billing_history(rows, target_date="2026-10-16")
+    assert validate_current_billing_history(rows, target_date="2026-10-16") == []
 
 
 def test_default_context_uses_stored_previous_month_and_seven_days_for_fitting(tmp_path, monkeypatch):
@@ -164,3 +167,133 @@ def test_long_training_history_fetches_older_than_billing_window(tmp_path, monke
     selected = recent_forecast_rows(loaded, target_date="2026-10-15", day_count=60)
     assert len(selected) == 60 * 48
     assert selected[0]["dt"] < datetime(2026, 9, 1)
+
+
+def _tiered_cost(before: float, rest: float) -> SocCostModel:
+    return apply_financial_contract(SocCostModel(
+        39.1, 28.85, .92, 0, monthly_day_buy_kwh_before_target=before,
+        expected_rest_of_month_day_buy_kwh=rest,
+    ), "2026-10-08")
+
+
+def test_missing_billing_days_never_price_the_night_from_the_cheap_first_tier():
+    """2026-10-08の障害: 累積173.121kWhが27.161kWhに見え、安い段階で朝5%を採用した。"""
+    correct = _tiered_cost(173.121, 0.0).day_buy_cost_yen(10)
+    undercounted = _tiered_cost(27.161, 0.0).day_buy_cost_yen(10)
+    assert undercounted < correct  # 補正しなければ障害が再発する
+    projection = missing_billing_days_projection(
+        {"kwh": 0.0, "source": "previous_billing_period_incomplete"},
+        observed_kwh=27.161, missing_days=["2026-09-15"],
+    )
+    assert projection["source"] == "tier2_floor_for_missing_billing_days"
+    assert _tiered_cost(27.161, projection["kwh"]).day_buy_cost_yen(10) == pytest.approx(correct)
+    # 観測分だけで第2段階を超えていれば、上乗せしない。
+    assert missing_billing_days_projection(
+        {"kwh": 0.0, "source": "previous_billing_period_incomplete"},
+        observed_kwh=120.0, missing_days=["2026-09-15"],
+    )["kwh"] == 0.0
+
+
+def test_complete_billing_history_or_previous_actuals_keep_the_existing_projection():
+    incomplete = {"kwh": 0.0, "source": "previous_billing_period_incomplete"}
+    for missing_days in (None, []):
+        assert missing_billing_days_projection(incomplete, observed_kwh=1.0, missing_days=missing_days) is incomplete
+    previous = {"kwh": 150.0, "source": "previous_billing_period_daytime_buy"}
+    assert missing_billing_days_projection(previous, observed_kwh=1.0, missing_days=["2026-10-01"]) is previous
+
+
+def _history(first: str, last: str, *, skip: tuple[str, ...] = ()) -> list[dict]:
+    day, end, rows = datetime.fromisoformat(first), datetime.fromisoformat(last), []
+    while day <= end:
+        if day.date().isoformat() not in skip:
+            rows += day_rows(day.date().isoformat(), soc=30.0)
+        day += timedelta(days=1)
+    return rows
+
+
+def _build_plan(monkeypatch, tmp_path, rows):
+    """本番と同じ履歴選択から計画の保存まで通す。外部通信だけを固定値にする。"""
+    from datetime import date
+
+    from app.energy_plan import workflow
+    from app.energy_plan.energy_model import EnergyModelCoefficients
+    from app.forecasting.consumption import ConsumptionForecast
+    from app.operations import battery_calibration_state
+    from test_clear_ghi_runtime import NOW, pack
+
+    target = "2026-10-15"
+    start = datetime.fromisoformat(target)
+    weather = {"date": target, "source": "synthetic", "temp_c": 20.0, "sun_hours": 8.0,
+               **workflow._radiation_provenance(
+                   {"time": [(start + timedelta(hours=hour)).isoformat(timespec="minutes") for hour in range(25)],
+                    "shortwave_radiation": [400.0] * 25}, target_date=target, timezone="Asia/Tokyo"),
+               "pv_forecast_retrieved_at": NOW.isoformat()}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("KP_NIGHT_PLAN_PATH", raising=False)
+    monkeypatch.delenv("NIGHT8_DAY_TIER1_UPPER_KWH", raising=False)
+    monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "4")  # 対象の請求期間は10/5から
+    monkeypatch.setenv("FORECAST_CORRECTION_ENABLED", "false")
+    monkeypatch.setenv("SOC_EXPORT_CONTRACT_STATUS", "inactive")
+    monkeypatch.setenv("SOC_EXPORT_VALUE_MODE", "penalty")
+    monkeypatch.setattr(workflow, "_csv_paths_from_env_or_latest", lambda _: [])
+    monkeypatch.setattr(workflow, "_read_rows", lambda _: rows[-48:])
+    monkeypatch.setattr(workflow, "load_monitoring_history", lambda **_: rows)
+    monkeypatch.setattr(workflow, "_forecast_from_env_or_api", lambda **_: weather)
+    monkeypatch.setattr(workflow, "load_occupancy_events_from_env", lambda: [])
+    monkeypatch.setattr(workflow, "load_soc_decision_prior_from_firestore", lambda **_: {"applied": False})
+    monkeypatch.setattr(battery_calibration_state, "load_previous_battery_calibration", lambda **_: {})
+    monkeypatch.setattr(workflow, "fit_coefficients_from_rows", lambda _: EnergyModelCoefficients(
+        10., 10., 0., .9, 10., .7, .5, .2, 2., -.01, -.01, .001))
+    daily = ConsumptionForecast(date(2026, 10, 15), .6, 8., "synthetic", 7, [])
+    monkeypatch.setattr(workflow, "_build_consumption_forecasts", lambda context: workflow.ConsumptionForecastBundle(
+        daily, daily, {"history_selection": context.history_selection}, None))
+    config = replace(EnergyModelConfig.from_env(), artifacts_dir=tmp_path, latitude=35, longitude=135,
+                     timezone="Asia/Tokyo", cost_optimization_enabled=True)
+    output = workflow.build_energy_plan(config, calibration=pack(), as_of=NOW)
+    output.persist()
+    return json.loads(output.output_path.read_text(encoding="utf-8"))
+
+
+def _degraded_events(capsys):
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    return [line for line in lines if line.get("event") == "billing_history_degraded"]
+
+
+def test_complete_billing_history_adds_no_marker_warning_or_tariff_change(monkeypatch, tmp_path, capsys):
+    rows = _history("2026-09-05", "2026-10-14")
+    plan = _build_plan(monkeypatch, tmp_path, rows)
+    assert _degraded_events(capsys) == []
+    assert set(plan["weather_history"]["history_selection"]) == {"policy", "days", "sample_count", "requested_day_count"}
+    optimization = plan["daytime_soc_optimization"]
+    # 料金の入力は、既存の2関数の値とすべての桁で一致する。
+    assert optimization["monthly_day_buy_before_target"] == monthly_day_buy_kwh_before_target(rows, target_date="2026-10-15")
+    assert optimization["expected_rest_of_month_day_buy"] == expected_rest_of_month_day_buy_kwh(rows, target_date="2026-10-15")
+
+
+@pytest.mark.parametrize("previous_complete", [True, False])
+def test_missing_billing_days_still_produce_a_marked_plan(monkeypatch, tmp_path, capsys, previous_complete):
+    missing = ("2026-10-06", "2026-10-07")
+    rows = _history("2026-09-05" if previous_complete else "2026-10-05", "2026-10-14", skip=missing)
+    plan = _build_plan(monkeypatch, tmp_path, rows)
+    assert 0 <= plan["result"]["target_soc_7_percent"] <= 100
+    selection = plan["weather_history"]["history_selection"]
+    assert selection["billing_history_status"] == "degraded_missing_days"
+    assert selection["billing_missing_days"] == list(missing)
+    assert _degraded_events(capsys) == [{
+        "event": "billing_history_degraded", "severity": "WARNING", "target_date": "2026-10-15",
+        "missing_day_count": 2, "missing_days": list(missing),
+    }]
+    optimization = plan["daytime_soc_optimization"]
+    observed = optimization["monthly_day_buy_before_target"]
+    assert observed["kwh"] == pytest.approx(8 * 32 * 0.1)  # 欠けた日の買電量は作らない
+    rest = optimization["expected_rest_of_month_day_buy"]
+    if previous_complete:
+        assert rest == expected_rest_of_month_day_buy_kwh(rows, target_date="2026-10-15")
+    else:
+        assert rest["source"] == "tier2_floor_for_missing_billing_days"
+        assert observed["kwh"] + rest["kwh"] == pytest.approx(90.0)
+
+
+def test_no_complete_observed_day_still_stops_the_plan(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match="no complete observed days"):
+        _build_plan(monkeypatch, tmp_path, day_rows("2026-10-14")[:-1])
