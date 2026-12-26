@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.operations.cost_daily import DailyCostPolicy
 from app.operations.postgres import recalc_cost_daily
 
 
@@ -40,7 +41,7 @@ def test_postgres_daily_cost_maps_domain_result_to_existing_columns() -> None:
 
     recalc_cost_daily(
         connection,
-        day_rate_yen_per_kwh=31.0,
+        policy=DailyCostPolicy(day_rate_yen_per_kwh=31.0),
         updated_at="2026-05-02T00:00:00Z",
     )
 

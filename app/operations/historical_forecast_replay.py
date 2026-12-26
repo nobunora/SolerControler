@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import requests
@@ -24,6 +24,7 @@ from app.energy_plan.forecast_inputs import (
 from app.energy_plan.settings import ForecastSettings, HistoricalInputSettings
 from app.energy_plan.weather import WeatherHistoryFetchResult
 from app.energy_plan.weather_history import (
+    _list_value,
     archive_weather_history,
     weather_class,
 )
@@ -195,12 +196,6 @@ def _target_hour_indexes(hourly: dict[str, Any], *, target_date: str) -> list[tu
         )
     indexed.sort(key=lambda item: item[1])
     return indexed
-
-
-def _list_value(values: object, index: int) -> object | None:
-    if not isinstance(values, list) or index >= len(values):
-        return None
-    return cast(object, values[index])
 
 
 def fetch_single_run_weather(

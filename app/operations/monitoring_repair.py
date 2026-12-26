@@ -14,11 +14,17 @@ import traceback
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from google.cloud.firestore_v1 import _helpers
 from google.cloud.firestore_v1.types import Document
 
+from app.configuration.billing_period import billing_period_for_target
+from app.configuration.electricity_tariff import current_tariff_schedule, schedule_from_rows, schedule_to_rows
+from app.operations.cost_daily import (
+    DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs, daily_cost_policy,
+)
 from app.operations.monitoring_sync import MONITORING_FIELDS, prepare_monitoring_csvs
 from app.operations.sqlite import PipelineConfig
 
@@ -143,8 +149,13 @@ def _save_stage(state_path: Path, stage: str, receipt: dict[str, Any]) -> dict[s
 def _policy(cfg: PipelineConfig) -> dict[str, Any]:
     return {"day_rate_yen_per_kwh": cfg.day_rate_yen_per_kwh, "tariff_mode": cfg.cost_tariff_mode,
             **{name: getattr(cfg, name) for name in (
-                "night8_day_start_hhmm", "night8_day_end_hhmm", "night8_day_tier1_upper_kwh", "night8_day_tier2_upper_kwh",
-                "night8_day_rate_tier1_yen", "night8_day_rate_tier2_yen", "night8_day_rate_tier3_yen", "night8_night_rate_yen")}}
+                "night8_day_start_hhmm", "night8_day_end_hhmm", "night8_day_tier1_upper_kwh", "night8_day_tier2_upper_kwh")},
+            "tariff": schedule_to_rows(current_tariff_schedule())}
+
+
+def _cost_policy(policy: dict[str, Any]) -> DailyCostPolicy:
+    return daily_cost_policy(SimpleNamespace(cost_tariff_mode=policy["tariff_mode"], **policy),
+                             tariff=schedule_from_rows(policy["tariff"]))
 
 
 def _calibration_current_preimage(cfg: PipelineConfig, deadline: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -245,7 +256,7 @@ def prepare_source_repair(
     if not candidates and any(isinstance((snapshots[f"monitoring_samples/{ts}"].to_dict() or {}).get(field), bool)
                               for ts in expected for field in MONITORING_FIELDS[1:]):
         raise ValueError("verified existing source contains invalid boolean energy/SOC")
-    cost_start = target_dates[0].replace(day=1).isoformat()
+    cost_start = billing_period_for_target(target_dates[0])[0].isoformat()
     if datetime.fromisoformat(cost_end_ts) <= datetime.fromisoformat(f"{target}T00:00:00"):
         raise ValueError("cost end must include the repaired day")
     affected = [target, (target_dates[0] + timedelta(days=1)).isoformat()]
@@ -441,13 +452,9 @@ def _source_digest(rows: list[Any]) -> str:
 
 
 def _cost_expected(source: list[Any], state: dict[str, Any], client: Any, deadline: float) -> dict[str, dict[str, Any]]:
-    from app.operations.cost_daily import DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs
-    policy = state["policy"]
-    kwargs = {key.removeprefix("night8_"): value for key, value in policy.items() if key.startswith("night8_")}
-    kwargs.update(tariff_mode=policy["tariff_mode"], day_rate_yen_per_kwh=policy["day_rate_yen_per_kwh"])
     intervals = [EnergyInterval(timestamp=str((row.to_dict() or {}).get("ts", row.id)),
                                load_kwh=(row.to_dict() or {}).get("load_kwh"), buy_kwh=(row.to_dict() or {}).get("buy_kwh")) for row in source]
-    results = calculate_daily_costs(intervals, DailyCostPolicy(**kwargs))
+    results = calculate_daily_costs(intervals, _cost_policy(state["policy"]))
     baseline = _read_refs(client, [client.document(path) for path in state["cost_baseline"]], deadline) if state["cost_baseline"] else {}
     prior = next(iter(baseline.values())).to_dict() if baseline else {}
     results = apply_cumulative_baseline(results, base_kwh=float(prior.get("cumulative_kwh") or 0), base_yen=float(prior.get("cumulative_yen") or 0))
@@ -518,6 +525,8 @@ def regenerate_derived(
     state = _load(state_path, client)
     if _policy(cfg) != state["policy"] or cfg.data_backend != "firestore":
         raise ValueError("prepared calculation policy changed")
+    if stage == "cost" and state["cost_start_date"] != billing_period_for_target(date.fromisoformat(min(state["target_dates"])))[0].isoformat():
+        raise ValueError("prepared cost start is not a billing period start; prepare the repair again")
     if verify_source_repair(client=client, state_path=state_path)["status"] != "verified":
         raise ValueError("source repair is not verified")
     if stage == "history":
@@ -604,7 +613,7 @@ def regenerate_derived(
                     dashboard_affected_dates=set(state["affected_dates"]), updated_at=state["prepared_at"], deadline=deadline, on_progress=on_progress)
             else:
                 counts = {"cost": recalc_cost_daily_from(client, start_date=state["cost_start_date"], end_ts=state["cost_end_ts"],
-                    updated_at=state["prepared_at"], deadline=deadline, on_progress=on_progress, **state["policy"])}
+                    updated_at=state["prepared_at"], deadline=deadline, on_progress=on_progress, policy=_cost_policy(state["policy"]))}
         except Exception as exc:
             error = exc
             counts = {}

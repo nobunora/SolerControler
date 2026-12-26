@@ -4,7 +4,7 @@ from app.operations.domain import (
     extract_final_pv_source_from_plan,
     extract_final_pv_totals_from_plan,
     extract_hourly_forecast_from_plan,
-    fetch_open_meteo_daily_actual,
+    fetch_open_meteo_daily_actuals,
 )
 
 
@@ -80,11 +80,10 @@ def test_weather_domain_treats_malformed_provider_payload_as_missing(monkeypatch
 
     monkeypatch.setattr("app.operations.domain.requests.get", lambda *args, **kwargs: Response())
 
-    actual = fetch_open_meteo_daily_actual(
+    assert fetch_open_meteo_daily_actuals(
         lat=35.0,
         lon=139.0,
-        date_ymd="2026-07-16",
+        start_date="2026-07-16",
+        end_date="2026-07-16",
         timezone="Asia/Tokyo",
-    )
-
-    assert all(value is None for value in actual.values())
+    ) == {}

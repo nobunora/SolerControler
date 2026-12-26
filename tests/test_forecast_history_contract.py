@@ -314,6 +314,7 @@ def test_recovery_precedes_actual_refresh_and_current_publication(monkeypatch, t
     monkeypatch.setenv("ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setattr(forecast_job, "_target_date", lambda: "2026-10-07")
     monkeypatch.setattr(forecast_job, "open_firestore", lambda: client)
+    monkeypatch.setattr(forecast_job, "activate_electricity_tariff", lambda _client: None)
     def recovery(_client, **kwargs):
         events.append("recovery")
         return recover(client)

@@ -494,6 +494,20 @@ def test_singleton_claim_refuses_an_unresolved_worker(monkeypatch):
     assert stored["execution"] == "first"
 
 
+@pytest.mark.parametrize(("target", "expected"), [("2026-11-02", "2026-10-15"), ("2026-11-15", "2026-11-15")])
+def test_single_date_import_rebuilds_cost_from_the_billing_period(tmp_path, monkeypatch, target, expected):
+    monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "14")
+    calls = []
+    monkeypatch.setattr(worker, "find_latest_kpnet_csv_paths", lambda _: [tmp_path / "actual.csv"])
+    monkeypatch.setattr(worker, "activate_electricity_tariff", lambda _client: None)
+    monkeypatch.setattr(worker.source, "sync_monitoring_csvs",
+                        lambda *_, **__: SimpleNamespace(materialization_dates=(target,), changed_count=0))
+    monkeypatch.setattr(worker.source, "recalc_monitoring_daily_metrics", lambda *_, **__: None)
+    monkeypatch.setattr(worker.source, "recalc_cost_daily_from", lambda *_, **options: calls.append(options))
+    assert worker.save_date_actuals(object(), target, tmp_path) == []
+    assert [(call["start_date"], call["write_dates"]) for call in calls] == [(expected, {target})]
+
+
 def test_csv_write_window_is_exactly_the_explicit_date(tmp_path):
     from app.operations.firestore import sync_monitoring_csvs
     from app.operations.monitoring_sync import monitoring_sync_window

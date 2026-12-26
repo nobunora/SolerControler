@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from app.operations.monitoring_sync import (
     classify_monitoring_rows,
+    earliest_changed_billing_period_start,
     monitoring_sync_window,
     prepare_monitoring_rows,
     window_from_ingested_at,
@@ -112,6 +115,21 @@ def test_classification_ignores_ingest_metadata_and_only_writes_real_changes() -
     assert changes.unchanged == 1
     assert changes.changed_count == 2
     assert changes.calendar_dates == ("2026-09-20",)
+
+
+@pytest.mark.parametrize(("changed", "expected"), [
+    ("2026-09-14T12:00:00", "2026-08-15"),
+    ("2026-09-15T00:00:00", "2026-09-15"),
+    ("2026-10-01T00:00:00", "2026-09-15"),
+    ("2027-01-03T00:00:00", "2026-12-15"),
+])
+def test_cost_recalculation_starts_at_the_billing_period(
+    changed: str, expected: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "14")
+    prepared = prepare_monitoring_rows([{"ts": changed, "load_kwh": 1.0}], window=None)
+    changes = classify_monitoring_rows(prepared, existing_by_ts={})
+    assert earliest_changed_billing_period_start(changes) == expected
 
 
 def test_23_hour_change_affects_next_dashboard_day() -> None:

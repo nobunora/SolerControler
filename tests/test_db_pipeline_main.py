@@ -102,6 +102,8 @@ def test_firestore_actual_only_import_does_not_write_night_plan(monkeypatch) -> 
     monkeypatch.setattr(firestore_ops, "recalc_cost_daily", lambda *args, **kwargs: None)
     monkeypatch.setattr(firestore_ops, "upsert_pipeline_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(workflow, "_refresh_dashboard_snapshots", lambda _cfg: None)
+    monkeypatch.setattr(workflow, "refresh_actual_weather", lambda **_kwargs: [])
+    monkeypatch.setattr(workflow, "activate_electricity_tariff", lambda _client: None)
     cfg = SimpleNamespace(
         site_id="test-site",
         slot="manual-csv",
@@ -113,10 +115,6 @@ def test_firestore_actual_only_import_does_not_write_night_plan(monkeypatch) -> 
         night8_day_end_hhmm="23:00",
         night8_day_tier1_upper_kwh=90.0,
         night8_day_tier2_upper_kwh=230.0,
-        night8_day_rate_tier1_yen=31.8,
-        night8_day_rate_tier2_yen=39.1,
-        night8_day_rate_tier3_yen=43.62,
-        night8_night_rate_yen=28.85,
     )
 
     _ingest_firestore(

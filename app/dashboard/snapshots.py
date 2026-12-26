@@ -17,11 +17,11 @@ from collections.abc import Callable
 from concurrent.futures import FIRST_EXCEPTION, CancelledError, ThreadPoolExecutor, wait
 from functools import partial
 from threading import Event
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
+from app.backup.night_plan_archive import _parse_gs_uri as _parse_gs_uri
 from app.dashboard.data import clear_dashboard_cache, load_dashboard_slice
 from app.dashboard.aggregation import _monitoring_history_start
 from app.dashboard.models import DashboardSlice
@@ -57,13 +57,6 @@ class SnapshotArtifact:
     @property
     def content_length(self) -> int:
         return len(self.gzip_bytes)
-
-
-def _parse_gs_uri(uri: str) -> tuple[str, str]:
-    parsed = urlparse(uri)
-    if parsed.scheme != "gs" or not parsed.netloc:
-        raise ValueError(f"invalid GCS URI: {uri}")
-    return parsed.netloc, parsed.path.lstrip("/")
 
 
 def dashboard_snapshot_prefix() -> str:
@@ -689,7 +682,7 @@ def _read_dashboard_source_epoch(client: Any, *, history_scope: bool, deadline: 
             raise RuntimeError("dashboard source revision deadline exceeded")
         return min(4.0, remaining)
 
-    from app.dashboard.revision_reader import PAGE_SIZE, RevisionReader
+    from app.dashboard.revision_reader import RevisionReader
     cached_reads = int(revision_snapshot is not None and revision_snapshot.read_time is not None)
     reader = RevisionReader(client, timeout, revision_snapshot)
     read_count += 1
@@ -813,28 +806,8 @@ def _read_dashboard_source_epoch(client: Any, *, history_scope: bool, deadline: 
         }
         if cached is None and name in paged_sources:
             max_documents, source_label = paged_sources[name]
-            query = query.order_by("date").order_by("__name__")
-            cursor: tuple[str, str] | None = None
-            seen: set[str] = set()
-            count = 0
-            while True:
-                page = reader.query(query.limit(PAGE_SIZE + 1))
-                timeout()
-                sentinel_reads += max(0, len(page) - PAGE_SIZE)
-                accepted = page[:PAGE_SIZE]
-                count += len(accepted)
-                if count > max_documents:
-                    raise ValueError(f"dashboard {source_label} source exceeds {max_documents} documents")
-                for snapshot in accepted:
-                    current = (str((snapshot.to_dict() or {}).get("date", "")), str(snapshot.id))
-                    if not current[0] or (cursor is not None and current <= cursor) or snapshot.id in seen:
-                        raise ValueError(f"dashboard {source_label} source cursor did not advance")
-                    cursor = current
-                    seen.add(snapshot.id)
-                pages.append(accepted)
-                if len(page) <= PAGE_SIZE:
-                    break
-                query = query.start_after(accepted[-1])
+            pages, sentinel_reads = reader.pages(
+                query.order_by("date").order_by("__name__"), "date", max_documents=max_documents, label=source_label)
         elif cached is None:
             samples = reader.query(query.limit(3661))
             if len(samples) > 3660:
@@ -858,39 +831,15 @@ def _read_dashboard_source_epoch(client: Any, *, history_scope: bool, deadline: 
                 analog = reader.documents(client, refs, ["date"])
         return pages, analog, sentinel_reads, sum(map(len, cached)) if cached is not None else 0
     def monitoring_rows() -> tuple[list[list[Any]], int, int]:
-        pages: list[list[Any]] = []
-        sentinel_reads = 0
-        monitoring_max_documents = 48 * 1096
-        monitoring_count = 0
         monitoring_end = (end + timedelta(days=1)).isoformat()
         if revision_snapshot is not None:
             cached = revision_snapshot.find("monitoring_samples", "ts", monitoring_start.isoformat(), monitoring_end, inclusive=False)
             if cached is not None:
                 return cached, 0, sum(map(len, cached))
         monitoring_query = (client.collection("monitoring_samples").where("ts", ">=", monitoring_start.isoformat())
-                            .where("ts", "<", (end + timedelta(days=1)).isoformat())
+                            .where("ts", "<", monitoring_end)
                             .order_by("ts").order_by("__name__").select(["ts"]))
-        monitoring_cursor: tuple[str, str] | None = None
-        monitoring_ids: set[str] = set()
-        while True:
-            page = reader.query(monitoring_query.limit(PAGE_SIZE + 1))
-            timeout()
-            # Sentinels are read again by the following query and counted as reads.
-            sentinel_reads += max(0, len(page) - PAGE_SIZE)
-            accepted = page[:PAGE_SIZE]
-            monitoring_count += len(accepted)
-            if monitoring_count > monitoring_max_documents:
-                raise ValueError("dashboard monitoring source exceeds 52608 documents")
-            for snapshot in accepted:
-                cursor = (str((snapshot.to_dict() or {}).get("ts", "")), str(snapshot.id))
-                if not cursor[0] or (monitoring_cursor is not None and cursor <= monitoring_cursor) or snapshot.id in monitoring_ids:
-                    raise ValueError("dashboard monitoring source cursor did not advance")
-                monitoring_cursor = cursor
-                monitoring_ids.add(snapshot.id)
-            pages.append(accepted)
-            if len(page) <= PAGE_SIZE:
-                break
-            monitoring_query = monitoring_query.start_after(accepted[-1])
+        pages, sentinel_reads = reader.pages(monitoring_query, "ts", max_documents=48 * 1096, label="monitoring")
         if revision_snapshot is not None:
             revision_snapshot.remember("monitoring_samples", "ts", monitoring_start.isoformat(), monitoring_end, pages, inclusive=False)
         return pages, sentinel_reads, 0

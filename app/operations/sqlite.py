@@ -7,13 +7,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.operations.actual_weather import ACTUAL_WEATHER_SOURCE, ActualWeather, existing_observations
 from app.operations.cost_daily import DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs
 from app.operations.domain import (
     extract_battery_daily_from_summary as _extract_battery_daily_from_summary,
     extract_final_pv_source_from_plan as _extract_final_pv_source_from_plan,
     extract_final_pv_totals_from_plan as _extract_final_pv_totals_from_plan,
     extract_hourly_forecast_from_plan as _extract_hourly_forecast_from_plan,
-    fetch_open_meteo_daily_actual as _fetch_open_meteo_daily_actual,
     is_within_window as _is_within_window,  # noqa: F401
     iter_monitoring_rows as _iter_monitoring_rows,
     parse_hhmm_to_minute as _parse_hhmm_to_minute,  # noqa: F401
@@ -46,10 +46,6 @@ class PipelineConfig:
     night8_day_end_hhmm: str
     night8_day_tier1_upper_kwh: float
     night8_day_tier2_upper_kwh: float
-    night8_day_rate_tier1_yen: float
-    night8_day_rate_tier2_yen: float
-    night8_day_rate_tier3_yen: float
-    night8_night_rate_yen: float
     storage_gcs_db_uri: str
     storage_gcs_daily_prefix: str
     storage_sync_enabled: bool
@@ -95,10 +91,6 @@ class PipelineConfig:
             night8_day_end_hhmm=env("NIGHT8_DAY_END_HHMM", default="23:00").strip() or "23:00",
             night8_day_tier1_upper_kwh=env_float("NIGHT8_DAY_TIER1_UPPER_KWH", default=90.0),
             night8_day_tier2_upper_kwh=env_float("NIGHT8_DAY_TIER2_UPPER_KWH", default=230.0),
-            night8_day_rate_tier1_yen=env_float("NIGHT8_DAY_RATE_TIER1_YEN", default=31.80),
-            night8_day_rate_tier2_yen=env_float("NIGHT8_DAY_RATE_TIER2_YEN", default=39.10),
-            night8_day_rate_tier3_yen=env_float("NIGHT8_DAY_RATE_TIER3_YEN", default=43.62),
-            night8_night_rate_yen=env_float("NIGHT8_NIGHT_RATE_YEN", default=28.85),
             storage_gcs_db_uri=env("DATA_GCS_DB_URI", default=""),
             storage_gcs_daily_prefix=env("DATA_GCS_DAILY_PREFIX", default=""),
             storage_sync_enabled=sync_enabled,
@@ -496,7 +488,6 @@ def ingest_sunshine_from_night_plan(
     conn: sqlite3.Connection,
     *,
     night_plan_path: Path,
-    timezone: str,
     ingested_at: str,
 ) -> None:
     if not night_plan_path.exists():
@@ -504,8 +495,6 @@ def ingest_sunshine_from_night_plan(
     data = json.loads(night_plan_path.read_text(encoding="utf-8"))
     daily_values = _forecast_daily_values_from_plan(data)
     forecast_date = daily_values["forecast_date"]
-    lat = float(env("FORECAST_LATITUDE", default="35.67452"))
-    lon = float(env("FORECAST_LONGITUDE", default="139.48216"))
 
     if forecast_date:
         conn.execute(
@@ -595,49 +584,40 @@ def ingest_sunshine_from_night_plan(
             [{"forecast_soc_percent": None, "forecast_grid_charge_kwh": None, **row} for row in hourly_rows],
         )
 
-    today_date = datetime.now().date().isoformat()
-    actual_weather: dict[str, float | int | None] = {}
-    try:
-        actual_weather = _fetch_open_meteo_daily_actual(
-            lat=lat,
-            lon=lon,
-            date_ymd=today_date,
-            timezone=timezone,
-        )
-    except Exception:
-        actual_weather = {}
+    conn.commit()
 
-    if any(actual_weather.get(key) is not None for key in actual_weather):
-        conn.execute(
-            """
-            INSERT INTO sunshine_daily (
-                date, forecast_hours, actual_hours, forecast_temp_c, actual_temp_c,
-                forecast_weather_code, actual_weather_code,
-                forecast_precipitation_sum_mm, forecast_precipitation_probability_mean, actual_precipitation_sum_mm,
-                forecast_shortwave_radiation_sum_mj_m2, actual_shortwave_radiation_sum_mj_m2,
-                source, updated_at
-            )
-            VALUES (?, NULL, ?, NULL, ?, NULL, ?, NULL, NULL, ?, NULL, ?, ?, ?)
-            ON CONFLICT(date) DO UPDATE SET
-                actual_hours=excluded.actual_hours,
-                actual_temp_c=excluded.actual_temp_c,
-                actual_weather_code=excluded.actual_weather_code,
-                actual_precipitation_sum_mm=excluded.actual_precipitation_sum_mm,
-                actual_shortwave_radiation_sum_mj_m2=excluded.actual_shortwave_radiation_sum_mj_m2,
-                source=excluded.source,
-                updated_at=excluded.updated_at
-            """,
-            (
-                today_date,
-                to_float(actual_weather.get("actual_hours")),
-                to_float(actual_weather.get("actual_temp_c")),
-                to_int(actual_weather.get("actual_weather_code")),
-                to_float(actual_weather.get("actual_precipitation_sum_mm")),
-                to_float(actual_weather.get("actual_shortwave_radiation_sum_mj_m2")),
-                "open-meteo-archive",
-                ingested_at,
-            ),
+
+def load_actual_weather_dates(conn: sqlite3.Connection, start_date: str, end_date: str) -> dict[str, bool]:
+    return existing_observations(conn.execute(
+        "SELECT date, actual_hours FROM sunshine_daily WHERE date BETWEEN ? AND ?", (start_date, end_date),
+    ).fetchall())
+
+
+def upsert_actual_weather(
+    conn: sqlite3.Connection, actuals: dict[str, ActualWeather], *, updated_at: str,
+) -> None:
+    # 既存行の source は予測の出所を示すため、書き換えない。
+    conn.executemany(
+        """
+        INSERT INTO sunshine_daily (
+            date, actual_hours, actual_temp_c, actual_weather_code,
+            actual_precipitation_sum_mm, actual_shortwave_radiation_sum_mj_m2, source, updated_at
         )
+        VALUES (
+            :date, :actual_hours, :actual_temp_c, :actual_weather_code,
+            :actual_precipitation_sum_mm, :actual_shortwave_radiation_sum_mj_m2, :source, :updated_at
+        )
+        ON CONFLICT(date) DO UPDATE SET
+            actual_hours=excluded.actual_hours,
+            actual_temp_c=excluded.actual_temp_c,
+            actual_weather_code=excluded.actual_weather_code,
+            actual_precipitation_sum_mm=excluded.actual_precipitation_sum_mm,
+            actual_shortwave_radiation_sum_mj_m2=excluded.actual_shortwave_radiation_sum_mj_m2,
+            updated_at=excluded.updated_at
+        """,
+        [{**values, "date": day, "source": ACTUAL_WEATHER_SOURCE, "updated_at": updated_at}
+         for day, values in actuals.items()],
+    )
     conn.commit()
 
 
@@ -695,17 +675,8 @@ def ingest_settings_summary(
 def recalc_cost_daily(
     conn: sqlite3.Connection,
     *,
-    day_rate_yen_per_kwh: float,
+    policy: DailyCostPolicy,
     updated_at: str,
-    tariff_mode: str = "flat",
-    night8_day_start_hhmm: str = "07:00",
-    night8_day_end_hhmm: str = "23:00",
-    night8_day_tier1_upper_kwh: float = 90.0,
-    night8_day_tier2_upper_kwh: float = 230.0,
-    night8_day_rate_tier1_yen: float = 31.80,
-    night8_day_rate_tier2_yen: float = 39.10,
-    night8_day_rate_tier3_yen: float = 43.62,
-    night8_night_rate_yen: float = 28.85,
 ) -> None:
     sample_rows = conn.execute(
         "SELECT ts, load_kwh, buy_kwh FROM monitoring_samples ORDER BY ts"
@@ -719,18 +690,7 @@ def recalc_cost_daily(
             )
             for row in sample_rows
         ],
-        DailyCostPolicy(
-            tariff_mode=tariff_mode,
-            day_rate_yen_per_kwh=day_rate_yen_per_kwh,
-            day_start_hhmm=night8_day_start_hhmm,
-            day_end_hhmm=night8_day_end_hhmm,
-            day_tier1_upper_kwh=night8_day_tier1_upper_kwh,
-            day_tier2_upper_kwh=night8_day_tier2_upper_kwh,
-            day_rate_tier1_yen=night8_day_rate_tier1_yen,
-            day_rate_tier2_yen=night8_day_rate_tier2_yen,
-            day_rate_tier3_yen=night8_day_rate_tier3_yen,
-            night_rate_yen=night8_night_rate_yen,
-        ),
+        policy,
     )
     for result in results:
         conn.execute(
@@ -762,17 +722,8 @@ def recalc_cost_daily_from(
     *,
     start_date: str,
     end_ts: str,
-    day_rate_yen_per_kwh: float,
+    policy: DailyCostPolicy,
     updated_at: str,
-    tariff_mode: str = "flat",
-    night8_day_start_hhmm: str = "07:00",
-    night8_day_end_hhmm: str = "23:00",
-    night8_day_tier1_upper_kwh: float = 90.0,
-    night8_day_tier2_upper_kwh: float = 230.0,
-    night8_day_rate_tier1_yen: float = 31.80,
-    night8_day_rate_tier2_yen: float = 39.10,
-    night8_day_rate_tier3_yen: float = 43.62,
-    night8_night_rate_yen: float = 28.85,
 ) -> int:
     start_ts = f"{start_date}T00:00:00"
     sample_rows = conn.execute(
@@ -807,18 +758,7 @@ def recalc_cost_daily_from(
             )
             for row in sample_rows
         ],
-        DailyCostPolicy(
-            tariff_mode=tariff_mode,
-            day_rate_yen_per_kwh=day_rate_yen_per_kwh,
-            day_start_hhmm=night8_day_start_hhmm,
-            day_end_hhmm=night8_day_end_hhmm,
-            day_tier1_upper_kwh=night8_day_tier1_upper_kwh,
-            day_tier2_upper_kwh=night8_day_tier2_upper_kwh,
-            day_rate_tier1_yen=night8_day_rate_tier1_yen,
-            day_rate_tier2_yen=night8_day_rate_tier2_yen,
-            day_rate_tier3_yen=night8_day_rate_tier3_yen,
-            night_rate_yen=night8_night_rate_yen,
-        ),
+        policy,
     )
     results = apply_cumulative_baseline(results, base_kwh=base_kwh, base_yen=base_yen)
     for result in results:

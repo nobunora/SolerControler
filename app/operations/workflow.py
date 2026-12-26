@@ -3,24 +3,21 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from app.energy_plan.env_values import _env_bool
 from app.operations import sqlite as sqlite_ops
 from app.backup.weekly import create_weekly_diff_backup
+from app.operations.actual_weather import refresh_actual_weather
+from app.operations.cost_daily import daily_cost_policy
 from app.operations.forecast_snapshot import persist_forecast_snapshots
-from app.operations.monitoring_sync import earliest_changed_month_start, prepare_monitoring_csvs, window_from_ingested_at
+from app.operations.monitoring_sync import earliest_changed_billing_period_start, prepare_monitoring_csvs, window_from_ingested_at
 from app.operations.pv_ideal_max import update_ideal_max_after_import
+from app.operations.tariff_refresh import activate_electricity_tariff
 
 _SUCCESSFUL_SETTING_STATUSES = {"applied", "skipped-no-change"}
-
-
-# readable-code-audit: skip DUP-01 — unknown non-empty pipeline flags intentionally disable the optional step, unlike the shared helper which returns its default.
-def _env_bool(name: str, default: bool = True) -> bool:
-    raw = os.getenv(name, "").strip().lower()
-    if not raw:
-        return default
-    return raw in {"1", "true", "yes", "on"}
 
 
 def _monitoring_full_backfill_requested() -> bool:
@@ -210,7 +207,6 @@ def _ingest_sqlite(
             sqlite_ops.ingest_sunshine_from_night_plan(
                 conn,
                 night_plan_path=night_plan_path,
-                timezone=cfg.timezone,
                 ingested_at=now_iso,
             )
             snapshot_rows = persist_forecast_snapshots(
@@ -224,26 +220,23 @@ def _ingest_sqlite(
             sqlite_ops.upsert_model_parameters_from_plan(conn, night_plan_path=night_plan_path, updated_at=now_iso)
         else:
             print("[db_pipeline] skip night plan and forecast ingestion")
+        refresh_actual_weather(
+            load_recorded=partial(sqlite_ops.load_actual_weather_dates, conn),
+            save=partial(sqlite_ops.upsert_actual_weather, conn, updated_at=now_iso),
+            now_iso=now_iso,
+            timezone=cfg.timezone,
+        )
         hit_rate = sqlite_ops.recalc_model_hit_rates(conn, updated_at=now_iso)
         print(f"[db_pipeline] model hit_rate={hit_rate!r}")
         if monitoring_changes is not None and monitoring_changes.changed_count:
-            cost_start = earliest_changed_month_start(monitoring_changes)
+            cost_start = earliest_changed_billing_period_start(monitoring_changes)
             if cost_start is not None:
                 cost_rows = sqlite_ops.recalc_cost_daily_from(
                     conn,
                     start_date=cost_start,
                     end_ts=window_from_ingested_at(now_iso).end_ts,
-                    day_rate_yen_per_kwh=cfg.day_rate_yen_per_kwh,
+                    policy=daily_cost_policy(cfg),
                     updated_at=now_iso,
-                    tariff_mode=cfg.cost_tariff_mode,
-                    night8_day_start_hhmm=cfg.night8_day_start_hhmm,
-                    night8_day_end_hhmm=cfg.night8_day_end_hhmm,
-                    night8_day_tier1_upper_kwh=cfg.night8_day_tier1_upper_kwh,
-                    night8_day_tier2_upper_kwh=cfg.night8_day_tier2_upper_kwh,
-                    night8_day_rate_tier1_yen=cfg.night8_day_rate_tier1_yen,
-                    night8_day_rate_tier2_yen=cfg.night8_day_rate_tier2_yen,
-                    night8_day_rate_tier3_yen=cfg.night8_day_rate_tier3_yen,
-                    night8_night_rate_yen=cfg.night8_night_rate_yen,
                 )
                 print(f"[db_pipeline] cost daily recalculated rows={cost_rows} start={cost_start}")
 
@@ -333,7 +326,6 @@ def _ingest_postgres(
             postgres_ops.ingest_sunshine_from_night_plan(
                 conn,
                 night_plan_path=night_plan_path,
-                timezone=cfg.timezone,
                 ingested_at=now_iso,
             )
             snapshot_rows = persist_forecast_snapshots(
@@ -347,26 +339,23 @@ def _ingest_postgres(
             postgres_ops.upsert_model_parameters_from_plan(conn, night_plan_path=night_plan_path, updated_at=now_iso)
         else:
             print("[db_pipeline] skip night plan and forecast ingestion")
+        refresh_actual_weather(
+            load_recorded=partial(postgres_ops.load_actual_weather_dates, conn),
+            save=partial(postgres_ops.upsert_actual_weather, conn, updated_at=now_iso),
+            now_iso=now_iso,
+            timezone=cfg.timezone,
+        )
         hit_rate = postgres_ops.recalc_model_hit_rates(conn, updated_at=now_iso)
         print(f"[db_pipeline] model hit_rate={hit_rate!r}")
         if monitoring_changes is not None and monitoring_changes.changed_count:
-            cost_start = earliest_changed_month_start(monitoring_changes)
+            cost_start = earliest_changed_billing_period_start(monitoring_changes)
             if cost_start is not None:
                 cost_rows = postgres_ops.recalc_cost_daily_from(
                     conn,
                     start_date=cost_start,
                     end_ts=window_from_ingested_at(now_iso).end_ts,
-                    day_rate_yen_per_kwh=cfg.day_rate_yen_per_kwh,
+                    policy=daily_cost_policy(cfg),
                     updated_at=now_iso,
-                    tariff_mode=cfg.cost_tariff_mode,
-                    night8_day_start_hhmm=cfg.night8_day_start_hhmm,
-                    night8_day_end_hhmm=cfg.night8_day_end_hhmm,
-                    night8_day_tier1_upper_kwh=cfg.night8_day_tier1_upper_kwh,
-                    night8_day_tier2_upper_kwh=cfg.night8_day_tier2_upper_kwh,
-                    night8_day_rate_tier1_yen=cfg.night8_day_rate_tier1_yen,
-                    night8_day_rate_tier2_yen=cfg.night8_day_rate_tier2_yen,
-                    night8_day_rate_tier3_yen=cfg.night8_day_rate_tier3_yen,
-                    night8_night_rate_yen=cfg.night8_night_rate_yen,
                 )
                 print(f"[db_pipeline] cost daily recalculated rows={cost_rows} start={cost_start}")
 
@@ -398,6 +387,7 @@ def _ingest_firestore(
 
     client = firestore_ops.open_firestore()
     firestore_ops.ensure_schema(client)
+    activate_electricity_tariff(client)
     csv_rows = 0
     monitoring_changes = None
     csv_run_id = csv_run_dir.name if csv_run_dir else ""
@@ -473,7 +463,6 @@ def _ingest_firestore(
         firestore_ops.ingest_sunshine_from_night_plan(
             client,
             night_plan_path=night_plan_path,
-            timezone=cfg.timezone,
             ingested_at=now_iso,
         )
         snapshot_rows = persist_forecast_snapshots(
@@ -487,26 +476,23 @@ def _ingest_firestore(
         firestore_ops.upsert_model_parameters_from_plan(client, night_plan_path=night_plan_path, updated_at=now_iso)
     else:
         print("[db_pipeline] skip night plan and forecast ingestion")
+    refresh_actual_weather(
+        load_recorded=partial(firestore_ops.load_actual_weather_dates, client),
+        save=partial(firestore_ops.upsert_actual_weather, client, updated_at=now_iso),
+        now_iso=now_iso,
+        timezone=cfg.timezone,
+    )
     hit_rate = firestore_ops.recalc_model_hit_rates(client, updated_at=now_iso)
     print(f"[db_pipeline] model hit_rate={hit_rate!r}")
     if monitoring_changes is not None and monitoring_changes.changed_count:
-        cost_start = earliest_changed_month_start(monitoring_changes)
+        cost_start = earliest_changed_billing_period_start(monitoring_changes)
         if cost_start is not None:
             cost_rows = firestore_ops.recalc_cost_daily_from(
                 client,
                 start_date=cost_start,
                 end_ts=window_from_ingested_at(now_iso).end_ts,
-                day_rate_yen_per_kwh=cfg.day_rate_yen_per_kwh,
+                policy=daily_cost_policy(cfg),
                 updated_at=now_iso,
-                tariff_mode=cfg.cost_tariff_mode,
-                night8_day_start_hhmm=cfg.night8_day_start_hhmm,
-                night8_day_end_hhmm=cfg.night8_day_end_hhmm,
-                night8_day_tier1_upper_kwh=cfg.night8_day_tier1_upper_kwh,
-                night8_day_tier2_upper_kwh=cfg.night8_day_tier2_upper_kwh,
-                night8_day_rate_tier1_yen=cfg.night8_day_rate_tier1_yen,
-                night8_day_rate_tier2_yen=cfg.night8_day_rate_tier2_yen,
-                night8_day_rate_tier3_yen=cfg.night8_day_rate_tier3_yen,
-                night8_night_rate_yen=cfg.night8_night_rate_yen,
             )
             print(f"[db_pipeline] cost daily recalculated rows={cost_rows} start={cost_start}")
     firestore_ops.upsert_pipeline_run(

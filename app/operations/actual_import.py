@@ -13,10 +13,13 @@ from zoneinfo import ZoneInfo
 from google.cloud import firestore
 from dataclasses import replace
 
+from app.configuration.billing_period import billing_period_for_target
 from app.dashboard.date_snapshots import capture_date_refresh, publish_date_refresh
 from app.dashboard.incremental_revisions import IncrementalRevisionClient
 from app.kpnet.monitoring_history import find_latest_kpnet_csv_paths
+from app.operations.cost_daily import daily_cost_policy
 from app.operations import firestore as source
+from app.operations.tariff_refresh import activate_electricity_tariff
 from app.operations.monitoring_sync import monitoring_sync_window, prepare_monitoring_csvs
 from app.operations.sqlite import PipelineConfig
 from app.runtime.command_adapter import _run
@@ -185,13 +188,10 @@ def save_date_actuals(client: Any, target_date: str, directory: Path) -> list[st
         # With no supplied rows, sync_monitoring_csvs returns without a batch write.
         raise NoActualMeasurementsError("requested date has no actual measurements")
     source.recalc_monitoring_daily_metrics(client, calendar_dates={target_date}, dashboard_affected_dates={target_date}, updated_at=now)
-    month_start = day.replace(day=1).isoformat()
-    cost_options = {name: getattr(cfg, name) for name in (
-        "night8_day_start_hhmm", "night8_day_end_hhmm", "night8_day_tier1_upper_kwh", "night8_day_tier2_upper_kwh",
-        "night8_day_rate_tier1_yen", "night8_day_rate_tier2_yen", "night8_day_rate_tier3_yen", "night8_night_rate_yen")}
-    source.recalc_cost_daily_from(client, start_date=month_start, end_ts=window.end_ts, updated_at=now,
-                                 day_rate_yen_per_kwh=cfg.day_rate_yen_per_kwh, tariff_mode=cfg.cost_tariff_mode,
-                                 write_dates={target_date}, **cost_options)
+    activate_electricity_tariff(client)
+    period_start = billing_period_for_target(day)[0].isoformat()
+    source.recalc_cost_daily_from(client, start_date=period_start, end_ts=window.end_ts, updated_at=now,
+                                 policy=daily_cost_policy(cfg), write_dates={target_date})
     # A correction can invalidate later cumulative figures/night-window totals.
     # Report those dependencies; never regenerate an unrequested day implicitly.
     today = datetime.now(ZoneInfo("Asia/Tokyo")).date()

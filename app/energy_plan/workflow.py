@@ -52,7 +52,6 @@ from app.forecasting.correction import _build_forecast_correction as _build_fore
 from app.energy_plan.soc_cost import (
     ForecastScenario,
     PvForecastUncertainty,
-    SigmaBucket,
     optimize_soc_request,
 )
 from app.energy_plan.decision_feedback import load_soc_decision_prior_from_firestore
@@ -63,6 +62,7 @@ from app.energy_plan.monitoring_history import (
     validate_current_billing_history,
 )
 from app.energy_plan.weather_history import (
+    _list_value,
     archive_weather_history,
     forecast_weather_row,
     hourly_weather_records_from_open_meteo,
@@ -78,6 +78,7 @@ from app.energy_plan.soc_constraints import (
     SocConstraintSet,
     morning_pv_headroom_guard,
 )
+from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
 from app.energy_plan.monthly_projection import (
     expected_rest_of_month_day_buy_kwh as _expected_rest_of_month_day_buy_kwh,
     monthly_day_buy_kwh_before_target as _monthly_day_buy_kwh_before_target,
@@ -85,10 +86,6 @@ from app.energy_plan.monthly_projection import (
 from app.energy_plan.plan_quality import (
     _annotate_pv_headroom_guard_policy,
     _decision_cost_breakdown as _decision_cost_breakdown,
-    _env_bool,
-    _env_float,
-    _env_float_clamped,
-    _list_value,
     _selected_pv_uncertainty as _selected_pv_uncertainty,
     _soc_cap_or_unbounded as _soc_cap_or_unbounded,
     _soc_cost_model_from_env as _soc_cost_model_from_env,
@@ -790,24 +787,12 @@ def _apply_uncertainty_floor(uncertainty: PvForecastUncertainty) -> PvForecastUn
     return apply_uncertainty_floor(uncertainty)
 
 
-def _sigma_buckets_for_cost_optimizer() -> tuple[SigmaBucket, ...]:
-    from app.energy_plan.optimization import sigma_buckets
-
-    return sigma_buckets()
-
-
 def _load_scenarios_for_cost_optimizer(
     forecast_correction: dict[str, object] | None = None,
 ) -> tuple[ForecastScenario, ...] | None:
     from app.energy_plan.optimization import load_scenarios
 
     return load_scenarios(forecast_correction)
-
-
-def _weather_upside_probability_for_cost_optimizer(forecast: dict[str, object]) -> float:
-    from app.energy_plan.optimization import weather_upside_probability
-
-    return weather_upside_probability(forecast)
 
 
 def _estimate_midday_surplus_from_pv_forecast(

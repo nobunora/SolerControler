@@ -1,12 +1,12 @@
 {
     "schema_version": 2,
-    "commit": "c4093c4164d9fdeb18a05fb4f3fd947776e214a6",
-    "indexed_at": "2026-12-17T03:13:43Z",
+    "commit": "2d9ef45791d6cfb6c3efdc3cc5727f48d5d9d4c5",
+    "indexed_at": "2026-12-25T14:23:06Z",
     "project": "C-VSC-SolerControler",
-    "nodes": 9167,
-    "edges": 37874,
-    "original_size": 40828928,
-    "compressed_size": 7855283,
-    "compression_level": 3,
+    "nodes": 9248,
+    "edges": 38483,
+    "original_size": 31981568,
+    "compressed_size": 5850623,
+    "compression_level": 9,
     "reconcile_basis": "git-clean-head"
 }

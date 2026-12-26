@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from app.configuration.billing_period import billing_period_for_target
 from app.operations.domain import iter_monitoring_rows
 
 
@@ -251,8 +252,8 @@ def classify_monitoring_rows(
     )
 
 
-def earliest_changed_month_start(changes: MonitoringChangeSet) -> str | None:
+def earliest_changed_billing_period_start(changes: MonitoringChangeSet) -> str | None:
     if not changes.calendar_dates:
         return None
     first = date.fromisoformat(changes.calendar_dates[0])
-    return first.replace(day=1).isoformat()
+    return billing_period_for_target(first)[0].isoformat()

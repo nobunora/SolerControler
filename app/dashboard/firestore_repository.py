@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Callable
 
+from app.configuration.electricity_tariff import rates_on
 from app.dashboard.models import DashboardRawData, DashboardSlice
 from app.dashboard.repositories import DashboardLoadRequest
 from app.dashboard.schedule import _build_latest_schedule_from_events, _default_latest_schedule
@@ -425,6 +426,7 @@ def _weather_class_label(weather_class: Any) -> str | None:
         "fog": "霧",
         "rain": "雨",
         "snow": "雪",
+        "storm": "雷雨",
         "thunderstorm": "雷雨",
     }
     value = str(weather_class or "").strip().lower()
@@ -489,10 +491,7 @@ def _billing_usage_summary(
     projected_night_kwh = night_kwh if complete_period else night_kwh * period_days / elapsed_days
     tier1 = max(0.0, float(os.getenv("NIGHT8_DAY_TIER1_UPPER_KWH", "90") or "90"))
     tier2 = max(tier1, float(os.getenv("NIGHT8_DAY_TIER2_UPPER_KWH", "230") or "230"))
-    rate1 = max(0.0, float(os.getenv("NIGHT8_DAY_RATE_TIER1_YEN", "31.80") or "31.80"))
-    rate2 = max(0.0, float(os.getenv("NIGHT8_DAY_RATE_TIER2_YEN", "39.10") or "39.10"))
-    rate3 = max(0.0, float(os.getenv("NIGHT8_DAY_RATE_TIER3_YEN", "43.62") or "43.62"))
-    night_rate = max(0.0, float(os.getenv("NIGHT8_NIGHT_RATE_YEN", "28.85") or "28.85"))
+    rates = rates_on(review_date)
 
     def arrival(threshold: float, *, first_tier: bool = False) -> dict[str, Any]:
         if first_tier:
@@ -513,11 +512,11 @@ def _billing_usage_summary(
         projected_day_kwh,
         tier1_upper_kwh=tier1,
         tier2_upper_kwh=tier2,
-        rate_tier1_yen=rate1,
-        rate_tier2_yen=rate2,
-        rate_tier3_yen=rate3,
+        rate_tier1_yen=rates.day_tier1_yen,
+        rate_tier2_yen=rates.day_tier2_yen,
+        rate_tier3_yen=rates.day_tier3_yen,
     )
-    projected_night_cost = projected_night_kwh * night_rate
+    projected_night_cost = projected_night_kwh * rates.night_yen
     return {
         "billing_period_start": period_start,
         "billing_period_end": period_end,

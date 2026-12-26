@@ -10,13 +10,13 @@ import psycopg
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
+from app.operations.actual_weather import ACTUAL_WEATHER_SOURCE, ActualWeather, existing_observations
 from app.operations.cost_daily import DailyCostPolicy, EnergyInterval, apply_cumulative_baseline, calculate_daily_costs
 from app.operations.domain import (
     extract_battery_daily_from_summary as _extract_battery_daily_from_summary,
     extract_final_pv_source_from_plan as _extract_final_pv_source_from_plan,
     extract_final_pv_totals_from_plan as _extract_final_pv_totals_from_plan,
     extract_hourly_forecast_from_plan as _extract_hourly_forecast_from_plan,
-    fetch_open_meteo_today_actual as _fetch_open_meteo_today_actual,
     is_within_window as _is_within_window,  # noqa: F401
     iter_monitoring_rows as _iter_monitoring_rows,
     parse_hhmm_to_minute as _parse_hhmm_to_minute,  # noqa: F401
@@ -31,7 +31,6 @@ from app.operations.monitoring_sync import (
     prepare_monitoring_csvs,
     window_from_ingested_at,
 )
-from app.configuration.environment import env
 from app.parsing.numbers import to_float
 
 
@@ -340,7 +339,6 @@ def ingest_sunshine_from_night_plan(
     conn: Any,
     *,
     night_plan_path: Path,
-    timezone: str,
     ingested_at: str,
 ) -> None:
     if not night_plan_path.exists():
@@ -354,8 +352,6 @@ def ingest_sunshine_from_night_plan(
     pv_totals = _extract_final_pv_totals_from_plan(data)
     pv_calibration = pv_forecast.get("calibration", {}) if isinstance(pv_forecast, dict) else {}
     forecast_source = _extract_final_pv_source_from_plan(data)
-    lat = float(env("FORECAST_LATITUDE", default="35.67452"))
-    lon = float(env("FORECAST_LONGITUDE", default="139.48216"))
 
     with conn.cursor() as cur:
         if forecast_date:
@@ -447,38 +443,32 @@ def ingest_sunshine_from_night_plan(
                 ],
             )
 
-        today_date = datetime.now().date().isoformat()
-        actual_hours = None
-        actual_temp = None
-        try:
-            actual_hours, actual_temp = _fetch_open_meteo_today_actual(
-                lat=lat,
-                lon=lon,
-                date_ymd=today_date,
-                timezone=timezone,
-            )
-        except Exception:
-            actual_hours, actual_temp = None, None
+    conn.commit()
 
-        if actual_hours is not None or actual_temp is not None:
-            cur.execute(
-                """
-                INSERT INTO sunshine_daily (date, forecast_hours, actual_hours, forecast_temp_c, actual_temp_c, source, updated_at)
-                VALUES (%s, NULL, %s, NULL, %s, %s, %s)
-                ON CONFLICT(date) DO UPDATE SET
-                    actual_hours=excluded.actual_hours,
-                    actual_temp_c=excluded.actual_temp_c,
-                    source=excluded.source,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    today_date,
-                    actual_hours,
-                    actual_temp,
-                    "open-meteo-archive",
-                    ingested_at,
-                ),
-            )
+
+def load_actual_weather_dates(conn: Any, start_date: str, end_date: str) -> dict[str, bool]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT date, actual_hours FROM sunshine_daily WHERE date BETWEEN %s AND %s", (start_date, end_date),
+        )
+        return existing_observations(cur.fetchall())
+
+
+def upsert_actual_weather(conn: Any, actuals: dict[str, ActualWeather], *, updated_at: str) -> None:
+    # 既存行の source は予測の出所を示すため、書き換えない。
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO sunshine_daily (date, actual_hours, actual_temp_c, source, updated_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT(date) DO UPDATE SET
+                actual_hours=excluded.actual_hours,
+                actual_temp_c=excluded.actual_temp_c,
+                updated_at=excluded.updated_at
+            """,
+            [(day, values["actual_hours"], values["actual_temp_c"], ACTUAL_WEATHER_SOURCE, updated_at)
+             for day, values in actuals.items()],
+        )
     conn.commit()
 
 
@@ -548,17 +538,8 @@ def record_planned_day_mode(conn: Any, *, settings_summary_path: Path, recorded_
 def recalc_cost_daily(
     conn: Any,
     *,
-    day_rate_yen_per_kwh: float,
+    policy: DailyCostPolicy,
     updated_at: str,
-    tariff_mode: str = "flat",
-    night8_day_start_hhmm: str = "07:00",
-    night8_day_end_hhmm: str = "23:00",
-    night8_day_tier1_upper_kwh: float = 90.0,
-    night8_day_tier2_upper_kwh: float = 230.0,
-    night8_day_rate_tier1_yen: float = 31.80,
-    night8_day_rate_tier2_yen: float = 39.10,
-    night8_day_rate_tier3_yen: float = 43.62,
-    night8_night_rate_yen: float = 28.85,
 ) -> None:
     with conn.cursor() as cur:
         sample_rows = cur.execute(
@@ -569,18 +550,7 @@ def recalc_cost_daily(
                 EnergyInterval(str(row["ts"] or ""), row["load_kwh"], row["buy_kwh"])
                 for row in sample_rows
             ],
-            DailyCostPolicy(
-                tariff_mode=tariff_mode,
-                day_rate_yen_per_kwh=day_rate_yen_per_kwh,
-                day_start_hhmm=night8_day_start_hhmm,
-                day_end_hhmm=night8_day_end_hhmm,
-                day_tier1_upper_kwh=night8_day_tier1_upper_kwh,
-                day_tier2_upper_kwh=night8_day_tier2_upper_kwh,
-                day_rate_tier1_yen=night8_day_rate_tier1_yen,
-                day_rate_tier2_yen=night8_day_rate_tier2_yen,
-                day_rate_tier3_yen=night8_day_rate_tier3_yen,
-                night_rate_yen=night8_night_rate_yen,
-            ),
+            policy,
         )
         for result in results:
             cur.execute(
@@ -606,17 +576,8 @@ def recalc_cost_daily_from(
     *,
     start_date: str,
     end_ts: str,
-    day_rate_yen_per_kwh: float,
+    policy: DailyCostPolicy,
     updated_at: str,
-    tariff_mode: str = "flat",
-    night8_day_start_hhmm: str = "07:00",
-    night8_day_end_hhmm: str = "23:00",
-    night8_day_tier1_upper_kwh: float = 90.0,
-    night8_day_tier2_upper_kwh: float = 230.0,
-    night8_day_rate_tier1_yen: float = 31.80,
-    night8_day_rate_tier2_yen: float = 39.10,
-    night8_day_rate_tier3_yen: float = 43.62,
-    night8_night_rate_yen: float = 28.85,
 ) -> int:
     start_ts = f"{start_date}T00:00:00"
     with conn.cursor() as cur:
@@ -650,18 +611,7 @@ def recalc_cost_daily_from(
             EnergyInterval(str(row["ts"] or ""), row["load_kwh"], row["buy_kwh"])
             for row in sample_rows
         ],
-        DailyCostPolicy(
-            tariff_mode=tariff_mode,
-            day_rate_yen_per_kwh=day_rate_yen_per_kwh,
-            day_start_hhmm=night8_day_start_hhmm,
-            day_end_hhmm=night8_day_end_hhmm,
-            day_tier1_upper_kwh=night8_day_tier1_upper_kwh,
-            day_tier2_upper_kwh=night8_day_tier2_upper_kwh,
-            day_rate_tier1_yen=night8_day_rate_tier1_yen,
-            day_rate_tier2_yen=night8_day_rate_tier2_yen,
-            day_rate_tier3_yen=night8_day_rate_tier3_yen,
-            night_rate_yen=night8_night_rate_yen,
-        ),
+        policy,
     )
     results = apply_cumulative_baseline(results, base_kwh=base_kwh, base_yen=base_yen)
     with conn.cursor() as cur:

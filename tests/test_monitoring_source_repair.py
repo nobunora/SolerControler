@@ -79,6 +79,8 @@ def workflow_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     monkeypatch.setattr(firestore_ops, "recalc_cost_daily_from", cost)
     monkeypatch.setattr(workflow, "_refresh_dashboard_snapshots", refresh_calls.append)
+    monkeypatch.setattr(workflow, "refresh_actual_weather", lambda **_kwargs: [])
+    monkeypatch.setattr(workflow, "activate_electricity_tariff", lambda _client: None)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("actual-only repair must not invoke forecast/settings/backup producers")
@@ -92,8 +94,6 @@ def workflow_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         day_rate_yen_per_kwh=31.0, cost_tariff_mode="flat",
         night8_day_start_hhmm="07:00", night8_day_end_hhmm="23:00",
         night8_day_tier1_upper_kwh=90.0, night8_day_tier2_upper_kwh=230.0,
-        night8_day_rate_tier1_yen=31.8, night8_day_rate_tier2_yen=39.1,
-        night8_day_rate_tier3_yen=43.62, night8_night_rate_yen=28.85,
     ))
 
     def ingest(run: Path, *, now: str = NOW) -> None:

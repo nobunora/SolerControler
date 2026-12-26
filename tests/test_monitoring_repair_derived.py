@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.operations.cost_daily import DailyCostPolicy
 from app.operations import firestore as producer
 from app.operations import monitoring_repair as repair
 from test_monitoring_repair_command import RepairClient, prepared_repair  # noqa: F401
@@ -78,7 +79,7 @@ def test_partial_stream_timeout_prevents_every_commit():
     client.put("monitoring_samples/2026-09-20T00:00:00", {"ts": "2026-09-20T00:00:00", "load_kwh": 2, "buy_kwh": 1})
     with pytest.raises(TimeoutError):
         producer.recalc_cost_daily_from(client, start_date="2026-09-01", end_ts="2026-09-21T00:00:00",
-            day_rate_yen_per_kwh=31, updated_at="fixed", deadline=time.monotonic() - 1)
+            policy=DailyCostPolicy(day_rate_yen_per_kwh=31), updated_at="fixed", deadline=time.monotonic() - 1)
     assert client.writes == [] and client.commit_attempts == 0
 
 
@@ -99,7 +100,7 @@ def test_450_commit_boundary_progress_and_partial_ack_do_not_claim_full_scope():
         client.put("monitoring_samples/" + ts, {"ts": ts, "load_kwh": 2.0, "buy_kwh": 1.0})
     progress = []
     count = producer.recalc_cost_daily_from(client, start_date="2024-01-01", end_ts="2025-04-01T00:00:00",
-        day_rate_yen_per_kwh=31, updated_at="fixed", deadline=time.monotonic() + 60, on_progress=progress.append)
+        policy=DailyCostPolicy(day_rate_yen_per_kwh=31), updated_at="fixed", deadline=time.monotonic() + 60, on_progress=progress.append)
     assert count == 451 and client.commit_attempts == 2
     assert [event["document_count"] for event in progress if event["event"] == "unit_prepared"] == [450, 1]
     assert [len(event["acked_update_times"]) for event in progress if event["event"] == "commit_ack"] == [450, 1]
@@ -115,26 +116,37 @@ def test_progress_callback_failure_after_ack_keeps_write_and_marks_unknown():
             raise OSError("journal write failed")
     with pytest.raises(RuntimeError, match="progress is unknown"):
         producer.recalc_cost_daily_from(client, start_date="2026-09-01", end_ts="2026-09-21T00:00:00",
-            day_rate_yen_per_kwh=31, updated_at="fixed", on_progress=fail_ack)
+            policy=DailyCostPolicy(day_rate_yen_per_kwh=31), updated_at="fixed", on_progress=fail_ack)
     assert "cost_daily/2026-09-20" in client.data
     assert [event["event"] for event in events] == ["unit_prepared", "commit_ack", "progress_unknown"]
 
 
-def test_cost_tier_boundaries_following_day_october_reset_and_prior_baseline():
+def test_cost_tiers_reset_on_billing_day_not_month_start_and_keep_prior_baseline():
     client = RepairClient()
-    client.put("cost_daily/2026-08-31", {"date": "2026-08-31", "cumulative_kwh": 100.0, "cumulative_yen": 1000.0})
-    for day, buy, load in (("2026-09-01", 90.0, 100.0), ("2026-09-21", 140.0, 150.0), ("2026-10-01", 90.0, 100.0)):
+    client.put("cost_daily/2026-09-14", {"date": "2026-09-14", "cumulative_kwh": 100.0, "cumulative_yen": 1000.0})
+    for day, buy, load in (("2026-09-15", 90.0, 100.0), ("2026-10-01", 50.0, 60.0), ("2026-10-15", 90.0, 100.0)):
         ts = day + "T07:00:00"
         client.put("monitoring_samples/" + ts, {"ts": ts, "load_kwh": load, "buy_kwh": buy})
-    producer.recalc_cost_daily_from(client, start_date="2026-09-01", end_ts="2026-10-02T00:00:00",
-        day_rate_yen_per_kwh=31, tariff_mode="night8_tiered", updated_at="fixed",
+    producer.recalc_cost_daily_from(client, start_date="2026-09-15", end_ts="2026-10-16T00:00:00",
+        policy=DailyCostPolicy(day_rate_yen_per_kwh=31, tariff_mode="night8_tiered"), updated_at="fixed",
         deadline=time.monotonic() + 60, on_progress=lambda event: None)
-    assert client.data["cost_daily/2026-09-01"]["savings_yen"] == pytest.approx(10 * 39.1)
-    assert client.data["cost_daily/2026-09-21"]["savings_yen"] == pytest.approx(130 * 39.1 + 20 * 43.62 - 140 * 39.1)
-    october = client.data["cost_daily/2026-10-01"]
-    assert october["savings_yen"] == pytest.approx(10 * 39.1)
-    assert october["cumulative_kwh"] == 130
-    assert october["cumulative_yen"] == pytest.approx(1000 + 391 + 481.4 + 391)
+    assert client.data["cost_daily/2026-09-15"]["savings_yen"] == pytest.approx(10 * 39.1)
+    # 10月1日は累積90 kWhの2段目から続く。月初リセットなら 10 * 31.8 になる。
+    assert client.data["cost_daily/2026-10-01"]["savings_yen"] == pytest.approx(10 * 39.1)
+    reset = client.data["cost_daily/2026-10-15"]
+    assert reset["savings_yen"] == pytest.approx(10 * 39.1)
+    assert reset["cumulative_kwh"] == 130
+    assert reset["cumulative_yen"] == pytest.approx(1000 + 3 * 391)
+
+
+def test_cost_stage_rejects_state_prepared_with_month_start(prepared_repair, monkeypatch):
+    client, cfg, path = apply_fixture(prepared_repair)
+    original = repair._load
+    assert original(path, client)["cost_start_date"] == "2026-09-15"
+    monkeypatch.setattr(repair, "_load", lambda *args: {**original(*args), "cost_start_date": "2026-09-01"})
+    with pytest.raises(ValueError, match="not a billing period start"):
+        repair.regenerate_derived(client=client, cfg=cfg, state_path=path, stage="cost")
+    assert client.writes == []
 
 
 def test_verified_same_source_resume_has_no_extra_derived_commit(prepared_repair):
@@ -158,7 +170,7 @@ def test_closed_calendar_cost_resume_ignores_positive_current_day_owned_by_norma
     # The ordinary producer owns the open day and starts October from the
     # corrected preceding cost baseline; repair retains its closed-day scope.
     assert producer.recalc_cost_daily_from(client, start_date="2026-10-01", end_ts="2026-10-14T00:00:00",
-        updated_at="normal-producer", deadline=time.monotonic() + 60, **state["policy"]) == 1
+        updated_at="normal-producer", deadline=time.monotonic() + 60, policy=repair._cost_policy(state["policy"])) == 1
     assert client.data["cost_daily/2026-10-13"]["self_consumption_kwh"] == 9.0
     commits = client.commit_attempts
     client.writes.clear()

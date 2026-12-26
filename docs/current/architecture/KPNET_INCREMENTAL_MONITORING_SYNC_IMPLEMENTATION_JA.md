@@ -440,7 +440,7 @@ D+1 00:00
 
 ```text
 earliest_changed_date
-→ その月の1日
+→ その請求期間の開始日（既定は15日）
 ```
 
 を `cost_recalc_start` とする。
@@ -468,7 +468,7 @@ future rowsは対象にしない。
 
 ### 13.4 calculate_daily_costs
 
-`calculate_daily_costs()` の月内tier計算はそのまま利用する。
+`calculate_daily_costs()` の請求期間内tier計算はそのまま利用する。
 
 必要なら以下のどちらかでglobal cumulative offsetを適用する。
 
@@ -479,7 +479,7 @@ B. 結果生成後にinternal helperでbaselineを加算する。
 
 ### 13.5 tiered料金
 
-月初からrowsを渡すことで:
+請求期間の開始日からrowsを渡すことで:
 
 - actual day cumulative tier
 - counterfactual day cumulative tier

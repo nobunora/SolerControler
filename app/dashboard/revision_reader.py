@@ -57,6 +57,36 @@ class RevisionReader:
             return list(method(timeout=self.timeout(), retry=self.retry, read_time=self.read_time))
         return list(self.run(read))
 
+    def pages(self, query: Any, field: str, *, max_documents: int, label: str) -> tuple[list[list[Any]], int]:
+        """日付項目と __name__ の順に並んだクエリの全ページを読む。
+
+        ページの一覧と、先読みのため二重に読んだ行数を返す。
+        """
+        pages: list[list[Any]] = []
+        sentinel_reads = 0
+        count = 0
+        cursor: tuple[str, str] | None = None
+        seen: set[str] = set()
+        while True:
+            page = self.query(query.limit(PAGE_SIZE + 1))
+            self.timeout()
+            # 先読みした行は次のクエリでもう一度読むため、読み取り件数に数える。
+            sentinel_reads += max(0, len(page) - PAGE_SIZE)
+            accepted = page[:PAGE_SIZE]
+            count += len(accepted)
+            if count > max_documents:
+                raise ValueError(f"dashboard {label} source exceeds {max_documents} documents")
+            for snapshot in accepted:
+                current = (str((snapshot.to_dict() or {}).get(field, "")), str(snapshot.id))
+                if not current[0] or (cursor is not None and current <= cursor) or snapshot.id in seen:
+                    raise ValueError(f"dashboard {label} source cursor did not advance")
+                cursor = current
+                seen.add(snapshot.id)
+            pages.append(accepted)
+            if len(page) <= PAGE_SIZE:
+                return pages, sentinel_reads
+            query = query.start_after(accepted[-1])
+
     def documents(self, client: Any, refs: list[Any], fields: list[str]) -> list[Any]:
         return list(self.run(lambda: list(client.get_all(refs, field_paths=fields, timeout=self.timeout(),
                                                        retry=self.retry, read_time=self.read_time))))

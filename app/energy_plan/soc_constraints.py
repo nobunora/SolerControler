@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import math
-import os
 from typing import Any
+from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
 from app.domain.measurement_time import csv_soc_effective_at
 
 
@@ -254,25 +254,6 @@ def historical_daytime_soc_gain_guard(
     guard_gain = max(floor_percent, percentile_gain or 0.0) if applied else 0.0
     cap_target_soc = max(reserve_soc_percent, max(0.0, min(100.0, 100.0 - guard_gain))) if applied else 100.0
     return {"enabled": enabled, "applied": applied, "reason": "ok" if applied else ("disabled" if not enabled else "insufficient_history"), "target_date": target_date, "source_window": source_window, "sample_count": len(gains), "total_candidate_days": len(candidates), "percentile": percentile, "percentile_gain_percent": round(percentile_gain, 3) if percentile_gain is not None else None, "floor_percent": floor_percent, "guard_gain_percent": round(guard_gain, 3), "cap_target_soc_percent": round(cap_target_soc, 3), "reserve_soc_percent": reserve_soc_percent, "selection_rules": {"max_morning_soc_percent": max_morning_soc, "full_soc_threshold_percent": full_soc_threshold, "min_pv_kwh": min_pv_kwh, "min_samples_per_day": min_samples}, "excluded_counts": excluded, "lowest_days": sorted(selected, key=lambda item: _optional_float(item.get("daytime_soc_gain_percent")) or 0.0)[:8]}
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name, "").strip().lower()
-    if not raw:
-        return default
-    return raw in {"1", "true", "yes", "on"}
-
-
-def _env_float(name: str, default: float) -> float:
-    try:
-        value = float(os.getenv(name, str(default)))
-    except ValueError:
-        return default
-    return value if math.isfinite(value) else default
-
-
-def _env_float_clamped(name: str, default: float, *, min_value: float, max_value: float) -> float:
-    return max(min_value, min(max_value, _env_float(name, default)))
 
 
 def _optional_float(value: object) -> float | None:

@@ -5,7 +5,7 @@ single, testable definition of values which must remain stable across workflow,
 controller, persistence, and deployment code.
 """
 
-from typing import Final, Mapping
+from typing import Final
 
 
 # HISTORICAL_FAILURE_LOCK (d1d7792, 1dd21ae, 3cdd48c, 2026-08-28/29 runtime
@@ -62,14 +62,3 @@ SLOT03_PLATFORM_RETRY_DELAY_SECONDS: Final[int] = 300
 def is_day_transition_allowed_state(state: object) -> bool:
     """Return true only for a durable terminal state permitted to reach 07:00."""
     return str(state or "") in DAY_TRANSITION_ALLOWED_STATES
-
-
-def failure_terminal_values(*, stop_reason: str, standby_confirmed: bool) -> Mapping[str, str]:
-    """Classify a failed 03:00 command without falsely claiming standby read-back."""
-    return {
-        "state": FAIL_SAFE_STANDBY_ACKED_STATE
-        if standby_confirmed
-        else FAIL_SAFE_STANDBY_UNCONFIRMED_STATE,
-        "terminal_state": "failed_command" if standby_confirmed else "standby_unconfirmed",
-        "stop_reason": stop_reason,
-    }

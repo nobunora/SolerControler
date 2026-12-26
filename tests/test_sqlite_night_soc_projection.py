@@ -48,7 +48,6 @@ def test_legacy_sqlite_read_is_null_then_schema_migrates(tmp_path: Path) -> None
 
 
 def test_plan_ingestion_preserves_night_projection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(storage, "_fetch_open_meteo_daily_actual", lambda **_kwargs: {})
     path = tmp_path / "plan.json"
     path.write_text(json.dumps({
         "forecast": {"date": "2026-10-17"},
@@ -62,7 +61,6 @@ def test_plan_ingestion_preserves_night_projection(tmp_path: Path, monkeypatch: 
     }), encoding="utf-8")
     with storage.open_db(tmp_path / "solar.db") as conn:
         storage.ensure_schema(conn)
-        storage.ingest_sunshine_from_night_plan(conn, night_plan_path=path,
-            timezone="Asia/Tokyo", ingested_at="2026-10-16T18:00:00Z")
+        storage.ingest_sunshine_from_night_plan(conn, night_plan_path=path, ingested_at="2026-10-16T18:00:00Z")
         rows = conn.execute("SELECT hour, forecast_soc_percent, forecast_grid_charge_kwh FROM forecast_hourly ORDER BY hour").fetchall()
         assert [tuple(row) for row in rows] == [(3, 0.0, 3.684), (4, 39.0, 0.0)]

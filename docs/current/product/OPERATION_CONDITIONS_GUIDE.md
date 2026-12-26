@@ -214,10 +214,10 @@ PV予測は1本に決め打ちせず、履歴の `forecast_error_distribution` �
 sigma bucket に分けて期待値計算します。履歴が不足する場合は
 `PV_FORECAST_ERROR_RATIO_MEAN` と `PV_FORECAST_ERROR_RATIO_STD` を使います。
 
+買電単価は調整値ではなく、`app/configuration/electricity_tariff.py` の料金表から計画対象日の単価を使います。
+
 主な調整値:
 
-- `SOC_COST_DAY_BUY_RATE_YEN_PER_KWH`
-- `SOC_COST_NIGHT_RATE_YEN_PER_KWH`
 - `SOC_COST_SELL_VALUE_RATIO`
 - `SOC_COST_DAY_BUY_PENALTY_FACTOR`
 - `PV_FORECAST_ERROR_RATIO_MEAN`

@@ -1,21 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from pathlib import Path
-from typing import Protocol
-
-
-class ProfileConfig(Protocol):
-    """Expose only the configuration values used by profile construction."""
-
-    night_plan_path: Path
-    operation_conditions_path: Path
-    night_charge_window_start: str
-    night_charge_window_end: str
-    day_discharge_window_start: str
-    day_discharge_window_end: str
-    default_charge_power_kw: float
-    green_mode_max_charge_percent: float
 
 
 @dataclass(frozen=True)

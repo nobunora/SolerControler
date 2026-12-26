@@ -251,20 +251,19 @@ def iter_monitoring_rows(csv_path: Path) -> Iterator[dict[str, Any]]:
         yield point.as_storage_row()
 
 
-def _first_float(values: Any) -> float | None:
-    if not values:
+def _daily_value(daily: dict[str, Any], key: str, index: int) -> float | None:
+    values = daily.get(key)
+    if not isinstance(values, list) or index >= len(values):
         return None
-    try:
-        return to_float(values[0])
-    except Exception:
-        return None
+    return to_float(values[index])
 
 
-def fetch_open_meteo_daily_actual(
-    *, lat: float, lon: float, date_ymd: str, timezone: str,
-) -> dict[str, float | int | None]:
+def fetch_open_meteo_daily_actuals(
+    *, lat: float, lon: float, start_date: str, end_date: str, timezone: str,
+) -> dict[str, dict[str, float | int | None]]:
+    """指定期間（両端を含む）の天気実績を、現地日付ごとに返す。"""
     params: dict[str, str | float] = {
-        "latitude": lat, "longitude": lon, "start_date": date_ymd, "end_date": date_ymd,
+        "latitude": lat, "longitude": lon, "start_date": start_date, "end_date": end_date,
         "daily": "sunshine_duration,temperature_2m_mean,weather_code,precipitation_sum,shortwave_radiation_sum",
         "timezone": timezone,
     }
@@ -277,19 +276,16 @@ def fetch_open_meteo_daily_actual(
     payload = response.json()
     daily_value = payload.get("daily", {}) if isinstance(payload, dict) else {}
     daily = daily_value if isinstance(daily_value, dict) else {}
-    sunshine_s = _first_float(daily.get("sunshine_duration", []))
-    weather_code = _first_float(daily.get("weather_code", []))
-    return {
-        "actual_hours": sunshine_s / 3600.0 if sunshine_s is not None else None,
-        "actual_temp_c": _first_float(daily.get("temperature_2m_mean", [])),
-        "actual_weather_code": int(weather_code) if weather_code is not None else None,
-        "actual_precipitation_sum_mm": _first_float(daily.get("precipitation_sum", [])),
-        "actual_shortwave_radiation_sum_mj_m2": _first_float(daily.get("shortwave_radiation_sum", [])),
-    }
-
-
-def fetch_open_meteo_today_actual(
-    *, lat: float, lon: float, date_ymd: str, timezone: str,
-) -> tuple[float | None, float | None]:
-    actual = fetch_open_meteo_daily_actual(lat=lat, lon=lon, date_ymd=date_ymd, timezone=timezone)
-    return to_float(actual.get("actual_hours")), to_float(actual.get("actual_temp_c"))
+    dates = daily.get("time")
+    actuals: dict[str, dict[str, float | int | None]] = {}
+    for index, day in enumerate(dates if isinstance(dates, list) else []):
+        sunshine_s = _daily_value(daily, "sunshine_duration", index)
+        weather_code = _daily_value(daily, "weather_code", index)
+        actuals[str(day)] = {
+            "actual_hours": sunshine_s / 3600.0 if sunshine_s is not None else None,
+            "actual_temp_c": _daily_value(daily, "temperature_2m_mean", index),
+            "actual_weather_code": int(weather_code) if weather_code is not None else None,
+            "actual_precipitation_sum_mm": _daily_value(daily, "precipitation_sum", index),
+            "actual_shortwave_radiation_sum_mj_m2": _daily_value(daily, "shortwave_radiation_sum", index),
+        }
+    return actuals
