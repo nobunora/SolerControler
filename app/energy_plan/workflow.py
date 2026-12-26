@@ -316,21 +316,24 @@ def _read_rows(csv_paths: Iterable[Path]) -> list[dict[str, Any]]:
                     "required financial CSV columns are missing "
                     f"({', '.join(missing_columns)}): {path}"
                 )
+            skipped_rows = 0
             for row in reader:
                 d = (row.get("年月日") or "").strip()
                 t = (row.get("時刻") or "").strip()
                 if not d or not t:
                     continue
-                dt = datetime.strptime(f"{d} {t}", "%Y/%m/%d %H:%M")
 
                 def fv(key: str) -> float:
                     v = (row.get(key) or "").strip()
                     return float(v) if v else 0.0
 
-                soc_raw = (row.get("蓄電残量(SOC)[%]") or "").strip()
-                soc = float(soc_raw) if soc_raw else float("nan")
-                rows.append(
-                    {
+                # 日時や数値が不正な行が1行あっても、計画作成全体は止めない。
+                # その行だけを飛ばし、件数を記録する(保存側のCSV読取りと同じ扱い)。
+                try:
+                    dt = datetime.strptime(f"{d} {t}", "%Y/%m/%d %H:%M")
+                    soc_raw = (row.get("蓄電残量(SOC)[%]") or "").strip()
+                    soc = float(soc_raw) if soc_raw else float("nan")
+                    parsed_row = {
                         "dt": dt,
                         "load": _to_optional_float(row.get("消費電力量[kWh]")),
                         "pv": _to_optional_float(row.get("発電電力量[kWh]")),
@@ -340,6 +343,14 @@ def _read_rows(csv_paths: Iterable[Path]) -> list[dict[str, Any]]:
                         "discharge": fv("放電電力量[kWh]"),
                         "soc": soc,
                     }
+                except ValueError:
+                    skipped_rows += 1
+                    continue
+                rows.append(parsed_row)
+            if skipped_rows:
+                print(
+                    f"[energy_model] skipped malformed CSV rows count={skipped_rows}: {path.name}",
+                    flush=True,
                 )
     rows.sort(key=lambda x: x["dt"] if isinstance(x.get("dt"), datetime) else datetime.min)
     return rows
@@ -529,7 +540,8 @@ def _forecast_day(obj: dict[str, Any], *, timezone: str, target_date: str | None
         **_radiation_provenance(hourly if isinstance(hourly, dict) else {}, target_date=forecast_date, timezone=timezone),
         "date": forecast_date,
         "sun_hours": (_to_optional_float(_list_value(sunshine, target_index)) or 0.0) / 3600.0,
-        "temp_c": _to_optional_float(_list_value(temp, target_index)) or 0.0,
+        # 気温の欠損を0.0℃にしない。利用側が欠損として扱う(電池容量の計算は20℃、消費予測は直近実績の平均)。
+        "temp_c": _to_optional_float(_list_value(temp, target_index)),
         "weather_code": weather_code,
         "weather_class": _weather_class(weather_code),
         "precipitation_sum_mm": _to_optional_float(_list_value(daily.get("precipitation_sum"), target_index)),
@@ -925,7 +937,7 @@ def _build_consumption_forecasts(
         training_rows,
         weather_history.rows,
         context.target_date,
-        weather_row=forecast_weather_row(context.forecast),
+        weather_row=forecast_weather_row(context.forecast, recent_rows=weather_history.rows),
         min_training_days=config.consumption_min_training_days,
         fallback_window=config.consumption_fallback_window_days,
     )
