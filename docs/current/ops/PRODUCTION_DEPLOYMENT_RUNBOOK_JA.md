@@ -368,6 +368,21 @@ pwsh -NoProfile -File scripts/repair_forecast_scheduler_access_from_env.ps1
 `Completed=True`、`ResourcesAvailable=True`、`Started=True`、`ContainerReady=True`と
 failed task 0を確認する。この修復は23/03/07 Job、機器settings、control collectionを変更しない。
 
+### DriveバックアップSchedulerの認可修復
+
+01:10のDriveバックアップSchedulerが権限エラー(状態コード7)で失敗し、Jobの実行が1件も作られない場合は、
+Scheduler用service accountの`roles/run.invoker`欠損を疑う。本番ラッパーは権限設定を行わない(`SkipIamSetup`)ため、
+Jobを作り直した後は権限が付かない。2026-12-26にこの状態(11月26日以降の定時実行がすべて失敗)を確認し、権限を付与した。
+検証と修復には次の専用ラッパーだけを使用する。
+
+```powershell
+pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1
+```
+
+Schedulerの呼び出し先がDriveバックアップJobでない場合は、権限を付けずに終了する。
+この修復は23/03/07 Job、予測Job、機器settings、control collectionを変更しない。
+
 ### runner / full
 
 次のすべてを確認します。
