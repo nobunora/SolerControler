@@ -9,6 +9,7 @@ from app.energy_plan import estimate_sunset_hour
 from app.energy_plan.energy_model import NightChargeInputs, compute_night_charge_target, to_dict
 from app.energy_plan.forecast_inputs import build_hourly_load_forecast
 from app.energy_plan.plan_quality import _selected_pv_uncertainty, _to_optional_float
+from app.energy_plan.monitoring_history import missing_billing_days_projection
 from app.energy_plan.monthly_projection import expected_rest_of_month_day_buy_kwh, monthly_day_buy_kwh_before_target
 from app.forecasting.correction import ForecastCorrectionPolicy, build_load_forecast_correction
 from app.forecasting.pv_clear_ghi import BASIS_VERSION, MODEL_ID, ClearGhiCalibration, forecast_clear_ghi
@@ -75,6 +76,10 @@ def _prepare_night_charge_from_hourly(context: EnergyModelContext, consumption: 
     billing_rows = context.billing_rows if context.billing_rows is not None else context.rows
     monthly_day_buy = monthly_day_buy_kwh_before_target(billing_rows, target_date=context.target_date)
     expected_rest_of_month = expected_rest_of_month_day_buy_kwh(billing_rows, target_date=context.target_date)
+    if context.billing_rows is not None:
+        expected_rest_of_month = missing_billing_days_projection(
+            expected_rest_of_month, observed_kwh=monthly_day_buy.get("kwh"),
+            missing_days=context.history_selection.get("billing_missing_days"))
     inputs = NightChargeInputs(soc_now_percent=context.latest_soc_percent,
         sun_hours_forecast=_to_optional_float(forecast.get("sun_hours")) or 0.0, temp_forecast_c=temp_c,
         daytime_load_forecast_kwh=sum(load[h] for h in range(7, 23)), morning_load_forecast_kwh=sum(load[h] for h in range(7, 10)),

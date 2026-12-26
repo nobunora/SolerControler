@@ -49,3 +49,12 @@ def test_forecast_step_retry_keeps_the_recovery_first_lock_and_its_record() -> N
     positions = [lock.index(step) for step in steps]
     assert positions == sorted(positions)
     assert "2026-12-26 利用者承認の修正(予測ジョブのやり直し)" in protection
+
+
+def test_missing_billing_days_keep_the_cheap_tariff_lock_and_its_record() -> None:
+    source = (ROOT / "app/energy_plan/monitoring_history.py").read_text(encoding="utf-8")
+    protection = (ROOT / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")
+    lock = source[source.index("HISTORICAL_FAILURE_LOCK: a new CSV month must not reset billing-period buy"):]
+    assert "2026-12-26 user-approved" in lock
+    assert "missing_billing_days_projection" in lock
+    assert "2026-12-26 利用者承認の修正(請求期間の欠損日)" in protection

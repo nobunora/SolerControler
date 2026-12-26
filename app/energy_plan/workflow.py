@@ -875,7 +875,12 @@ def _load_execution_context(
         selection = {"policy": "latest_7_complete_observed_days", "days": selected_days, "sample_count": len(rows), "requested_day_count": 7}
         if not rows:
             raise RuntimeError("no complete observed days are available for forecasting")
-        validate_current_billing_history(billing_rows, target_date=target_date)
+        missing_billing_days = validate_current_billing_history(billing_rows, target_date=target_date)
+        if missing_billing_days:
+            # 欠損日は料金段階の見積りだけに影響する。計画は止めず、記録して続ける。
+            selection.update(billing_history_status="degraded_missing_days", billing_missing_days=missing_billing_days)
+            print(json.dumps({"event": "billing_history_degraded", "severity": "WARNING", "target_date": target_date,
+                              "missing_day_count": len(missing_billing_days), "missing_days": missing_billing_days}), flush=True)
         fitting_rows = [
             {"dt": row["dt"], "pv": float(row["pv"]), "sell": float(row.get("sell") or 0.0),
              "chg": float(row.get("charge") or 0.0), "dchg": float(row.get("discharge") or 0.0),
