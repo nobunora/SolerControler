@@ -9,6 +9,17 @@ from app.domain.monitoring import MonitoringPoint, validated_soc_percent
 from app.parsing.numbers import to_float
 
 
+# 計画の計算側(energy_plan.workflow._read_rows)が必須とする列と同じ。
+REQUIRED_FINANCIAL_COLUMNS = ("買電電力量[kWh]", "売電電力量[kWh]")
+
+
+def missing_financial_columns(csv_path: Path) -> list[str]:
+    """買電・売電の列のうち、CSVの見出しにないものを返す。"""
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        fieldnames = csv.DictReader(stream).fieldnames or ()
+    return [column for column in REQUIRED_FINANCIAL_COLUMNS if column not in fieldnames]
+
+
 def iter_monitoring_points(csv_path: Path) -> Iterator[MonitoringPoint]:
     with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream):

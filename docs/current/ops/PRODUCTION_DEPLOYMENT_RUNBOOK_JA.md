@@ -91,6 +91,10 @@ pwsh -NoProfile -File scripts/production_deployment_gate.ps1 -RunPreRelease
 移行後はGit管理外`.env`の`SOLAR_RUNTIME_LAYOUT=separated`で通常入口もこの経路に固定する。
 この移行経路は`auto/full`を受け付ける。明示`dashboard`は画面限定、明示`forecast`は下記の計算限定経路へ進む。それ以外の非制御scopeを指定したときは制御操作へ拡大せず、明示的に拒否する。
 `SOLAR_RECOVERY_BACKUP_PATH`には保存済み完全バックアップのローカルパスを指定する。
+保存済み原本との比較が読むのは、2026-10-04〜07の計画原本4件とその目録（`storage/bucket-*-objects.json`）だけである。
+2026-12-26に10月の完全バックアップを削除した際、この4件と目録を内容を変えずに
+`artifacts/backups/operational/parity-baseline-20261007`へ取り出し、`.env`はそこを指す（利用者指示）。
+同じ日の計画原本が複数ある新しい完全バックアップを直接指定すると、06:55以降に発行された原本で比較が失敗する。
 ゲート、保存済み原本との比較、運用設定backup、3役割build、計算Job更新・実行、
 同じ制御imageでのforced/green各SET/read-backと60秒保持・元モード復元、制御Job更新、
 画面更新、公式07 DryRun、Drive backup、digest/ready revision検査の順に記録する。
@@ -165,6 +169,7 @@ running/unknownでは`-Stage verify`の読み取りだけを行い、applyを再
 受付日付は日跨ぎでも不変。翌日の予報起動前に当日計画がない場合は当日実績だけを表示し、前日の予測を転用しない。
 計画採用と重なった取込みは公開前後のcurrent-plan identity/source epoch不一致で停止する。
 DB保存後に停止した場合はactuals_savedと公開失敗を区別し、再取込みを自動実行しない。
+強制終了などで未解決のまま残った取込みは、900秒を過ぎると次の取込み(通常の30分周期または手動)が引き継げる（2026-12-26 利用者指示）。
 bootstrapとhistoryの近日日付は生成時刻が異なり得る。画面の既存bootstrap優先を維持し、
 古い保持範囲のsource revision不一致は、取込み開始時の履歴の作り直しを1回だけ行って解消する。
 作り直しに失敗した場合や直後に再び変わった場合は、実績を保存せずに停止する。

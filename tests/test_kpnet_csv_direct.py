@@ -3,6 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from app.kpnet import csv_direct
 from app.kpnet.csv_direct import _download_csv, _open_measure_page
 
 
@@ -84,3 +87,70 @@ def test_csv_download_uses_proven_provider_form_contract(tmp_path: Path) -> None
         "aggrType": "30分データ",
         "collectDate": "2026-09",
     }
+
+
+class _RetryHarness:
+    """初回と再試行の結果・所要時間を指定し、呼び出しを記録する。"""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, results: list[int], durations: list[float]) -> None:
+        self.now = 1000.0
+        self.results = list(results)
+        self.durations = list(durations)
+        self.deadlines: list[float | None] = []
+        self.sleeps: list[float] = []
+        monkeypatch.setattr(csv_direct.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(csv_direct.time, "sleep", self._sleep)
+        monkeypatch.setattr(csv_direct, "_run_csv_attempt", self._attempt)
+
+    def _sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def _attempt(self, *, deadline_monotonic: float | None = None) -> int:
+        self.deadlines.append(deadline_monotonic)
+        self.now += self.durations.pop(0)
+        return self.results.pop(0)
+
+
+def test_csv_workflow_success_runs_once_without_a_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _RetryHarness(monkeypatch, results=[0], durations=[6.0])
+
+    assert csv_direct.run_csv_workflow() == 0
+    # 初回は従来どおり期限なしで1回だけ動く。
+    assert harness.deadlines == [None]
+    assert harness.sleeps == []
+
+
+def test_csv_workflow_retries_once_after_an_early_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _RetryHarness(monkeypatch, results=[1, 0], durations=[5.0, 6.0])
+
+    assert csv_direct.run_csv_workflow() == 0
+    # 再試行だけが、呼び出し元の240秒より手前の期限を受け取る。
+    assert harness.deadlines == [None, 1000.0 + 210.0]
+    assert harness.sleeps == [10.0]
+
+
+def test_csv_workflow_gives_up_after_exactly_two_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _RetryHarness(monkeypatch, results=[1, 1], durations=[5.0, 5.0])
+
+    assert csv_direct.run_csv_workflow() == 1
+    assert len(harness.deadlines) == 2
+    assert harness.sleeps == [10.0]
+
+
+def test_csv_workflow_does_not_retry_when_too_little_time_remains(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 初回に150秒かかると、待ち10秒の後は50秒しか残らないので再試行しない。
+    harness = _RetryHarness(monkeypatch, results=[1], durations=[150.0])
+
+    assert csv_direct.run_csv_workflow() == 1
+    assert harness.deadlines == [None]
+    assert harness.sleeps == []
+
+
+def test_csv_retry_budget_stays_inside_the_callers_step_timeout() -> None:
+    root = Path(__file__).resolve().parents[1]
+    # 予測ジョブと実績取込みは、このCSV取得を240秒で打ち切る。
+    assert "timeout_seconds=240" in (root / "app/runtime/forecast_job.py").read_text(encoding="utf-8")
+    assert "timeout_seconds=240" in (root / "app/operations/actual_import.py").read_text(encoding="utf-8")
+    assert csv_direct._RETRY_DEADLINE_SECONDS < 240
+    assert csv_direct._RETRY_WAIT_SECONDS + csv_direct._RETRY_MIN_SECONDS < csv_direct._RETRY_DEADLINE_SECONDS

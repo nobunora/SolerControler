@@ -4,6 +4,15 @@
 
 ## 変更規則
 
+2026-12-26 利用者指示の修正: 解除されないロックで処理を止めないため、実績取込みの未解決ロックに期限を付ける。
+取込みworkerは900秒(Job上限600秒+余裕)を過ぎた未解決の`active`だけを引き継ぎ、画面は`busy`と、
+受付から20分を過ぎた既知の実行の待ちだけを解除する。下の2026-12-05の「不明保存」の保護はこの期限内で維持する。
+ブラウザ受付不明(`unknown`)のGET照合だけ・POST再送なし、解除時のPOST 0件、保存済み公開の再開条件は変更しない。
+`test_dashboard_actual_import.py`の`test_unresolved_lock_is_taken_over_only_after_the_job_limit`と
+`test_dashboard_actual_import.js`で期限前の拒否、期限後の引継ぎ、`unknown`の非解除を保護する。
+同日、`forecast_job.generate_forecast_plan`と`validate_current_billing_history`は変更していない。
+CSV取得のやり直しは保護領域の外(`app/kpnet/csv_direct.py`)に置き、履歴回復先行の順序は保持する。
+
 2026-12-06 利用者承認の時間境界修正: 通常の予測生成は06:45まで当日の復旧を許し、
 06:45以降は翌日を選ぶ。対象日は計算・採用・保存まで固定し、終了済みの夜を現在SOCから再計算しない。
 forecast_jobの履歴回復先行、原本SHA、plannerの採用後公開、夜間再予測拒否は保持する。

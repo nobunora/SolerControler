@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta, timezone as utc_timezone
 from pathlib import Path
 from typing import Any, cast
@@ -176,17 +178,42 @@ def weather_rows_from_daily(daily: object) -> list[dict[str, object]]:
     return rows
 
 
-def forecast_weather_row(forecast: dict[str, object]) -> dict[str, object]:
+def _recent_mean(rows: Iterable[Mapping[str, Any]], key: str, *, before: str, days: int = 7) -> float | None:
+    """対象日より前の直近days日について、有限な値の平均を返す。値がなければNone。"""
+    dated = sorted(
+        (str(row.get("date") or ""), value)
+        for row in rows
+        if (value := _optional_float(row.get(key))) is not None
+        and math.isfinite(value)
+        and str(row.get("date") or "") < before
+    )
+    values = [value for _, value in dated[-days:]]
+    return sum(values) / len(values) if values else None
+
+
+def forecast_weather_row(
+    forecast: dict[str, object], *, recent_rows: Iterable[Mapping[str, Any]] = (),
+) -> dict[str, object]:
     precipitation = _optional_float(forecast.get("precipitation_sum_mm"))
     if precipitation is None:
         # Fallback APIs can provide only probability; retain the existing weak rain signal.
         probability = _optional_float(forecast.get("precipitation_probability_mean"))
         precipitation = probability / 100.0 if probability is not None else 0.0
+    # 予報に気温・日照がないときは0.0℃・0時間と見なさず、直近7日の天気実績の平均で補う。
+    # 実績もないときだけ従来どおり0.0とし、計画作成は止めない。
+    target = str(forecast["date"])
+    recent = list(recent_rows)
+    temp = _optional_float(forecast.get("temp_c"))
+    if temp is None or not math.isfinite(temp):
+        temp = _recent_mean(recent, "temp", before=target)
+    sunshine = _optional_float(forecast.get("sun_hours"))
+    if sunshine is None or not math.isfinite(sunshine):
+        sunshine = _recent_mean(recent, "sunshine_hours", before=target)
     return {
         "date": forecast["date"],
-        "temp": _optional_float(forecast.get("temp_c")) or 0.0,
+        "temp": temp if temp is not None else 0.0,
         "weather_code": forecast.get("weather_code") if forecast.get("weather_code") is not None else "unknown",
-        "sunshine_hours": _optional_float(forecast.get("sun_hours")) or 0.0,
+        "sunshine_hours": sunshine if sunshine is not None else 0.0,
         "precipitation": precipitation,
     }
 

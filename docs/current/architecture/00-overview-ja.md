@@ -14,6 +14,16 @@
 | 夜間スロットを分ける理由 | [ADR 0002](adr/0002-night-slot-orchestration.md) |
 | 予測・計画・実機設定を分ける理由 | [ADR 0003](adr/0003-energy-plan-boundaries.md) |
 
+個別機能の契約と仕様:
+
+| 対象 | 文書 |
+| --- | --- |
+| 蓄電池の応答と時間別発電補正 | [EMPIRICAL_BATTERY_RESPONSE_JA.md](EMPIRICAL_BATTERY_RESPONSE_JA.md) |
+| 晴天日射量によるPV予測 | [pv_clear_ghi_new100/README.md](pv_clear_ghi_new100/README.md) |
+| 過去原本のPV再評価と学習 | [PV_BIAS_REFORECAST_IMPLEMENTATION_JA.md](PV_BIAS_REFORECAST_IMPLEMENTATION_JA.md) |
+| KP-NET実績の差分同期 | [仕様](KPNET_INCREMENTAL_MONITORING_SYNC_SPEC_JA.md)、[実装](KPNET_INCREMENTAL_MONITORING_SYNC_IMPLEMENTATION_JA.md)、[テスト](KPNET_INCREMENTAL_MONITORING_SYNC_TEST_SPEC_JA.md) |
+| ダッシュボードの自動取込みと差分照合 | [自動取込み](dashboard_auto_refresh_ja.md)、[差分照合](dashboard_incremental_revisions_ja.md) |
+
 ## システムの目的
 
 太陽光発電・消費・蓄電池の実績と予報を用いて、夜間充電量と蓄電池モードを毎日調整し、その結果を保存・可視化します。運用の時刻境界は23:00、03:00、07:00（JST）です。

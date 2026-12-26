@@ -78,6 +78,19 @@ For dashboard, API, reporting, history, and other user-facing read paths:
 - Run `python scripts/security_check.py` before committing or pushing production-operation changes. Confirm `.env` remains ignored and unstaged.
 - Lower-level scripts and direct cloud commands are for focused diagnosis only. Do not use them for a production mutation unless the canonical wrapper cannot perform the task; record the reason and preserve the same `.env`/secret-handling rules.
 
+## Local Keys and Credentials (Do Not Delete)
+
+- The Git-ignored keys and credentials below are in active use. Never delete, move, rename, regenerate, or "clean up" them, even when they look like old diagnostics or verification data: `.env`, everything under `artifacts/private/`, and everything under `artifacts/analysis/iphone_soc_proxy/` (certificates, private keys, VPN keys/config including the QR image, SOC API credentials).
+- A folder that contains `DO_NOT_DELETE.txt` is protected together with its whole subtree. Read the marker before any cleanup of `artifacts/`. `scripts/cleanup_artifacts.py` skips these folders (`app/backup/artifacts.py`); do not remove that exclusion.
+- They cannot be restored from Git. Keep their contents out of commands, tracked files, reports, and chat output.
+
+## Trouble Response
+
+- Before investigating a failure (weather forecast unavailable, KP-NET not responding, missing plan, SOC read failure, Firestore/GCS outage, and similar), changing failure handling, or answering whether the system continues or stops, read `docs/current/ops/TROUBLE_RESPONSE_JA.md`. It lists the current automatic reaction, effect, and recovery for each trouble.
+- When a change alters any reaction, retry count, or schedule listed there, update that document in the same change.
+- Do not add a lock, gate, or stop condition that has no automatic release, and do not stop a whole job for a minor or partial failure (user instruction, 2026-12-26). Prefer degrade-and-continue with a log line. Give every lock an expiry tied to a real bound such as the job timeout. A retry must leave the first attempt unchanged and fit inside the existing time limit. Stopping is justified only when continuing could write to the device twice or corrupt saved data; record that reason in the change.
+- This rule does not authorize editing a `HISTORICAL_FAILURE_LOCK` region; those still need explicit user approval.
+
 ## Subagents
 
 - Use subagents only when they reduce total work.

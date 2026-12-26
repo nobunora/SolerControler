@@ -4,6 +4,7 @@ import os
 
 import json
 import logging
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -80,8 +81,38 @@ def _download_csv(
     return path
 
 
+# 呼び出し元(予測ジョブ・実績取込み)はCSV取得を240秒で打ち切る。やり直しはその内側に収める。
+_RETRY_WAIT_SECONDS = 10.0
+_RETRY_DEADLINE_SECONDS = 210.0
+_RETRY_MIN_SECONDS = 60.0
+
+
 def run_csv_workflow() -> int:
-    """Run the read-only KP-NET CSV phase with durable artifacts and diagnostics."""
+    """Run the read-only KP-NET CSV phase; retry once when the first attempt fails early."""
+    started = time.monotonic()
+    result = _run_csv_attempt()
+    if result == 0:
+        return 0
+    # 一時的な通信失敗だけでその夜の計画作成を諦めないよう、時間が残るときだけ1回やり直す。
+    # 初回の動作と時間上限は変えない。CSV取得は読み取りだけで、機器の設定は変更しない。
+    deadline = started + _RETRY_DEADLINE_SECONDS
+    remaining = deadline - time.monotonic() - _RETRY_WAIT_SECONDS
+    if remaining < _RETRY_MIN_SECONDS:
+        LOGGER.warning("KP-NET CSV retry skipped: remaining_seconds=%.1f", remaining)
+        return result
+    LOGGER.warning(
+        "KP-NET CSV workflow failed; retrying once: wait_seconds=%.0f remaining_seconds=%.1f",
+        _RETRY_WAIT_SECONDS, remaining,
+    )
+    time.sleep(_RETRY_WAIT_SECONDS)
+    result = _run_csv_attempt(deadline_monotonic=deadline)
+    if result == 0:
+        LOGGER.warning("KP-NET CSV workflow recovered on retry")
+    return result
+
+
+def _run_csv_attempt(*, deadline_monotonic: float | None = None) -> int:
+    """Run one read-only CSV attempt with durable artifacts and diagnostics."""
     cfg = KpNetConfig.from_env()
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = cfg.artifacts_dir / run_id
@@ -89,7 +120,7 @@ def run_csv_workflow() -> int:
     plot_path = run_dir / "kpi_plot.png"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    client = KpNetClient(cfg)
+    client = KpNetClient(cfg, deadline_monotonic=deadline_monotonic)
     summary: dict[str, Any] = {
         "run_id": run_id,
         "workflow_mode": "csv",

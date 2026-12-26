@@ -244,7 +244,6 @@ async function verifyActualImportRecovery() {
     { status: "failed", actuals_saved: false },
     { status: "failed", actuals_saved: false, completed_at: "invalid" },
     { status: "failed", actuals_saved: false, completed_at: 0 },
-    { status: "busy" },
   ]) {
     const unknown = openPage(new Map([[storageKey, execution]]), [result]);
     await settle();
@@ -356,6 +355,69 @@ async function verifyActualImportRecovery() {
   assert.equal(autoFailed.postCount(), 2, "explicit manual recovery remains possible");
   assert.equal(autoFailed.navigations.length, 1);
   checks += 1;
+
+  // 断られた実行は待ちだけを解除し、再送はせず次の周期か次のクリックまで待つ。
+  const refused = openPage(new Map([[storageKey, execution]]), [{ status: "busy" }]);
+  await settle();
+  assert.equal(refused.button.disabled, false);
+  assert.equal(refused.storage.has(storageKey), false);
+  assert.equal(refused.postCount(), 0);
+  assert.match(refused.status.textContent, /別の取込みが実行中/);
+  checks += 1;
+
+  const refusedGroup = browserGroup();
+  const autoRefused = openPage(new Map(), [{ status: "busy" }, { status: "succeeded" }], 200, refusedGroup);
+  await autoRefused.advance(interval);
+  assert.equal(autoRefused.postCount(), 1, "releasing a refused execution sends nothing by itself");
+  assert.equal(autoRefused.button.disabled, false);
+  const refusedState = JSON.parse(refusedGroup.storage.get(scheduleKey));
+  assert.equal(refusedState.pending, null);
+  assert.equal(refusedState.paused, false, "a refusal does not pause the recurring import");
+  await autoRefused.advance(interval - 1);
+  assert.equal(autoRefused.postCount(), 1);
+  await autoRefused.advance(1);
+  assert.equal(autoRefused.postCount(), 2, "the next regular cycle imports again");
+  assert.equal(autoRefused.navigations.length, 1);
+  checks += 1;
+
+  const expiry = 20 * 60 * 1000;
+  for (const result of [{ status: "running" }, { status: "pending" },
+    { status: "failed", actuals_saved: null, completed_at: completedAt }]) {
+    for (const [age, released] of [[expiry, false], [expiry + 1, true]]) {
+      const group = browserGroup();
+      group.storage.set(scheduleKey, JSON.stringify({ nextAt: group.now + interval, pending: execution, pendingSince: group.now - age, paused: false }));
+      const page = openPage(new Map([[storageKey, execution]]), [result, { status: "succeeded" }], 200, group);
+      await settle();
+      assert.equal(page.polls().length, 1);
+      assert.equal(page.postCount(), 0, "reopening an unfinished import never submits by itself");
+      assert.equal(page.button.disabled, !released);
+      assert.equal(page.storage.has(storageKey), !released);
+      const state = JSON.parse(group.storage.get(scheduleKey));
+      assert.equal(state.pending, released ? null : execution);
+      assert.equal(state.paused, false);
+      if (released) {
+        assert.match(page.status.textContent, /新しい取込みを開始できます/);
+        page.button.listeners.click();
+        await settle();
+        assert.equal(page.postCount(), 1);
+        assert.equal(page.navigations.length, 1);
+      }
+      checks += 1;
+    }
+  }
+
+  for (const result of [{ status: "running" }, { status: "busy" }, { status: "failed", actuals_saved: null }]) {
+    const group = browserGroup();
+    group.storage.set(scheduleKey, JSON.stringify({ nextAt: group.now, pending: "unknown", pendingSince: group.now - expiry * 10, paused: false }));
+    const page = openPage(new Map([[storageKey, "unknown"]]), [result], 200, group);
+    page.button.listeners.click();
+    await settle();
+    await page.advance(interval);
+    assert.equal(page.postCount(), 0, "an old unknown submission is still never released or repeated");
+    assert.equal(page.storage.get(storageKey), "unknown");
+    assert.equal(JSON.parse(group.storage.get(scheduleKey)).pending, "unknown");
+    checks += 1;
+  }
 
   const dateGroup = browserGroup();
   dateGroup.now = Date.parse("2026-11-05T14:55:00Z");

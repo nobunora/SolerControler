@@ -481,6 +481,32 @@ def test_energy_model_csv_reader_rejects_missing_financial_fields(tmp_path: Path
         _read_rows([csv_path])
 
 
+def test_energy_model_csv_reader_skips_malformed_rows_and_keeps_the_rest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 不正な日時や数値が1行あっても、その行だけを飛ばして計画作成を続ける。
+    csv_path = tmp_path / "monitoring.csv"
+    csv_path.write_text(
+        "\n".join(
+            [
+                "年月日,時刻,発電電力量[kWh],消費電力量[kWh],売電電力量[kWh],買電電力量[kWh],充電電力量[kWh],放電電力量[kWh],蓄電残量(SOC)[%]",
+                "2026/07/19,12:00,1.2,2.5,0.3,1.6,0.1,0.2,40",
+                "2026/13/45,12:30,1.2,2.5,0.3,1.6,0.1,0.2,40",
+                "2026/07/19,13:00,1.2,2.5,0.3,abc,0.1,0.2,40",
+                "2026/07/19,13:30,1.2,2.5,0.3,1.7,0.1,0.2,--",
+                "2026/07/19,14:00,1.0,2.0,0.0,1.8,0.0,0.0,41",
+            ]
+        ),
+        encoding="utf-8-sig",
+    )
+
+    rows = _read_rows([csv_path])
+
+    assert [row["dt"].strftime("%H:%M") for row in rows] == ["12:00", "14:00"]
+    assert rows[1]["buy"] == pytest.approx(1.8)
+    assert "skipped malformed CSV rows count=3: monitoring.csv" in capsys.readouterr().out
+
+
 def test_monthly_buy_aggregate_uses_values_from_production_csv_reader(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
