@@ -188,3 +188,108 @@ def test_offline_restore_detects_duplicate_document_path(backup,module):
         stream.write(json.dumps(row)+'\n'+json.dumps(row)+'\n')
     import sqlite3
     with pytest.raises(sqlite3.IntegrityError):backup.verify_local_restore()
+
+
+OTHER_STAGES=['local','firestore','firestore_settings','configuration','secrets','drive','logs','registry']
+
+
+def fake_storage(backup,monkeypatch,*,objects,soft):
+    """GCSの一覧だけを差し替え、storage()本体は実物を動かす。"""
+    listings=[]
+    for name in OTHER_STAGES:monkeypatch.setattr(backup,name,lambda:{})
+    def items(url,key,params=None,**kwargs):
+        if '/b?project=' in url:
+            listings.append('buckets');return [{'name':'private-bucket'}]
+        return [dict(row) for row in (soft if 'softDeleted' in params else objects)]
+    def download(url,path,**kwargs):
+        path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'live')
+    monkeypatch.setattr(backup,'items',items);monkeypatch.setattr(backup,'download',download)
+    monkeypatch.setattr(backup,'optional',lambda *a,**k:{})
+    return listings
+
+
+LIVE={'name':'private-plan.json','generation':'2','md5Hash':'live','size':'4'}
+OLDER={'name':'private-plan.json','generation':'1','md5Hash':'older','size':'4'}
+ORPHAN={'name':'private-temporary.txt','generation':'1','md5Hash':'orphan','size':'4'}
+
+
+def test_unreadable_soft_deleted_generation_is_a_note_and_backup_is_complete(backup,monkeypatch,capsys):
+    same_content={**LIVE,'name':'private-copy.json'}
+    fake_storage(backup,monkeypatch,objects=[LIVE],soft=[OLDER,same_content])
+    assert backup.run()==0
+    assert backup.manifest['status']=='complete' and backup.manifest['gaps']==[]
+    assert backup.manifest['stages']['storage']['status']=='success'
+    [note]=backup.manifest['notes']
+    assert (note['category'],note['stage'],note['live_version_exists'])==('soft_deleted_object','storage',True)
+    summary=json.loads((backup.output/'summary.safe.json').read_bytes())
+    assert summary['notes']=={'soft_deleted_objects':1,'soft_deleted_without_live_version':0}
+    assert 'WARNING' not in capsys.readouterr().out
+
+
+def test_soft_deleted_names_without_live_version_warn_without_changing_status(backup,monkeypatch,capsys):
+    # バージョニングで残った旧世代は現行版ではない。
+    noncurrent={**ORPHAN,'name':'private-versioned.txt','md5Hash':'noncurrent','timeDeleted':'2026-01-01T00:00:00Z'}
+    versioned={**ORPHAN,'name':'private-versioned.txt','generation':'0'}
+    fake_storage(backup,monkeypatch,objects=[LIVE,noncurrent],soft=[OLDER,ORPHAN,versioned])
+    assert backup.run()==0
+    assert [note['live_version_exists'] for note in backup.manifest['notes']]==[True,False,False]
+    output=capsys.readouterr().out
+    assert [line for line in output.splitlines() if 'WARNING' in line]==[
+        'WARNING: soft-deleted objects with no live version were not captured; count 2']
+    summary=(backup.output/'summary.safe.json').read_text(encoding='utf-8')
+    assert json.loads(summary)['notes']=={'soft_deleted_objects':3,'soft_deleted_without_live_version':2}
+    for text in [output,summary]:
+        assert 'private-' not in text
+        assert not any(note['object_hash'] in text for note in backup.manifest['notes'])
+
+
+def test_other_storage_gap_still_makes_backup_incomplete(backup,monkeypatch):
+    fake_storage(backup,monkeypatch,objects=[LIVE],soft=[OLDER])
+    def optional(category,url,**kwargs):
+        backup.manifest['gaps'].append({'category':category,'reason':'HTTP 403 read failed'});return {}
+    monkeypatch.setattr(backup,'optional',optional)
+    assert backup.run()==2
+    assert backup.manifest['status']=='incomplete'
+    assert backup.manifest['stages']['storage']['status']=='partial'
+    assert [gap['category'] for gap in backup.manifest['gaps']]==['storage_iam']
+    assert len(backup.manifest['notes'])==1
+
+
+def test_resume_moves_legacy_soft_deleted_gaps_to_notes_then_skips_storage(backup,module,monkeypatch):
+    legacy=backup.manifest
+    del legacy['notes']
+    # stageの有無どちらの旧記録も、手作業なしで解消される。
+    legacy['gaps']=[{'category':'soft_deleted_object','reason':'old','stage':'storage'},{'category':'soft_deleted_object','reason':'old'}]
+    legacy['stages']['storage']={'status':'partial','result':{},'files':{}}
+    backup.save()
+    resumed=module.Backup(backup.output)
+    listings=fake_storage(resumed,monkeypatch,objects=[LIVE],soft=[OLDER])
+    assert resumed.run()==0
+    assert resumed.manifest['gaps']==[] and len(resumed.manifest['notes'])==1
+    assert listings==['buckets']
+    again=module.Backup(backup.output)
+    listings=fake_storage(again,monkeypatch,objects=[LIVE],soft=[OLDER])
+    assert again.run()==0
+    assert listings==[] and len(again.manifest['notes'])==1
+
+
+def test_redone_storage_stage_does_not_duplicate_notes(backup,monkeypatch):
+    fake_storage(backup,monkeypatch,objects=[LIVE],soft=[OLDER])
+    assert backup.run()==0
+    backup.manifest['stages']['storage']['status']='failed'
+    assert backup.run()==0
+    assert len(backup.manifest['notes'])==1
+
+
+@pytest.mark.parametrize(('gaps','expected'),[([],0),([{'category':'drive_archive','reason':'test gap'}],2)])
+def test_verify_only_reports_notes_but_judges_by_gaps(backup,module,monkeypatch,capsys,gaps,expected):
+    fake_storage(backup,monkeypatch,objects=[LIVE],soft=[OLDER,ORPHAN])
+    def drive():
+        backup.manifest['gaps'].extend(gaps);return {}
+    monkeypatch.setattr(backup,'drive',drive)
+    assert backup.run()==expected
+    capsys.readouterr()
+    monkeypatch.setattr('sys.argv',['backup','--output',str(backup.output),'--verify-only'])
+    assert module.main()==expected
+    result=json.loads(capsys.readouterr().out)
+    assert (result['gaps'],result['notes'])==(len(gaps),2)

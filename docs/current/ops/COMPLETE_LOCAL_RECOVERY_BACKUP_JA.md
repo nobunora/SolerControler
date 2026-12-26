@@ -20,7 +20,11 @@ pwsh -NoProfile -File scripts/backup_operational_state_from_env.ps1 -Complete -R
 
 日時によるデータの切り捨てはしない。Firestoreは一つのreadTimeで取得し、存在しない親文書の下のサブコレクションも走査する。全サービスが同一時点の原子的スナップショットになるわけではない。取得時間帯はmanifestに残す。
 
-`summary.safe.json` と `manifest.private.json` の `status=complete`、`gaps=[]` が完全取得の条件。権限不足・API制約・読取不能なsoft delete/無効な秘密値バージョン・未取得のページがあれば完全と報告しない。部分取得のステージは `partial` とし、再開時に不足を再確認する。稼働設定が参照するダイジェストも取得対象とし、レジストリから消えたイメージは不足として記録する。既に完全削除されてリモートにもバックアップにもない過去データは回復できない。
+`summary.safe.json` と `manifest.private.json` の `status=complete`、`gaps=[]` が完全取得の条件。権限不足・API制約・無効化されて読めない秘密値バージョン・未取得のページがあれば完全と報告しない。部分取得のステージは `partial` とし、再開時に不足を再確認する。稼働設定が参照するダイジェストも取得対象とし、レジストリから消えたイメージは不足として記録する。既に完全削除されてリモートにもバックアップにもない過去データは回復できない。
+
+例外は、GCSで上書き・削除された古い世代（soft delete）だけである。バケットは上書き・削除されたオブジェクトを7日間保持するため、一覧には毎回現れるが、中身はリモートで復元（書き込み）しない限り読めない。同じ内容の読取可能な世代が見つからないものは、不足（`gaps`）ではなく参考情報として `manifest.private.json` の `notes` に記録し、`status` と終了コードには影響させない。同じ名前の現行版がないものは中身がバックアップに含まれないので、件数を `WARNING` として表示し、`summary.safe.json` の `notes.soft_deleted_without_live_version` にも残す。必要なファイルが消えていないかはこの件数で気付き、7日以内に確認する。それ以外の種類の不足は、これまでどおり1件でもあれば `incomplete` とする。
+
+旧版で作成した、soft deleteが `gaps` に入っているバックアップは、`-ResumePath` で再開するとGCSの取得を一度だけやり直し、`notes` へ移る。手作業でmanifestを編集しない。
 
 ## オフライン検証
 
