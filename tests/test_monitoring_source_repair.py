@@ -253,3 +253,30 @@ def test_csv_duplicates_do_not_inflate_persisted_sample_count_or_energy(
     assert metrics["actual_load_kwh"] == float(expected * 2)
     assert len(client.data["monitoring_samples"]) == expected
     assert (f"{DAY}T12:00:00" in client.data["monitoring_samples"]) == (not conflict)
+
+
+def test_retry_after_a_partial_database_step_does_not_duplicate_saved_rows(
+    tmp_path: Path, workflow_fixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """予測ジョブはDB更新を1回だけやり直す。実績の保存後に失敗しても、2回目が値を増やしたり変えたりしない。"""
+    client, ingest, _cost_calls, _refresh = workflow_fixture
+    run = _run_dir(tmp_path, "csv-partial", _day_rows())
+    failures = [RuntimeError("derived calculation failed")]
+
+    def hit_rates(*_args, **_kwargs):
+        if failures:
+            raise failures.pop()
+
+    monkeypatch.setattr(firestore_ops, "recalc_model_hit_rates", hit_rates)
+    with pytest.raises(RuntimeError, match="derived calculation failed"):
+        ingest(run)
+    saved = {ts: dict(row) for ts, row in client.data["monitoring_samples"].items()}
+    daily = {key: value for key, value in client.data["dashboard_daily_metrics"][DAY].items() if key != "updated_at"}
+    assert len(saved) == 48
+    client.writes.clear()
+
+    ingest(run, now="2026-09-20T07:01:00Z")
+
+    assert client.data["monitoring_samples"] == saved
+    assert not [write for write in client.writes if write[0] == "monitoring_samples"]
+    assert {key: value for key, value in client.data["dashboard_daily_metrics"][DAY].items() if key != "updated_at"} == daily

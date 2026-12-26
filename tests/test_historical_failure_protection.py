@@ -37,3 +37,15 @@ def test_retired_architecture_document_points_only_to_current_independent_slot_c
     assert "app/runtime/night_soc_time_contract.py" in protection
     for retired_directive in ("NIGHT_SOC_MANUAL_OPERATION", "ADJUST03_MIN_TARGET_SOC_PERCENT", "LEASE_ACQUIRED"):
         assert retired_directive not in doc
+
+
+def test_forecast_step_retry_keeps_the_recovery_first_lock_and_its_record() -> None:
+    source = (ROOT / "app/runtime/forecast_job.py").read_text(encoding="utf-8")
+    protection = (ROOT / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")
+    lock = source[source.index("HISTORICAL_FAILURE_LOCK: recover prior saved forecasts"):]
+    assert "a successful new day must not leave yesterday missing" in lock
+    assert "2026-12-26 user-approved" in lock
+    steps = ("recover_missing_forecast_snapshots(", '"kpnet_main.py"', '"db_pipeline_main.py"', '"energy_model_main.py"')
+    positions = [lock.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert "2026-12-26 利用者承認の修正(予測ジョブのやり直し)" in protection

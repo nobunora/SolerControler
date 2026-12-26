@@ -10,8 +10,18 @@
 ブラウザ受付不明(`unknown`)のGET照合だけ・POST再送なし、解除時のPOST 0件、保存済み公開の再開条件は変更しない。
 `test_dashboard_actual_import.py`の`test_unresolved_lock_is_taken_over_only_after_the_job_limit`と
 `test_dashboard_actual_import.js`で期限前の拒否、期限後の引継ぎ、`unknown`の非解除を保護する。
-同日、`forecast_job.generate_forecast_plan`と`validate_current_billing_history`は変更していない。
+同日、`validate_current_billing_history`は変更していない。
 CSV取得のやり直しは保護領域の外(`app/kpnet/csv_direct.py`)に置き、履歴回復先行の順序は保持する。
+
+2026-12-26 利用者承認の修正(予測ジョブのやり直し): `forecast_job.generate_forecast_plan`は、DB更新と計算が
+早く失敗した場合だけ、それぞれ1回やり直す。初回のコマンド・環境・240秒の上限は変えない。
+時間切れはやり直さない。ジョブ開始からの経過時間で判定し、600秒から起動待ちと公開の120秒、待機10秒
+(DB更新では計算の60秒も)を除いて240秒残る場合だけ行う。2回とも失敗なら最初の失敗でジョブを終える。
+2回目が安全な根拠: 実績・日次集計・天気・料金はキー指定の上書き、PV台帳とPV校正値は世代照合つき、
+計算の出力は未公開の専用ファイルで、計画の公開は呼出し元が1回だけ行う。機器への書込みはない。
+引き続き保護するもの: 履歴回復→CSV→DB更新→計算の順序、計画の公開と採用の契約、CSV取得にやり直しを重ねないこと。
+`test_forecast_job.py`、`test_recovery_precedes_actual_refresh_and_current_publication`、
+`test_retry_after_a_partial_database_step_does_not_duplicate_saved_rows`で保護する。
 
 2026-12-06 利用者承認の時間境界修正: 通常の予測生成は06:45まで当日の復旧を許し、
 06:45以降は翌日を選ぶ。対象日は計算・採用・保存まで固定し、終了済みの夜を現在SOCから再計算しない。
