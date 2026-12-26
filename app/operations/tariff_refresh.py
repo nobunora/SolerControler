@@ -1,4 +1,4 @@
-"""スプレッドシートのTEPCO請求明細から、請求月ごとに1回、最新単価を取り込む。"""
+"""スプレッドシートのTEPCO請求明細から最新単価を取り込む。読めないときは最後に読めた単価を使う。"""
 
 from __future__ import annotations
 
@@ -135,39 +135,49 @@ def _log(event: str, **details: Any) -> None:
     print(json.dumps({"event": event, **details}, ensure_ascii=False), flush=True)
 
 
-def activate_electricity_tariff(client: Any, *, now: datetime | None = None) -> TariffSchedule:
-    """このプロセスと子プロセスで、取り込み済みの最新単価を使う。
+def _log_failure(event: str, error: Exception, schedule: TariffSchedule) -> None:
+    _log(event, reason_code=type(error).__name__, detail=str(error)[:200], kept_effective_from=schedule[-1].effective_from)
 
-    シートを読むのは直近の確定請求を取り込むまでなので、通常は月1回の確認で済む。
-    失敗時は前回の単価を使い続け、単価の確認で夜間充電を止めない。
+
+def activate_electricity_tariff(client: Any, *, now: datetime | None = None) -> TariffSchedule:
+    """このプロセスと子プロセスで、シートの最新単価を使う。
+
+    シートを読めたときは必ずシートの値を使う。読めない、または値が不正なときは、
+    最後に読めた単価を使い続け、単価の確認で夜間充電や実績の取り込みを止めない。
     """
     if os.getenv(TARIFF_SCHEDULE_ENV, "").strip():
         return current_tariff_schedule()
     today = (now or datetime.now(ZoneInfo("Asia/Tokyo"))).astimezone(ZoneInfo("Asia/Tokyo")).date()
     expected_bill = (billing_period_for_target(today)[0] - timedelta(days=1)).strftime("%Y-%m")
+    document = client.collection("electricity_tariff").document("current")
     schedule = current_tariff_schedule()
+    saved: dict[str, Any] = {}
+    saved_was_read = False
     try:
-        document = client.collection("electricity_tariff").document("current")
         saved = document.get(timeout=4, retry=None).to_dict() or {}
+        saved_was_read = True
         if saved:
             schedule = schedule_from_rows(saved["periods"])
-        if str(saved.get("latest_bill_month") or "") < expected_bill:
-            adopted, latest_bill = schedule_from_bill_details(_read_sheet())
-            if latest_bill < str(saved.get("latest_bill_month") or ""):
-                raise ValueError("tariff sheet lost bills that were already adopted")
-            if adopted != schedule or latest_bill != saved.get("latest_bill_month"):
-                document.set({
-                    "periods": schedule_to_rows(adopted), "latest_bill_month": latest_bill,
-                    "adopted_at": datetime.now(ZoneInfo("UTC")).isoformat(),
-                }, timeout=4, retry=None)
-            if adopted[-1] != schedule[-1]:
-                _log("electricity_tariff_changed", before=schedule_to_rows(schedule)[-1], after=schedule_to_rows(adopted)[-1])
-            schedule = adopted
-            _log("electricity_tariff_checked", latest_bill_month=latest_bill, expected_bill_month=expected_bill,
-                 status="confirmed" if latest_bill >= expected_bill else "bill_pending",
-                 unconfirmed=list(schedule[-1].unconfirmed))
     except Exception as error:
-        _log("electricity_tariff_check_failed", reason_code=type(error).__name__, detail=str(error)[:200],
-             kept_effective_from=schedule[-1].effective_from)
+        _log_failure("electricity_tariff_saved_prices_unavailable", error, schedule)
+    try:
+        adopted, latest_bill = schedule_from_bill_details(_read_sheet())
+        if latest_bill < str(saved.get("latest_bill_month") or ""):
+            raise ValueError("tariff sheet lost bills that were already adopted")
+        if adopted[-1] != schedule[-1]:
+            _log("electricity_tariff_changed", before=schedule_to_rows(schedule)[-1], after=schedule_to_rows(adopted)[-1])
+        changed = adopted != schedule or latest_bill != saved.get("latest_bill_month")
+        schedule = adopted
+        _log("electricity_tariff_checked", latest_bill_month=latest_bill, expected_bill_month=expected_bill,
+             status="confirmed" if latest_bill >= expected_bill else "bill_pending",
+             unconfirmed=list(schedule[-1].unconfirmed))
+        # 保存値を読めなかったときは、内容を確認できないまま上書きしない。
+        if changed and saved_was_read:
+            document.set({
+                "periods": schedule_to_rows(adopted), "latest_bill_month": latest_bill,
+                "adopted_at": datetime.now(ZoneInfo("UTC")).isoformat(),
+            }, timeout=4, retry=None)
+    except Exception as error:
+        _log_failure("electricity_tariff_check_failed", error, schedule)
     os.environ[TARIFF_SCHEDULE_ENV] = json.dumps(schedule_to_rows(schedule))
     return schedule

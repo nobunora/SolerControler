@@ -178,7 +178,7 @@ python kpnet_main.py
 - `NIGHT8_DAY_END_HHMM=23:00`
 - `NIGHT8_DAY_TIER1_UPPER_KWH=90`
 - `NIGHT8_DAY_TIER2_UPPER_KWH=230`
-- 昼間・夜間の電力量単価は環境変数ではなく、適用開始日つきの料金表（`app/configuration/electricity_tariff.py`）で管理。請求月ごとに1回、スプレッドシートの `TEPCO_月次料金明細` を確認し、変更があれば自動で反映（Firestore `electricity_tariff/current` に保存）
+- 昼間・夜間の電力量単価は環境変数ではなく、適用開始日つきの料金表（`app/configuration/electricity_tariff.py`）で管理。予測生成と実績取り込みのたびにスプレッドシートの `TEPCO_月次料金明細` を読み、読めたときは必ずその値を使う。読めないときは最後に読めた値（Firestore `electricity_tariff/current` に保存）を使う
 - `SOC_EXPORT_CONTRACT_STATUS=inactive`（売電契約状態。`active|inactive|unknown` を明示）
 - `SOC_EXPORT_VALUE_MODE=neutral`（売電未開始・売電収入0円のため、売電を収入にもペナルティにも算入しない）
 - `SOC_SELL_REVENUE_YEN_PER_KWH=0`（`active + revenue` の場合は正の契約単価が必須）

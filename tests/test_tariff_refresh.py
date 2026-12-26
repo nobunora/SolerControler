@@ -115,16 +115,32 @@ def test_new_price_is_adopted_for_this_process_and_its_children(monkeypatch, cap
     assert "electricity_tariff_changed" in output and '"status": "confirmed"' in output
 
 
-def test_adopted_bill_is_not_read_again_until_the_next_one_is_due(monkeypatch) -> None:
+def test_readable_sheet_always_wins_over_the_saved_prices(monkeypatch) -> None:
+    # 今月の請求を取り込んだ後にシートの単価が訂正されても、次の実行で反映する。
     client = _Client({"periods": tariff.schedule_to_rows(tariff.BUNDLED_TARIFF_SCHEDULE), "latest_bill_month": "2026-12"})
-    monkeypatch.setattr(tariff_refresh, "_read_sheet", lambda: pytest.fail("already confirmed this month"))
+    corrected = _bill("2026-12", {**NEW, "・夜間時間": 28.95})
+    monkeypatch.setattr(tariff_refresh, "_read_sheet", lambda: [*SHEET, *corrected])
     tariff_refresh.activate_electricity_tariff(client, now=AFTER_BILL)
-    assert client.writes == [] and tariff.rates_on("2026-12-25").night_yen == 28.90
-    reads: list[int] = []
-    monkeypatch.setattr(tariff_refresh, "_read_sheet", lambda: reads.append(1) or [*SHEET, *_bill("2026-12", NEW)])
+    assert tariff.rates_on("2026-12-25").night_yen == 28.95
+    assert client.writes[0]["periods"][-1]["night_yen"] == 28.95
+
+    # 同じ内容なら保存し直さない。
     monkeypatch.setenv(tariff.TARIFF_SCHEDULE_ENV, "")
-    tariff_refresh.activate_electricity_tariff(client, now=datetime(2027, 1, 15, 1, 30, tzinfo=ZoneInfo("Asia/Tokyo")))
-    assert reads == [1]
+    tariff_refresh.activate_electricity_tariff(client, now=AFTER_BILL)
+    assert len(client.writes) == 1 and tariff.rates_on("2026-12-25").night_yen == 28.95
+
+
+@pytest.mark.parametrize("failing", ["get", "set"])
+def test_sheet_prices_are_used_even_when_the_saved_copy_is_unavailable(monkeypatch, capsys, failing) -> None:
+    def unavailable(*_args, **_kwargs):
+        raise TimeoutError("firestore")
+
+    client = _Client()
+    monkeypatch.setattr(client, failing, unavailable)
+    monkeypatch.setattr(tariff_refresh, "_read_sheet", lambda: [*SHEET, *_bill("2026-12", {**NEW, "・夜間時間": 29.50})])
+    tariff_refresh.activate_electricity_tariff(client, now=AFTER_BILL)
+    assert tariff.rates_on("2026-12-25").night_yen == 29.50
+    assert client.writes == [] and "TimeoutError" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("sheet", [TimeoutError("sheet"), [*SHEET, *_bill("2026-12", {"・夜間時間": 289.0})]])

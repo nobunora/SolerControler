@@ -215,6 +215,7 @@ sigma bucket に分けて期待値計算します。履歴が不足する場合�
 `PV_FORECAST_ERROR_RATIO_MEAN` と `PV_FORECAST_ERROR_RATIO_STD` を使います。
 
 買電単価は調整値ではなく、`app/configuration/electricity_tariff.py` の料金表から計画対象日の単価を使います。
+料金表はスプレッドシートのTEPCO請求明細を読めたときは必ずその値になり、読めないときは最後に読めた値を使います。
 
 主な調整値:
 
