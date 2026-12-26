@@ -46,6 +46,7 @@
 | 時刻(JST) | ジョブ | 役割 | 失敗時の自動再試行 | 時間上限 |
 | --- | --- | --- | --- | --- |
 | 23:00 | `solar-battery-23` | 待機モードへ変更 | 1回 | 1800秒 |
+| 01:10 | `solar-drive-backup` | 運用データのバックアップをGoogle Driveへ保存。充電制御とは独立 | 0回 | 1800秒 |
 | 01:30 | `solar-forecast-daily` | CSV取得、DB更新、予測、計画の公開 | **0回**(CSV取得、DB更新、計算は実行内で各1回) | 600秒 |
 | 02:00 | `solar-battery-03`(名前は03) | 計画を読み、強制充電とSOC監視 | 3回(各回300秒待ってから) | 17700秒 |
 | 06:45 | 予定名 `solar-charge-deadline`(実行されるのは `solar-battery-03`) | 監視とは独立に待機を指示 | 起動の再送は0回。起動後は最大3回、待たずに再試行 | 同上 |
@@ -174,6 +175,8 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | 同: 01:30 | 計画がない。5章のとおり | 充電なし |
 | 同: 02:00 | 充電しない | 充電なし |
 | 同: 07:00 | 待機のまま日中になる | **手動対応が必要** |
+| 同: 01:10(Driveバックアップ) | バックアップが作られない。充電制御、予測、画面には影響しない | 継続 |
+| Driveバックアップが実行中に失敗 | 自動のやり直しはない。前回までのバックアップは残り、次の01:10に再度実行する | 継続 |
 
 根拠: [operations/workflow.py](../../../app/operations/workflow.py)、[command_adapter.py](../../../app/runtime/command_adapter.py)、
 [clear_ghi_update.py](../../../app/energy_plan/clear_ghi_update.py)、[tariff_refresh.py](../../../app/operations/tariff_refresh.py)、
@@ -213,6 +216,7 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | DB更新・計算をやり直したか知りたい | `solar-forecast-daily` のログ `forecast_step_retry` の `status` | `recovered` は対応不要。`failed` と `skipped_time_budget` は予測ジョブを再実行 |
 | 計画原本や詳細の復元 | - | [PLAN_SNAPSHOT_RECOVERY_JA.md](PLAN_SNAPSHOT_RECOVERY_JA.md) |
 | KP-NET障害の検証 | - | [KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md](KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md) |
+| Driveのバックアップが新しくならない | 予定 `solar-drive-backup-daily` の最終結果と、`solar-drive-backup` の実行一覧。結果が権限エラー(状態コード7)で実行が1件もなければ、起動権限の欠落 | [repair_drive_backup_scheduler_access_from_env.ps1](../../../scripts/repair_drive_backup_scheduler_access_from_env.ps1) を `-ValidateOnly` で実行して確認し、欠落していれば同じスクリプトで修復する(本番の変更なので承認が必要)。急ぐ場合は [run_drive_backup_cloud_from_env.ps1](../../../scripts/run_drive_backup_cloud_from_env.ps1) |
 
 `stop_reason` の意味: `target_reached` 目標到達、`monitor_cutoff` 06:45の期限、`soc_unavailable` 3回連続で取得不可、
 `initial_soc_unavailable` 開始前に取得不可、`forced_failure` 充電開始の失敗、`standby_failure` 待機への変更失敗、
@@ -228,6 +232,8 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
    先に、02:00のジョブが動作中でないことと、KP-NETの現在のモードを確認する。
 
 ## 9. 未確認事項
+
+- Driveバックアップの定時実行は、2026-12-26の時点で権限エラーにより失敗し、実行が1件も残っていなかった。同日に起動権限を付与したが、定時実行の成功はまだ確認していない。
 
 - 家庭側の停電・インターネット断。SOCが更新されず、4.2の「古い値」として扱われると推定されるが、試験していない。
 - KP-NETが実際にエラー画面や重複行を返すか。4.1の反応はコードから確定したもので、発生例は確認していない。

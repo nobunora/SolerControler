@@ -443,6 +443,24 @@ def test_forecast_scheduler_access_repair_is_scoped_and_verifiable() -> None:
     assert "solar-battery-07" not in script
 
 
+def test_drive_backup_scheduler_access_repair_is_scoped_and_verifiable() -> None:
+    script = (ROOT / "scripts" / "repair_drive_backup_scheduler_access_from_env.ps1").read_text(
+        encoding="utf-8"
+    )
+
+    assert "Import-ProductionEnv" in script
+    assert "solar-drive-backup-daily" in script
+    assert "solar-drive-backup" in script
+    assert "roles/run.invoker" in script
+    assert "[switch]$ValidateOnly" in script
+    assert "get-iam-policy" in script
+    assert "add-iam-policy-binding" in script
+    # 予定の呼び出し先が別のジョブなら、権限を付ける前に止める。
+    assert script.index("does not target the Drive backup job") < script.index("add-iam-policy-binding")
+    for other in ("solar-battery-23", "solar-battery-03", "solar-battery-07", "solar-forecast-daily"):
+        assert other not in script
+
+
 def test_production_deploy_skips_duplicate_legacy_capacity_subprocess() -> None:
     script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
         encoding="utf-8"

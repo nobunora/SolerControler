@@ -57,6 +57,8 @@ class Backup:
         else:
             self.manifest = {'schema_version':1, 'project':self.project, 'started_at':datetime.now(timezone.utc).isoformat(),
                              'remote_writes':0, 'stages':{}, 'gaps':[], 'files':{}}
+        # 旧形式のmanifestには参考情報の一覧がない。
+        self.manifest.setdefault('notes',[])
         self.save()
 
     def seed_immutable_files(self, source: Path) -> None:
@@ -219,6 +221,8 @@ class Backup:
             self.write(f'storage/bucket-{i}-soft-deleted.json',soft)
             soft_count+=len(soft)
             available_by_md5={}
+            # timeDeletedがある世代は旧世代なので、現行版として数えない。
+            live_names={item['name'] for item in objects if not item.get('timeDeleted')}
             for item in objects:
                 identity=hashlib.sha256((name+'/'+item['name']+'/'+item['generation']).encode()).hexdigest()
                 target=self.output/f'storage/objects/{identity}'
@@ -232,7 +236,9 @@ class Backup:
                     item['local_file']=content;item['content_status']='identical_to_readable_generation'
                 else:
                     item['content_status']='requires_remote_restore_before_download'
-                    self.manifest['gaps'].append({'category':'soft_deleted_object','reason':'Provider does not permit reading soft-deleted content without a remote restore','bucket_index':i,'object_hash':hashlib.sha256(item['name'].encode()).hexdigest()})
+                    # 復元（書き込み）なしでは決して読めないため、不足ではなく参考情報として残す。
+                    self.manifest['notes'].append({'category':'soft_deleted_object','stage':'storage','live_version_exists':item['name'] in live_names,
+                                                   'reason':'Provider does not permit reading soft-deleted content without a remote restore','bucket_index':i,'object_hash':hashlib.sha256(item['name'].encode()).hexdigest()})
             self.write(f'storage/bucket-{i}-objects.json',objects)
             self.write(f'storage/bucket-{i}-soft-deleted.json',soft)
             print('Storage bucket copied; objects',len(objects),'soft-deleted',len(soft),flush=True)
@@ -552,6 +558,7 @@ class Backup:
                         raise ReadFailure('Resume checkpoint checksum mismatch')
                 continue
             self.manifest['gaps']=[gap for gap in self.manifest['gaps'] if not relevant(gap)]
+            self.manifest['notes']=[note for note in self.manifest['notes'] if note['stage']!=name]
             gap_start=len(self.manifest['gaps'])
             self.manifest['stages'][name]={'status':'running'};self.save()
             print('Backup stage:',name,flush=True)
@@ -573,8 +580,13 @@ class Backup:
         self.manifest['files']={str(p.relative_to(self.output)):{'bytes':p.stat().st_size,'sha256':sha256(p)} for p in self.output.rglob('*') if p.is_file() and p not in [self.manifest_path,self.output/'summary.safe.json'] and p.suffix!='.partial'}
         self.manifest['status']='complete' if not self.manifest['gaps'] else 'incomplete'
         self.manifest['finished_at']=datetime.now(timezone.utc).isoformat();self.save()
+        soft_notes=[note for note in self.manifest['notes'] if note['category']=='soft_deleted_object']
+        without_live=sum(not note['live_version_exists'] for note in soft_notes)
+        if without_live:
+            print('WARNING: soft-deleted objects with no live version were not captured; count',without_live,flush=True)
         summary={'status':self.manifest['status'],'remote_writes':self.manifest.get('remote_writes',0),'files':len(self.manifest['files']),
                  'bytes':sum(v['bytes'] for v in self.manifest['files'].values()),
+                 'notes':{'soft_deleted_objects':len(soft_notes),'soft_deleted_without_live_version':without_live},
                  'gaps':self.manifest['gaps'],'stages':{k:{kk:vv for kk,vv in v.get('result',{}).items() if kk!='source_revision'} for k,v in self.manifest['stages'].items()}}
         self.write('summary.safe.json',summary)
         print(json.dumps(summary,ensure_ascii=True),flush=True)
@@ -594,6 +606,7 @@ def main() -> int:
         verification=local.verify_local_restore()
         verification['status']=manifest['status']
         verification['gaps']=len(manifest['gaps'])
+        verification['notes']=len(manifest.get('notes',[]))
         print(json.dumps(verification))
         return 0 if manifest['status']=='complete' else 2
     backup=Backup(args.output,recover_required_images=args.recover_required_images)

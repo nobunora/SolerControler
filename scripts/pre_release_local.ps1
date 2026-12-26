@@ -91,6 +91,9 @@ if ($LASTEXITCODE -ne 0) { throw "dashboard hourly SOC display regression failed
 node .\tests\test_dashboard_model_display.js
 if ($LASTEXITCODE -ne 0) { throw "dashboard PV model display regression failed" }
 
+node .\tests\test_dashboard_axis_ranges.js
+if ($LASTEXITCODE -ne 0) { throw "dashboard axis range regression failed" }
+
 python .\scripts\security_check.py
 if ($LASTEXITCODE -ne 0) { throw "security_check failed" }
 
