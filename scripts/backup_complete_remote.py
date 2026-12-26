@@ -41,6 +41,12 @@ def sha256(path: Path) -> str:
     return value.hexdigest()
 
 
+def _drive_md5(item: dict[str, Any]) -> str | None:
+    """Driveの16進MD5を、downloadが照合に使うbase64(GCSと同じ形式)へ変換する。"""
+    value = item.get('md5Checksum')
+    return base64.b64encode(bytes.fromhex(value)).decode() if value else None
+
+
 class Backup:
     def __init__(self, output: Path, *, recover_required_images: bool=False) -> None:
         self.recover_required_images=recover_required_images
@@ -479,7 +485,7 @@ class Backup:
                             if item['mimeType'].startswith('application/vnd.google-apps.'):
                                 self.manifest['gaps'].append({'category':'drive_native_file','reason':'Native export required'});continue
                             target=self.output/'drive/files'/item['id']
-                            self.download('https://www.googleapis.com/drive/v3/files/'+item['id'],target,params={'alt':'media','supportsAllDrives':'true'},headers={'Accept-Encoding':'identity'},md5=item.get('md5Checksum'))
+                            self.download('https://www.googleapis.com/drive/v3/files/'+item['id'],target,params={'alt':'media','supportsAllDrives':'true'},headers={'Accept-Encoding':'identity'},md5=_drive_md5(item))
                             item['local_file']=str(target.relative_to(self.output))
                         self.write('drive/files.json',rows)
                         self.session.headers['Authorization']=original
@@ -505,7 +511,7 @@ class Backup:
             if item['mimeType'].startswith('application/vnd.google-apps.'):
                 self.manifest['gaps'].append({'category':'drive_native_file','reason':'Native export required'});continue
             target=self.output/'drive/files'/item['id']
-            self.download('https://www.googleapis.com/drive/v3/files/'+item['id'],target,params={'alt':'media','supportsAllDrives':'true'},headers={'Accept-Encoding':'identity'},md5=item.get('md5Checksum'))
+            self.download('https://www.googleapis.com/drive/v3/files/'+item['id'],target,params={'alt':'media','supportsAllDrives':'true'},headers={'Accept-Encoding':'identity'},md5=_drive_md5(item))
             item['local_file']=str(target.relative_to(self.output))
         self.write('drive/files.json',rows)
         self.session.headers['Authorization']=original

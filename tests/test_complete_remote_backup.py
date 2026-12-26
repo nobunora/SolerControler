@@ -300,3 +300,20 @@ def test_drive_impersonation_passes_the_scope_as_a_separate_argument() -> None:
     source = (Path(__file__).resolve().parents[1] / "scripts" / "backup_complete_remote.py").read_text(encoding="utf-8")
     assert "'--scopes','https://www.googleapis.com/auth/drive.readonly'" in source
     assert "--scopes=https://" not in source
+
+
+def test_drive_checksum_is_converted_from_hex_before_comparing() -> None:
+    # Driveは16進、GCSはbase64でMD5を返す。変換しないとDriveの取得が必ず照合不一致になった(2026-12-27)。
+    import base64
+    import hashlib
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "backup_complete_remote.py"
+    spec = importlib.util.spec_from_file_location("backup_complete_remote_md5", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    digest = hashlib.md5(b"drive")
+    assert module._drive_md5({"md5Checksum": digest.hexdigest()}) == base64.b64encode(digest.digest()).decode()
+    assert module._drive_md5({}) is None
+    assert "md5=item.get('md5Checksum')" not in path.read_text(encoding="utf-8")
