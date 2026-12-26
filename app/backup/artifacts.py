@@ -35,6 +35,26 @@ def _is_under(path: Path, parent: Path) -> bool:
         return False
 
 
+# 使用中の鍵・資格情報の置き場所。古く見えても掃除の候補にしない。
+PROTECTED_RELATIVE_DIRS = ("private", "analysis/iphone_soc_proxy")
+# この名前のファイルを置いたフォルダーは、配下も含めて掃除の候補にしない。
+PROTECTED_MARKER_NAME = "DO_NOT_DELETE.txt"
+
+
+def is_protected_artifact(path: Path, *, artifacts_dir: Path) -> bool:
+    """鍵・資格情報の置き場所、または削除禁止の目印があるフォルダーの配下かを返す。"""
+    root = artifacts_dir.resolve()
+    resolved = path.resolve()
+    if any(_is_under(resolved, root / relative) for relative in PROTECTED_RELATIVE_DIRS):
+        return True
+    for parent in resolved.parents:
+        if parent == root or not _is_under(parent, root):
+            break
+        if (parent / PROTECTED_MARKER_NAME).is_file():
+            return True
+    return False
+
+
 def png_candidates(artifacts_dir: Path, *, cutoff: datetime) -> Iterable[CleanupCandidate]:
     for path in artifacts_dir.rglob("*.png"):
         if _older_than(path, cutoff=cutoff):
@@ -124,6 +144,8 @@ def collect_cleanup_candidates(
     ]
     for group in groups:
         for candidate in group:
+            if is_protected_artifact(candidate.path, artifacts_dir=artifacts_dir):
+                continue
             candidates.setdefault(candidate.path, candidate)
     return sorted(candidates.values(), key=lambda item: str(item.path))
 
@@ -137,6 +159,9 @@ def delete_candidates(candidates: Iterable[CleanupCandidate], *, artifacts_dir: 
         if not _is_under(path, root):
             raise RuntimeError(f"refusing to delete outside artifacts: {path}")
         if not path.exists() or not path.is_file():
+            continue
+        # 候補一覧を外から渡された場合も、鍵・資格情報は消さずに残す。
+        if is_protected_artifact(path, artifacts_dir=artifacts_dir):
             continue
         size = _file_size(path)
         path.unlink()
