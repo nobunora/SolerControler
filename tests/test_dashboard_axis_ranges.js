@@ -5,6 +5,8 @@ async function tests() {
   const payload = fixture();
   payload.forecast_hourly[9].forecast_pv_kwh = 6.8;
   payload.latest_schedule.planned_night_charge_kwh = 30;
+  // 画面は日合計を時間別に配分しない。保存済みの時間別計画だけが棒になる（213e4d9以降の契約）。
+  for (const hour of [4, 5, 6]) payload.forecast_hourly[hour].forecast_grid_charge_kwh = 10;
   payload.energy_daily[0] = { ...payload.energy_daily[0], forecast_pv_kwh: 500, actual_pv_kwh: 600, forecast_load_kwh: 300, actual_load_kwh: 330 };
   payload.cost_daily[0] = { date: "2026-07-20", self_consumption_kwh: 60, savings_yen: -2300 };
   payload.cost_monthly[0] = { ...payload.cost_monthly[0], self_consumption_kwh: 1200, savings_yen: 90000 };
@@ -28,11 +30,12 @@ async function tests() {
   assert.equal(h.chart("batteryChart").options.scales.y2.min, 0);
   assert.equal(h.chart("batteryChart").options.scales.y2.max, 100);
   const stacked = h.chart("batteryLifeChart");
-  stacked.data.datasets.forEach((dataset, index) => { dataset.data = [index % 2 ? -7 : 30]; });
+  // 個別値だけの軸は-50〜75で止まるため、積み上げ合計±80を見落とすと必ず失敗する。
+  stacked.data.datasets.forEach((dataset, index) => { dataset.data = [index % 2 ? -40 : 40]; });
   h.context.__chart = stacked;
   h.run("ensureVisibleChartRanges(__chart)");
-  assert.ok(stacked.options.scales.y.max >= 60, "positive stack sum must fit");
-  assert.ok(stacked.options.scales.y.min <= -14, "negative stack sum must fit");
+  assert.ok(stacked.options.scales.y.max >= 80, "positive stack sum must fit");
+  assert.ok(stacked.options.scales.y.min <= -80, "negative stack sum must fit");
   const snapshot = stacked.data.datasets.map((dataset) => dataset.data.slice());
   h.run("ensureVisibleChartRanges(__chart)");
   assert.deepEqual(stacked.data.datasets.map((dataset) => dataset.data), snapshot, "axis changes do not clip values");
