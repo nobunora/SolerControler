@@ -1,7 +1,8 @@
 """Explicit date-only refresh of existing materialized views.
 
 Untouched dates are copied, not regenerated. Baseline source epochs and outside-
-date revisions must remain proven; this path never falls back to a full rebuild.
+date revisions must remain proven. Only a change older than the retained history
+boundary republishes the history view once, before any actual is saved.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from copy import deepcopy
 import gzip
 import hashlib
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +23,13 @@ from app.dashboard.revision_reader import RevisionSnapshot
 from app.dashboard.snapshots import (
     BOOTSTRAP_KIND, HISTORY_KIND, _DAILY_SERIES, _parse_gs_uri,
     _payload_from_slice, _read_dashboard_source_epoch, _upload_artifact,
-    _validate_publication_payload, artifact_from_payload, snapshot_gcs_uri,
+    _validate_publication_payload, artifact_from_payload, snapshot_gcs_uri, write_dashboard_history_snapshot,
 )
 from app.separated_runtime.plan import PublishedPlan
+
+_DB_PATH = Path("artifacts/solar_monitor.db")
+# 取り込みジョブ全体の制限600秒のうち、履歴の作り直しに使える上限。
+_HISTORY_REBUILD_SECONDS = 150.0
 
 
 def _outside_epoch(client: Any, target_date: str, *, revision_snapshot: RevisionSnapshot | None = None) -> dict[str, str]:
@@ -35,11 +41,12 @@ def _outside_epoch(client: Any, target_date: str, *, revision_snapshot: Revision
             if key != "latest_battery" and not key.startswith(("bounds_", "scope/", "history_", "retained/", "compare_retained/"))}
 
 
-def _assert_current_plan(client: Any, identity: dict[str, str]) -> None:
+def _assert_current_plan(client: Any, identity: dict[str, str]) -> PublishedPlan:
     saved = client.collection("control_plan_current").document(identity["target_date"]).get(timeout=4, retry=None).to_dict() or {}
     plan = PublishedPlan.from_document(json.loads(saved["payload"]), target_date=identity["target_date"])
     if plan.version_id != identity["control_version_id"] or plan.sha256 != identity["raw_plan_sha256"]:
         raise ValueError("adopted plan changed; no publication from an obsolete import baseline")
+    return plan
 
 
 def _target_plan_version(client: Any, target_date: str) -> str | None:
@@ -64,7 +71,7 @@ def _assert_refresh_plans(client: Any, target_date: str, captured: dict[str, Any
         raise ValueError("target-day plan changed during import; no mixed plan publication")
 
 
-def capture_date_refresh(client: Any, target_date: str) -> dict[str, Any]:
+def capture_date_refresh(client: Any, target_date: str, *, history_rebuilt: bool = False) -> dict[str, Any]:
     remote = storage.Client()
     payloads = {}
     epochs = {}
@@ -100,7 +107,20 @@ def capture_date_refresh(client: Any, target_date: str) -> dict[str, Any]:
     old = {key.removeprefix("retained/"): value for key, value in history.items() if key.startswith("retained/")}
     current = {key.removeprefix("compare_retained/"): value for key, value in full.items() if key.startswith("compare_retained/")}
     if old != current:
-        raise ValueError("unreflected history change requires explicit dated repair")
+        if history_rebuilt:
+            raise ValueError("history changed again after its rebuild; no repeated rebuild")
+        # 45日前まで遡る天気の自動補充などで、履歴に写した古い日付の元データが変わった場合。
+        # 実績を保存する前に履歴だけを1回作り直し、新しい履歴を基準に確認をやり直す。
+        print(json.dumps({"event": "dashboard_history_rebuild_required", "stage": "actual_import_baseline",
+                          "reason_code": "retained_source_changed",
+                          "changed_sources": sorted(key for key in old.keys() | current.keys() if old.get(key) != current.get(key))}),
+              flush=True)
+        result = write_dashboard_history_snapshot(
+            _DB_PATH, published_plan=_assert_current_plan(client, identity), storage_client=remote,
+            source_client=client, deadline=time.monotonic() + _HISTORY_REBUILD_SECONDS)
+        print(json.dumps({"event": "dashboard_history_rebuilt", "stage": "actual_import_baseline",
+                          "status": result["status"], "gzip_bytes": result["gzip_bytes"]}), flush=True)
+        return capture_date_refresh(client, target_date, history_rebuilt=True)
     # Recent history may legitimately lag the bootstrap (the client keeps the
     # bootstrap copy). Retained older source revisions above must still match.
     # Never rebuild those unselected recent rows as a side effect of this import.
@@ -142,7 +162,7 @@ def publish_date_refresh(client: Any, target_date: str, captured: dict[str, Any]
     if _outside_epoch(client, target_date) != captured["outside_epoch"]:
         raise ValueError("another source date changed; no automatic multi-date regeneration")
     clear_dashboard_cache()
-    fresh = _payload_from_slice(load_dashboard_slice(Path("artifacts/solar_monitor.db"), end_date=target_date,
+    fresh = _payload_from_slice(load_dashboard_slice(_DB_PATH, end_date=target_date,
                                                     window_days=1, include_static=True))
     payloads = {kind: merge_date_payload(previous, fresh, target_date)
                 for kind, previous in captured["payloads"].items()}
