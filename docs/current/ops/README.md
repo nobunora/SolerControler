@@ -5,6 +5,9 @@
 | 作業 | 文書 |
 | --- | --- |
 | GCPの構成・処理フローを理解する | [GCP_OPERATION_JA.md](GCP_OPERATION_JA.md) |
+| 障害時にシステムがどう動くか、継続か停止かを調べる | [TROUBLE_RESPONSE_JA.md](TROUBLE_RESPONSE_JA.md) |
+| KP-NET障害の再発を確認する | [KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md](KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md) |
+| 計画の原本を保存・復元する | [PLAN_SNAPSHOT_RECOVERY_JA.md](PLAN_SNAPSHOT_RECOVERY_JA.md) |
 | 本番デプロイする | [PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md](PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md)（必読） |
 | 無料枠を意識して初期構築する | [GCP_FREE_BEGINNER_JA.md](GCP_FREE_BEGINNER_JA.md) |
 | 実際に発生した利用料金を確認する | [GCP_ACTUAL_COST_CLI_JA.md](GCP_ACTUAL_COST_CLI_JA.md) |
