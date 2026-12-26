@@ -468,7 +468,7 @@ class Backup:
         except ReadFailure:
             account=os.environ.get('GCP_RUN_SERVICE_ACCOUNT')
             if account:
-                result=subprocess.run(['pwsh','-NoProfile','-File','scripts/gcloud.ps1','auth','print-access-token','--impersonate-service-account',account,'--scopes=https://www.googleapis.com/auth/drive.readonly'],capture_output=True,text=True,encoding='utf-8')
+                result=subprocess.run(['pwsh','-NoProfile','-File','scripts/gcloud.ps1','auth','print-access-token','--impersonate-service-account',account,'--scopes','https://www.googleapis.com/auth/drive.readonly'],capture_output=True,text=True,encoding='utf-8')
                 if result.returncode==0:
                     self.session.headers['Authorization']='Bearer '+result.stdout.strip()
                     try:rows=self.items('https://www.googleapis.com/drive/v3/files','files',params=params)

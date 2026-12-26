@@ -293,3 +293,10 @@ def test_verify_only_reports_notes_but_judges_by_gaps(backup,module,monkeypatch,
     assert module.main()==expected
     result=json.loads(capsys.readouterr().out)
     assert (result['gaps'],result['notes'])==(len(gaps),2)
+
+
+def test_drive_impersonation_passes_the_scope_as_a_separate_argument() -> None:
+    # pwsh -File は「--scopes=https://...」を「:」で分割し、代理トークンの取得が必ず失敗した(2026-12-27)。
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "backup_complete_remote.py").read_text(encoding="utf-8")
+    assert "'--scopes','https://www.googleapis.com/auth/drive.readonly'" in source
+    assert "--scopes=https://" not in source
