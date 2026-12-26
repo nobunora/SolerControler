@@ -246,7 +246,7 @@ def test_worker_distinguishes_no_data_from_an_unknown_write(monkeypatch, tmp_pat
         csv_dir.mkdir(parents=True)
         day = "2026/11/02" if failure == "missing_date" else "2026/11/03"
         (csv_dir / "sample.csv").write_text(
-            f"年月日,時刻,発電電力量[kWh]\n{day},06:00,1\n", encoding="utf-8-sig")
+            f"年月日,時刻,発電電力量[kWh],売電電力量[kWh],買電電力量[kWh]\n{day},06:00,1,0,0\n", encoding="utf-8-sig")
 
     monkeypatch.setattr(worker, "_run", download)
     expected_error = TimeoutError if failure == "write_timeout" else ValueError
@@ -263,7 +263,7 @@ def test_worker_distinguishes_no_data_from_an_unknown_write(monkeypatch, tmp_pat
 def test_missing_month_review_separates_recoverable_zero_and_provider_gap(tmp_path):
     csv_dir = tmp_path / "20261103-120000" / "csv"
     csv_dir.mkdir(parents=True)
-    (csv_dir / "sample.csv").write_text("年月日,時刻,発電電力量[kWh]\n2026/11/01,06:00,0\n", encoding="utf-8-sig")
+    (csv_dir / "sample.csv").write_text("年月日,時刻,発電電力量[kWh],売電電力量[kWh],買電電力量[kWh]\n2026/11/01,06:00,0,0,0\n", encoding="utf-8-sig")
     missing = {"2026-11-01T06:00:00", "2026-11-02T06:30:00"}
     stamps = [(datetime(2026, 10, 4) + timedelta(minutes=30*i)).isoformat() for i in range(30 * 48)]
 
@@ -291,7 +291,7 @@ def test_missing_month_review_separates_recoverable_zero_and_provider_gap(tmp_pa
 def test_missing_month_review_marks_earlier_month_csv_unverified(tmp_path):
     csv_dir = tmp_path / "20261101-120000" / "csv"
     csv_dir.mkdir(parents=True)
-    (csv_dir / "sample.csv").write_text("年月日,時刻,発電電力量[kWh]\n2026/11/01,06:00,0\n", encoding="utf-8-sig")
+    (csv_dir / "sample.csv").write_text("年月日,時刻,発電電力量[kWh],売電電力量[kWh],買電電力量[kWh]\n2026/11/01,06:00,0,0,0\n", encoding="utf-8-sig")
     missing = "2026-10-31T06:00:00"
     stamps = [(datetime(2026, 10, 2) + timedelta(minutes=30*i)).isoformat() for i in range(30 * 48)]
 
