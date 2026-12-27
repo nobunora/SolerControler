@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from app.configuration.data_backend import reject_removed_backend
 from app.forecasting.correction_calculations import weather_class
 from app.energy_plan.battery_response import BatterySocResponse
 
@@ -109,6 +110,7 @@ def load_pv_bias_snapshots(*, target_date: str, earliest_date: date | None = Non
         start = max(start, earliest_date.isoformat())
     if start >= target_date:
         return [], "not_read_no_prior_compatible_forecasts"
+    reject_removed_backend(os.getenv("DATA_BACKEND", ""))
     try:
         if os.getenv("DATA_BACKEND", "").strip().lower() == "firestore":
             from google.cloud import firestore

@@ -37,12 +37,8 @@ CodexがこのPR branchへ実装を追加する場合は、以下の順序・境
 - `app.operations.sqlite.ingest_monitoring_csvs`
 - `app.operations.sqlite.recalc_battery_pv_charge_end_soc`
 - `app.operations.sqlite.recalc_cost_daily`
-- `app.operations.postgres.ingest_monitoring_csvs`
-- `app.operations.postgres.recalc_battery_pv_charge_end_soc`
-- `app.operations.postgres.recalc_cost_daily`
 - `app.operations.workflow._ingest_firestore`
 - `app.operations.workflow._ingest_sqlite`
-- `app.operations.workflow._ingest_postgres`
 - `app.operations.workflow._refresh_dashboard_snapshots`
 
 CodebaseMemory が利用不能なら、その事実をPRコメントへ記録し、上記symbolを `rg` とfocused readsで確認してから実装する。
@@ -71,7 +67,7 @@ CodebaseMemory が利用不能なら、その事実をPRコメントへ記録し
 
 ### 3.2 既存のbackend境界を潰さない
 
-SQLite / PostgreSQL / Firestore を、似ているという理由だけで1つの巨大adapterへ統合しない。
+SQLite / Firestore を、似ているという理由だけで1つの巨大adapterへ統合しない。
 
 driver-specific SQL / Firestore SDKは各backend moduleに残す。
 
@@ -288,14 +284,6 @@ FROM monitoring_samples
 WHERE ts >= ? AND ts < ?
 ```
 
-### 8.3 PostgreSQL
-
-```sql
-SELECT ...
-FROM monitoring_samples
-WHERE ts >= %s AND ts < %s
-```
-
 ## 9. change classification
 
 共通ロジックで:
@@ -329,7 +317,7 @@ payloadには変更があった場合のみ:
 
 を保存する。
 
-### 10.2 SQLite / PostgreSQL
+### 10.2 SQLite
 
 現在の全row UPSERT loopを、changesだけのUPSERTへ変更する。
 
@@ -499,7 +487,6 @@ B. 結果生成後にinternal helperでbaselineを加算する。
 対象:
 
 - `_ingest_sqlite`
-- `_ingest_postgres`
 - `_ingest_firestore`
 
 ### 14.1 CSVあり
@@ -702,7 +689,6 @@ Codexは以下の小さい単位で進める。
 - `app/operations/monitoring_sync.py`（新規候補）
 - `app/operations/firestore.py`
 - `app/operations/sqlite.py`
-- `app/operations/postgres.py`
 - `app/operations/workflow.py`
 - `app/operations/cost_daily.py`
 - `scripts/audit_monitoring_duplicates.py`（新規候補）

@@ -35,7 +35,7 @@ fixture、fake adapter、保存済み入力を使う。
 
 ### 2.3 backend parity
 
-CSV の意味的一致判定は SQLite、PostgreSQL、Firestore で共通にする。
+CSV の意味的一致判定は SQLite、Firestore で共通にする。
 DB 固有 query/write だけ backend ごとにテストする。
 
 ## 3. テストファイル候補
@@ -49,7 +49,7 @@ Codex は既存配置に合わせて最小化してよい。
 - tests/test_operations_cost_daily.py
 - tests/test_monitoring_sync.py 新規候補
 - tests/test_monitoring_duplicate_audit.py 新規候補
-- SQLite/PostgreSQL backend 関連テスト
+- SQLite backend 関連テスト
 - tests/test_night_soc_protected_contract.py
 
 ## 4. Window / month selection
@@ -249,7 +249,7 @@ source_csv / ingested_at 更新目的のwrite禁止。
 
 明示backfillで450件超でもFirestore batch上限を超えない。
 
-## 9. SQLite / PostgreSQL write semantics
+## 9. SQLite write semantics
 
 ### T-DB-001 SQLite same row no UPDATE
 
@@ -258,14 +258,6 @@ source_csv / ingested_at 更新目的のwrite禁止。
 ### T-DB-002 SQLite changed row only UPSERT
 
 INSERT/UPDATE対象だけwrite。
-
-### T-DB-003 PostgreSQL same row no UPDATE
-
-SQLiteと同じmeaningful equality。
-
-### T-DB-004 PostgreSQL changed row only UPSERT
-
-driver差以外のsync resultがFirestoreと一致。
 
 ### T-DB-005 csv_rows_upserted
 
@@ -564,7 +556,7 @@ dashboard/runtime service account、Secret権限を増やさない。
 
 ### T-PAR-001 identical source/DB fixture
 
-SQLite/PostgreSQL/Firestoreで inserted、updated、unchanged、conflict、changed dates が一致。
+SQLite/Firestoreで inserted、updated、unchanged、conflict、changed dates が一致。
 
 ### T-PAR-002 null semantics
 
