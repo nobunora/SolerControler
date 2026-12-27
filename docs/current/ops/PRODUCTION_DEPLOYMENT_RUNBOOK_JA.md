@@ -428,6 +428,9 @@ Schedulerの呼び出し先がDriveバックアップJobでない場合は、権
 ### 失敗のメール通知の設定
 
 Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
+実績取込み(`solar-actual-import`)だけは、後の取込みでも01:30の予測ジョブでも取り直せなかった場合に限り、
+02:00(JST)に知らせる(Cloud Run標準の指標を使うPromQL条件。ログ指標は作らない)。
+`-ValidateOnly` は、この式も読み取り専用の照会で確かめる。
 宛先は `.env` の `ALERT_NOTIFICATION_EMAIL` で指定する。設定は本番の変更なので、利用者の承認を得てから行う。
 
 ```powershell

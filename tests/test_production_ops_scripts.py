@@ -29,12 +29,46 @@ def _read(relative: str) -> str:
 def test_failure_alerts_cover_every_job_and_scheduler() -> None:
     script = _read("scripts/setup_failure_alerts_from_env.ps1")
 
+    # 実績取込みは専用の条件、それ以外は共通の一覧で見る。
     for name in JOBS + SCHEDULERS:
-        assert f"'{name}'" in script
+        if name != "solar-actual-import":
+            assert f"'{name}'" in script
+    assert 'job_name="solar-actual-import",result="failed"' in script
     # 実行の失敗と、実行が作られない起動失敗の両方を拾う。
     assert 'protoPayload.methodName="/Jobs.RunJob"' in script
     assert "google.cloud.scheduler.logging.AttemptFinished" in script
     assert "notificationRateLimit" in script
+
+
+def test_actual_import_is_alerted_only_when_not_recovered() -> None:
+    script = _read("scripts/setup_failure_alerts_from_env.ps1")
+
+    # 失敗のたびに知らせる共通ポリシーには、実績取込みを含めない。
+    generic = script[script.index("$jobNames = @(") : script.index("$schedulerNames = @(")]
+    assert "solar-actual-import" not in generic
+    assert script.count("name = 'solar-controller-actual-import-unrecovered'") == 1
+    assert 'job_name="solar-actual-import",result="failed"' in script
+    # 後の取込みと、直近の実績を取り直す予測ジョブのどちらの成功でも回復とみなす。
+    assert 'job_name=~"solar-actual-import|solar-forecast-daily",result="succeeded"' in script
+    assert "unless ($lastRecovery >= $lastFailure)" in script
+    # 02:00 JSTに判定し、01:30より前の失敗だけを対象にする。遡りは25時間以内。
+    assert "floor((vector(time()) - 61200) / 86400) * 86400 + 59400" in script
+    assert "[1490m:5m]" in script
+    # 回復の通知は送らず、ログ型専用の間隔制限は付けない。
+    metric_strategy = next(line for line in script.splitlines() if "notificationPrompts = @('OPENED')" in line)
+    assert "notificationRateLimit" not in metric_strategy
+    assert "notificationRateLimit = @{ period = $notificationPeriod }" in script
+
+
+def test_failure_alert_policy_names_are_unique_and_stable() -> None:
+    script = _read("scripts/setup_failure_alerts_from_env.ps1")
+
+    names = [line.split("'")[1] for line in script.splitlines() if line.strip().startswith("name = 'solar-")]
+    assert names == [
+        "solar-controller-job-execution-failed",
+        "solar-controller-scheduler-attempt-failed",
+        "solar-controller-actual-import-unrecovered",
+    ]
 
 
 def test_failure_alerts_read_recipient_from_env_and_only_notify() -> None:
