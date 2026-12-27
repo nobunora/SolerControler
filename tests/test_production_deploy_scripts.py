@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from job_manifest_fixture import job_manifest, manifest_snapshot
+from job_manifest_fixture import ENV as MANIFEST_ENV, job_manifest, manifest_snapshot
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -828,6 +828,8 @@ def _check_manifest(tmp_path: Path, snapshot: dict) -> subprocess.CompletedProce
         [pwsh, "-NoProfile", "-File", str(ROOT / "scripts" / "check_job_manifest_from_env.ps1"),
          "-SnapshotPath", str(path)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        # 正式ゲートの中では本物の.envの値が環境変数に入っている。架空の値で上書きして比較する。
+        env={**os.environ, **MANIFEST_ENV},
     )
 
 
