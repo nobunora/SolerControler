@@ -13,9 +13,10 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from google.api_core.exceptions import GoogleAPICallError
+from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import ReadTimeout
 
 from app.energy_plan.battery_response import BatterySocResponse
@@ -683,16 +684,29 @@ def _frozen_originals(directory: Path | None) -> dict[str, list[bytes]]:
     return result
 
 
-def _reload_original_metadata(blob: Any, *, deadline: float) -> None:
-    """Retry one read timeout within the coordinator's unchanged total budget."""
-    for attempt in range(2):
+_T = TypeVar("_T")
+
+# 一時的な読取り失敗だけを、間隔を広げて再試行する。初回の条件と全体の期限は変えない。
+_ORIGINAL_READ_BACKOFF_SECONDS = (1.0, 2.0)
+
+
+def _read_original_with_retry(read: Callable[[float], _T], *, stage: str, deadline: float) -> _T:
+    """Run one idempotent read, retrying transient failures inside the coordinator budget."""
+    for retry, delay in enumerate(_ORIGINAL_READ_BACKOFF_SECONDS, start=1):
         try:
-            blob.reload(timeout=_timeout(deadline, 4), retry=None)
-            return
-        except ReadTimeout:
-            if attempt:
+            return read(_timeout(deadline, 4))
+        except (ReadTimeout, RequestsConnectionError) as exc:
+            if deadline - time.monotonic() <= delay:
                 raise
-            print("[forecast-original-read] retry=1 cause=ReadTimeout", flush=True)
+            print(f"[forecast-original-read] retry={retry} cause={type(exc).__name__} "
+                  f"stage={stage} wait_seconds={delay:g}", flush=True)
+            time.sleep(delay)
+    return read(_timeout(deadline, 4))
+
+
+def _reload_original_metadata(blob: Any, *, deadline: float) -> None:
+    _read_original_with_retry(lambda timeout: blob.reload(timeout=timeout, retry=None),
+                              stage="metadata", deadline=deadline)
 
 
 def load_forecast_evidence_for_window(
@@ -745,8 +759,11 @@ def load_forecast_evidence_for_window(
                 if decision.get("detail_generation") and generation != int(decision["detail_generation"]):
                     raise ValueError("original_generation_mismatch")
                 stage = "original_download"
-                compressed = blob.download_as_bytes(if_generation_match=generation, raw_download=True,
-                    start=0, end=MAX_ORIGINAL_BYTES + 1023, timeout=_timeout(deadline, 4), retry=None)
+                compressed = _read_original_with_retry(
+                    lambda timeout: blob.download_as_bytes(
+                        if_generation_match=generation, raw_download=True,
+                        start=0, end=MAX_ORIGINAL_BYTES + 1023, timeout=timeout, retry=None),
+                    stage="download", deadline=deadline)
                 raw = _decoded(compressed)
                 state["original_generation"] = str(generation)
                 state["revisions_before"]["original_generation"] = str(generation)
