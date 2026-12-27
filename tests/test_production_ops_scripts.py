@@ -149,3 +149,21 @@ def test_failure_alert_readback_does_not_go_through_the_cloud_cli() -> None:
     assert "Read-CloudJson @('monitoring', 'policies', 'list')" not in script
     assert script.count("Find-ByDisplayName (Read-AlertPolicies)") == 1
     assert "$policies = Read-AlertPolicies" in script
+
+
+def test_drive_backup_repin_changes_only_the_image_and_is_opt_in() -> None:
+    # 予測だけの反映はバックアップ用Jobを変えないため、修正が届かなかった(2026-12-27)。
+    script = _read("scripts/repin_drive_backup_image_from_env.ps1")
+    plan_exit = script.index("Rerun with -Apply to change it.")
+    update = script.index("run jobs update $targetJob")
+    assert plan_exit < update
+    assert script.count("run jobs update") == 1
+    assert "--image $sourceImage --quiet" in script
+    for forbidden in ("--command", "--args", "--memory", "--set-env-vars", "--update-env-vars", "--set-secrets",
+                      "jobs execute", "jobs delete", "scheduler"):
+        assert forbidden not in script
+    # 検証済みの記録と一致するimageだけを使い、実行中は替えず、読み戻して確かめる。
+    assert "PLAN_IMAGE_DIGEST" in script and "PLAN_SOURCE_REVISION" in script
+    assert script.index("completionTime") < update
+    assert "Rerun after it ends." in script
+    assert script.index("Get-ComparableSpec $before") > update
