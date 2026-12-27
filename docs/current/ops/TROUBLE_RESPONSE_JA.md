@@ -200,7 +200,8 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 
 根拠: [server.py](../../../app/dashboard/server.py)、[snapshots.py](../../../app/dashboard/snapshots.py)、
 [date_snapshots.py](../../../app/dashboard/date_snapshots.py)、[actual_import.py](../../../app/operations/actual_import.py)、
-[dashboard.js](../../../static/dashboard.js)
+[dashboard.js](../../../static/dashboard.js)、
+[dashboard_actual_import.js](../../../static/dashboard_actual_import.js)
 
 ## 8. 気付き方と復旧
 

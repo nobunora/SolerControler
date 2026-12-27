@@ -96,7 +96,7 @@ async function harness(payload = fixture(), { now = "2026-07-20T12:00:00Z" } = {
   const events = new Map();
   context.addEventListener = (name, callback) => events.set(name, callback);
   vm.createContext(context);
-  for (const filename of ["dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard.js"]) {
+  for (const filename of ["dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard_variables_table.js", "dashboard_actual_import.js", "dashboard.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", filename), "utf8"), context, { filename });
   }
   await new Promise(setImmediate);
