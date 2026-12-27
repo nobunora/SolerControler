@@ -176,6 +176,8 @@ for (const filename of [
   "dashboard_dates.js",
   "dashboard_api.js",
   "dashboard_store.js",
+  "dashboard_variables_table.js",
+  "dashboard_actual_import.js",
   "dashboard.js",
 ]) {
   const source = fs.readFileSync(path.join(__dirname, "..", "static", filename), "utf8");

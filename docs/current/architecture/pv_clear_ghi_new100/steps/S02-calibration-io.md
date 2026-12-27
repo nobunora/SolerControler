@@ -24,7 +24,7 @@ ID: S02 / 前提: S01 / 状態: LOCAL_IMPLEMENTED_TEST_PENDING / ゲート: G02�
 
 | 既存qualified symbol / source | 保護する実コード・変数 |
 | --- | --- |
-| [pv_selection._build_selected_pv_forecast](../../../../../app/energy_plan/pv_selection.py) | `selected_days = {row["dt"].date().isoformat() for row in context.rows}` / `physical_history = {day: values for day, values in physical_history.items() if day in selected_days}`、7日lock保持 |
+| `pv_selection._build_selected_pv_forecast`(2026-12-27退役) | `selected_days = {row["dt"].date().isoformat() for row in context.rows}` / `physical_history = {day: values for day, values in physical_history.items() if day in selected_days}`、7日lock保持 |
 | [workflow._prepare_night_charge](../../../../../app/energy_plan/workflow.py) | `context.billing_rows if context.billing_rows is not None else context.rows`、請求履歴を晴天訓練集合へ置換しない |
 | `clear_ghi_calibration_io` NEW | 学習/予報取得/control pointer/lease/GET同期再学習、別site/旧PV/全履歴探索禁止 |
 

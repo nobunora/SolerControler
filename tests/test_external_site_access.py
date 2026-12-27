@@ -15,8 +15,6 @@ from app.kpnet.client import KpNetClient, KpNetUnknownWriteError
 from app.forecasting.pv_array import (
     PVArrayConfig,
     fetch_open_meteo_hourly,
-    build_pv_array_forecast,
-    forecast_pv_arrays,
 )
 
 
@@ -84,41 +82,6 @@ def test_open_meteo_pv_boundary_rejects_malformed_success_payload(
         )
 
     assert response.status_checked is True
-
-
-def test_pv_forecast_falls_back_when_forecast_solar_returns_malformed_json(monkeypatch) -> None:
-    monkeypatch.setenv("PV_ARRAY_PROVIDER", "forecast_solar,open_meteo")
-    monkeypatch.setenv("PV_ARRAY_PROVIDER_MODE", "fallback")
-    monkeypatch.setenv("PV_ARRAY_CALIBRATION_MIN_DAYS", "99")
-
-    def fake_get(url: str, *, params=None, timeout: int):
-        if "forecast.solar" in url:
-            return _Response([])
-        return _Response(
-            {
-                "hourly": {
-                    "time": ["2026-07-18T12:00"],
-                    "global_tilted_irradiance": [1000.0],
-                    "temperature_2m": [25.0],
-                }
-            }
-        )
-
-    result = build_pv_array_forecast(
-        arrays=[PVArrayConfig("south", 0.0, 20.0, 1.0, performance_ratio=1.0)],
-        rows=[],
-        target_date="2026-07-18",
-        lat=35.0,
-        lon=139.0,
-        timezone="Asia/Tokyo",
-        http_get=fake_get,
-    )
-
-    assert result is not None
-    assert result["provider"] == "open_meteo"
-    assert result["provider_attempts"][0]["provider"] == "forecast_solar"
-    assert result["provider_attempts"][0]["ok"] is False
-    assert "non-object JSON" in result["provider_attempts"][0]["error"]
 
 
 def test_open_meteo_retries_one_transient_server_error(monkeypatch) -> None:
@@ -360,16 +323,17 @@ def test_production_slot_modules_do_not_import_playwright() -> None:
 )
 def test_live_open_meteo_pv_forecast_contract() -> None:
     target_date = date.today().isoformat()
-    result = forecast_pv_arrays(
-        arrays=[PVArrayConfig("south", 0.0, 20.0, 1.0)],
-        target_date=target_date,
+    rows = fetch_open_meteo_hourly(
+        endpoint="https://api.open-meteo.com/v1/forecast",
         lat=35.6812,
         lon=139.7671,
         timezone="Asia/Tokyo",
+        start_date=target_date,
+        end_date=target_date,
+        array=PVArrayConfig("south", 0.0, 20.0, 1.0),
+        http_get=requests.get,
     )
 
-    assert result["provider"] == "open_meteo"
-    assert result["target_date"] == target_date
-    assert result["hourly"]
-    assert math.isfinite(float(result["totals"]["total_kwh"]))
-    assert float(result["totals"]["total_kwh"]) >= 0.0
+    assert len(rows) == 24
+    assert all(row["time"].date().isoformat() == target_date for row in rows)
+    assert all(math.isfinite(row["gti_w_m2"]) and row["gti_w_m2"] >= 0.0 for row in rows)

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from typing import Any, Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from app.configuration.electricity_tariff import current_tariff_schedule, rates_on
+from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH
 from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
 from app.energy_plan.energy_model import DaytimeSocOptimizationResult
 from app.energy_plan.energy_model import optimize_target_soc_for_daytime, to_dict
@@ -23,7 +24,7 @@ from app.runtime import night_soc_time_contract as timing
 
 if TYPE_CHECKING:
     from app.energy_plan.soc_constraints import SocConstraintSet
-    from app.energy_plan.workflow import EnergyModelContext, NightChargePreparation, PvForecastBundle
+    from app.energy_plan.workflow import EnergyModelConfig, EnergyModelContext, NightChargePreparation, PvForecastBundle
 
 
 @dataclass(frozen=True)
@@ -224,8 +225,8 @@ def soc_cost_model_from_env(
         sell_revenue_yen_per_kwh=sell_revenue,
         tariff_mode=tariff_mode,
         monthly_day_buy_kwh_before_target=max(0.0, monthly_day_buy_kwh_before_target),
-        day_tier1_upper_kwh=_env_float("NIGHT8_DAY_TIER1_UPPER_KWH", 90.0),
-        day_tier2_upper_kwh=_env_float("NIGHT8_DAY_TIER2_UPPER_KWH", 230.0),
+        day_tier1_upper_kwh=_env_float("NIGHT8_DAY_TIER1_UPPER_KWH", DEFAULT_DAY_TIER1_UPPER_KWH),
+        day_tier2_upper_kwh=_env_float("NIGHT8_DAY_TIER2_UPPER_KWH", DEFAULT_DAY_TIER2_UPPER_KWH),
         day_tier1_rate_yen_per_kwh=rates.day_tier1_yen,
         day_tier2_rate_yen_per_kwh=rates.day_tier2_yen,
         day_tier3_rate_yen_per_kwh=rates.day_tier3_yen,
@@ -254,6 +255,405 @@ def soc_cost_model_from_env(
 
 
 
+@dataclass(frozen=True)
+class _NightCharging:
+    """夜間充電の前提。経過時間は充電開始(02:00)と旧記録(03:00)の両基準で持つ。"""
+
+    rate_percent_per_hour: float
+    soc_per_kwh: float
+    first_half_shares: dict[int, float]
+    elapsed_hours: float
+    elapsed_hours_after_03: float
+
+
+@dataclass(frozen=True)
+class _DecisionPrior:
+    """過去の判断結果から得た補正。payloadは記録用の原本。"""
+
+    payload: dict[str, object] | None
+    regret_yen_by_soc: dict[float | str, float] | None
+    weight: float
+    max_penalty_yen: float
+
+
+@dataclass(frozen=True)
+class _CostInputs:
+    """費用最適化への入力のうち、設定・予測・過去の判断から決めた値。"""
+
+    uncertainty: PvForecastUncertainty
+    cost_model: SocCostModel
+    max_target_soc_percent: float
+    load_scenarios: tuple[ForecastScenario, ...] | None
+    paired_scenarios: tuple[ForecastScenario, ...] | None
+    weather_upside_probability: float
+    peak_target_soc_percent: float | None
+    peak_penalty_factor: float
+    prior: _DecisionPrior
+
+
+def _prepare_night_charging(
+    context: EnergyModelContext, night_charge: NightChargePreparation, as_of: datetime | None,
+) -> _NightCharging:
+    from app.energy_plan.plan_quality import _to_optional_float
+
+    if not night_charge.charge_rate_info:
+        night_charge.charge_rate_info = estimate_forced_charge_rate_percent_per_hour(context.csv_paths)
+    night_rate = _to_optional_float(night_charge.charge_rate_info.get("percent_per_hour"))
+    if night_rate is None or night_rate <= 0:
+        raise ValueError("night charging rate is unavailable")
+    load_shares = first_half_load_shares(context.rows, target_date=context.target_date)
+    elapsed, legacy_elapsed = _elapsed_charge_hours(context, as_of)
+    return _NightCharging(night_rate, context.coefficients.soc_per_kwh_charge, load_shares, elapsed, legacy_elapsed)
+
+
+def _elapsed_charge_hours(context: EnergyModelContext, as_of: datetime | None) -> tuple[float, float]:
+    """計画時点までに過ぎた充電時間を、(充電開始から, 03:00から)で返す。"""
+    if as_of is None:
+        return 0.0, 0.0
+    if as_of.utcoffset() is None:
+        raise ValueError("night charging planning time must have a timezone")
+    zone = ZoneInfo(context.config.timezone)
+    target_day = date.fromisoformat(context.target_date)
+    cutoff = datetime.combine(target_day, timing.FORCED_MONITOR_CUTOFF, tzinfo=zone)
+
+    def elapsed_since(start: time) -> float:
+        return max(0.0, (min(as_of, cutoff) - datetime.combine(target_day, start, tzinfo=zone)).total_seconds() / 3600)
+
+    return elapsed_since(timing.NIGHT_CHARGE_START), elapsed_since(time(3))
+
+
+def _prepare_cost_model(
+    context: EnergyModelContext, night_charge: NightChargePreparation, as_of: datetime | None,
+) -> SocCostModel:
+    from app.energy_plan.plan_quality import _soc_cost_model_from_env, _to_optional_float
+
+    cost_model = _soc_cost_model_from_env(
+        battery_round_trip_efficiency=context.coefficients.battery_round_trip_efficiency,
+        target_date=context.target_date,
+        as_of=as_of,
+        monthly_day_buy_kwh_before_target=(
+            _to_optional_float(night_charge.monthly_day_buy_before_target.get("kwh"))
+            or 0.0
+        ),
+        expected_rest_of_month_day_buy_kwh=(
+            _to_optional_float(night_charge.expected_rest_of_month_day_buy.get("kwh"))
+            or 0.0
+        ),
+    )
+    return apply_financial_contract(cost_model, context.target_date)
+
+
+def _peak_penalty_terms(correction: dict[str, object]) -> tuple[float | None, float]:
+    """予測補正から、日中の目標最高SOCと未達時の重みを取り出す。"""
+    from app.energy_plan.plan_quality import _to_optional_float
+
+    peak_penalty = correction.get("peak_penalty", {})
+    if not isinstance(peak_penalty, dict):
+        return None, 0.0
+    return (
+        _to_optional_float(peak_penalty.get("target_peak_soc_percent")),
+        _to_optional_float(peak_penalty.get("applied_factor")) or 0.0,
+    )
+
+
+def _load_decision_prior(
+    context: EnergyModelContext, pv_forecast: PvForecastBundle,
+    prior_loader: Callable[..., dict[str, object] | None] | None,
+    target_features_builder: Callable[..., dict[str, object]] | None,
+) -> _DecisionPrior:
+    from app.energy_plan.plan_quality import _soc_decision_target_features, _to_optional_float
+
+    prior_reader = prior_loader or load_soc_decision_prior_from_firestore
+    target_builder = target_features_builder or _soc_decision_target_features
+    prior = prior_reader(
+        target_date=context.target_date,
+        target_features=target_builder(
+            forecast=context.forecast,
+            hourly_load_forecast=pv_forecast.hourly_load_kwh,
+            hourly_pv_forecast=pv_forecast.hourly_pv_kwh,
+            final_pv_forecast_source=pv_forecast.source,
+        ),
+    )
+    if not isinstance(prior, dict):
+        return _DecisionPrior(prior, None, 0.0, 0.0)
+    regret_curve: dict[float | str, float] | None = None
+    raw_curve = prior.get("regret_yen_by_soc")
+    if prior.get("applied") and isinstance(raw_curve, dict):
+        regret_curve = {
+            key: float(value)
+            for key, value in raw_curve.items()
+            if isinstance(key, (str, int, float)) and isinstance(value, (int, float)) and not isinstance(value, bool)
+        }
+    return _DecisionPrior(
+        payload=prior,
+        regret_yen_by_soc=regret_curve,
+        weight=_to_optional_float(prior.get("weight")) or 0.0,
+        max_penalty_yen=_to_optional_float(prior.get("max_penalty_yen")) or 0.0,
+    )
+
+
+def _prepare_cost_inputs(
+    context: EnergyModelContext, night_charge: NightChargePreparation, pv_forecast: PvForecastBundle,
+    constraints: SocConstraintSet, *,
+    prior_loader: Callable[..., dict[str, object] | None] | None,
+    target_features_builder: Callable[..., dict[str, object]] | None,
+    as_of: datetime | None,
+) -> _CostInputs:
+    uncertainty = apply_uncertainty_floor(pv_forecast.uncertainty)
+    cost_model = _prepare_cost_model(context, night_charge, as_of)
+    cost_max_soc = cost_max_target_soc(
+        respect_morning_headroom=context.config.cost_respect_morning_headroom_cap,
+        apply_pv_headroom_caps=constraints.apply_pv_headroom_caps,
+        morning_headroom=constraints.morning_headroom,
+        daytime_net_surplus=constraints.daytime_net_surplus,
+        historical_soc_gain=constraints.historical_soc_gain,
+    )
+    load_scenario_values = load_scenarios(pv_forecast.correction)
+    paired_scenario_values = paired_scenarios(pv_forecast.correction)
+    weather_upside_probability_value = weather_upside_probability(context.forecast)
+    peak_target_soc, peak_penalty_factor = _peak_penalty_terms(pv_forecast.correction)
+    prior = _load_decision_prior(context, pv_forecast, prior_loader, target_features_builder)
+    if cost_model.financial_objective != "legacy":
+        # Monetary objective only: avoid adding heuristic penalties to cash costs.
+        peak_penalty_factor = 0.0
+        prior = replace(
+            prior, weight=0.0, max_penalty_yen=0.0,
+            payload={**(prior.payload or {}), "applied": False, "reason": "disabled_net_cost_objective"},
+        )
+    return _CostInputs(
+        uncertainty=uncertainty,
+        cost_model=cost_model,
+        max_target_soc_percent=cost_max_soc,
+        load_scenarios=load_scenario_values,
+        paired_scenarios=paired_scenario_values,
+        weather_upside_probability=weather_upside_probability_value,
+        peak_target_soc_percent=peak_target_soc,
+        peak_penalty_factor=peak_penalty_factor,
+        prior=prior,
+    )
+
+
+def _cost_optimization_request(
+    context: EnergyModelContext, night_charge: NightChargePreparation, pv_forecast: PvForecastBundle,
+    inputs: _CostInputs, charging: _NightCharging,
+) -> SocOptimizationRequest:
+    config = context.config
+    return SocOptimizationRequest(
+        capacity_kwh=night_charge.result.effective_capacity_kwh,
+        soc_now_percent=context.latest_soc_percent,
+        reserve_soc_percent=night_charge.inputs.reserve_soc_percent,
+        hourly_load_kwh=pv_forecast.hourly_load_kwh,
+        hourly_pv_kwh=pv_forecast.hourly_pv_kwh,
+        uncertainty=inputs.uncertainty,
+        cost_model=inputs.cost_model,
+        soc_step_percent=config.cost_soc_step_percent,
+        max_target_soc_percent=inputs.max_target_soc_percent,
+        sigma_buckets=sigma_buckets(),
+        min_pv_multiplier=config.cost_min_pv_multiplier,
+        max_pv_multiplier=config.cost_max_pv_multiplier,
+        load_scenarios=inputs.load_scenarios,
+        joint_scenarios=inputs.paired_scenarios,
+        weather_upside_probability=inputs.weather_upside_probability,
+        weather_upside_z=config.cost_weather_upside_z,
+        peak_soc_target_percent=inputs.peak_target_soc_percent,
+        peak_soc_unmet_penalty_yen_per_kwh=(
+            inputs.cost_model.day_buy_rate_yen_per_kwh * max(0.0, inputs.peak_penalty_factor)
+        ),
+        expected_overnight_discharge_kwh=night_charge.expected_overnight_discharge_kwh,
+        decision_prior_regret_yen_by_soc=inputs.prior.regret_yen_by_soc,
+        decision_prior_weight=inputs.prior.weight,
+        decision_prior_max_penalty_yen=inputs.prior.max_penalty_yen,
+        hourly_pv_max_kwh=pv_forecast.hourly_pv_max_kwh,
+        battery_response=context.battery_response,
+        night_charge_rate_percent_per_hour=charging.rate_percent_per_hour,
+        night_grid_limit_kw=NIGHT_GRID_LIMIT_KW,
+        night_charge_soc_per_kwh=charging.soc_per_kwh,
+        night_charge_start_offset_hours=charging.elapsed_hours,
+        first_half_shares=charging.first_half_shares,
+    )
+
+
+def _cost_risk_payload(config: EnergyModelConfig, inputs: _CostInputs, optimized: Any) -> dict[str, object]:
+    """売買のリスクと、費用計算に使った料金条件の記録。"""
+    cost_model = inputs.cost_model
+    return {
+        "expected_day_buy_kwh": optimized.expected_day_buy_kwh_risk,
+        "expected_sell_kwh": optimized.expected_sell_kwh_risk,
+        "worst_case_day_buy_kwh": optimized.worst_case_day_buy_kwh,
+        "worst_case_sell_kwh": optimized.worst_case_sell_kwh,
+        "buy_risk": optimized.buy_risk,
+        "sell_risk": optimized.sell_risk,
+        "peak_unmet_penalty_factor": inputs.peak_penalty_factor,
+        "export_value_mode": cost_model.export_value_mode,
+        **({"night_grid_meter_factor": cost_model.night_grid_meter_factor}
+           if cost_model.night_grid_meter_factor != 1.0 else {}),
+        "sell_revenue_yen_per_kwh": cost_model.sell_revenue_yen_per_kwh,
+        "sell_opportunity_loss_yen_per_kwh": cost_model.sell_opportunity_loss_yen_per_kwh,
+        "tariff_mode": cost_model.tariff_mode,
+        "monthly_day_buy_kwh_before_target": cost_model.monthly_day_buy_kwh_before_target,
+        "expected_rest_of_month_day_buy_kwh": cost_model.expected_rest_of_month_day_buy_kwh,
+        "monthly_tariff_projection_enabled": cost_model.monthly_tariff_projection_enabled,
+        "monthly_tier_landing_enabled": cost_model.monthly_tier_landing_enabled,
+        "monthly_tier_landing_penalty_yen": optimized.expected_monthly_tier_landing_penalty_yen,
+        "projected_monthly_day_buy_kwh": round(
+            cost_model.monthly_day_buy_kwh_before_target
+            + cost_model.expected_rest_of_month_day_buy_kwh
+            + optimized.expected_day_buy_kwh,
+            4,
+        ),
+        "monthly_tier_landing_penalties": {
+            "tier1_underuse_yen_per_kwh": cost_model.tier1_underuse_penalty_yen_per_kwh,
+            "tier1_crossing_yen_per_kwh": cost_model.tier1_crossing_penalty_yen_per_kwh,
+            "tier2_extra_yen_per_kwh": cost_model.tier2_extra_penalty_yen_per_kwh,
+            "tier3_extra_yen_per_kwh": cost_model.tier3_extra_penalty_yen_per_kwh,
+        },
+        "day_buy_tiers": {
+            "tier1_upper_kwh": cost_model.day_tier1_upper_kwh,
+            "tier2_upper_kwh": cost_model.day_tier2_upper_kwh,
+            "tier1_rate_yen_per_kwh": cost_model.day_tier1_rate_yen_per_kwh,
+            "tier2_rate_yen_per_kwh": cost_model.day_tier2_rate_yen_per_kwh,
+            "tier3_rate_yen_per_kwh": cost_model.day_tier3_rate_yen_per_kwh,
+        },
+        "scenario_count": len(optimized.forecast_scenarios),
+        "scenario_method": (
+            "smoothed_paired_pv_load_residuals"
+            if inputs.paired_scenarios
+            else "pv_sigma_x_load_scenarios_with_weather_upside"
+        ),
+        "weather_upside_probability": inputs.weather_upside_probability,
+        "weather_upside_z": config.cost_weather_upside_z,
+    }
+
+
+def _optimized_result_payload(cost_model: SocCostModel, optimized: Any) -> dict[str, object]:
+    """最適化結果の記録。計量補正がない日は、補正の項目を出さない。"""
+    payload = to_plain_dict(optimized)
+    if cost_model.night_grid_meter_factor != 1.0:
+        payload["calibrated_night_grid_charge_kwh"] = cost_model.calibrated_night_grid_kwh(
+            optimized.required_night_charge_kwh
+        )
+        return payload
+    saved_model = payload.get("cost_model")
+    if isinstance(saved_model, dict):
+        saved_model.pop("night_grid_meter_factor", None)
+    return payload
+
+
+def _cost_optimization_payload(
+    context: EnergyModelContext, night_charge: NightChargePreparation, pv_forecast: PvForecastBundle,
+    constraints: SocConstraintSet, legacy: LegacyOptimizationDecision,
+    inputs: _CostInputs, charging: _NightCharging, optimized: Any,
+) -> dict[str, object]:
+    """採用した目標SOCの根拠を、保存する計画の形に組み立てる。"""
+    cost_model = inputs.cost_model
+    return {
+        **_optimized_result_payload(cost_model, optimized),
+        "objective": cost_model.financial_objective if cost_model.financial_objective != "legacy" else "minimize_night_charge_cost_plus_expected_day_buy_cost_plus_expected_sell_opportunity_loss",
+        "terminal_energy_valuation": {
+            "basis": "deliverable_ac_inventory_at_night_purchase_rate" if context.battery_response is not None else "carried_inventory_at_night_purchase_rate",
+            "overnight_discharge_assumed": False,
+            "rate_yen_per_kwh": cost_model.terminal_energy_value_yen_per_kwh,
+            "expected_credit_yen": optimized.expected_terminal_energy_credit_yen,
+        },
+        "morning_pv_headroom_guard": constraints.morning_headroom,
+        "daytime_net_surplus_headroom_guard": constraints.daytime_net_surplus,
+        "historical_daytime_soc_gain_guard": constraints.historical_soc_gain,
+        "respect_morning_headroom_guard": bool(
+            context.config.cost_respect_morning_headroom_cap and constraints.apply_pv_headroom_caps
+        ),
+        "pv_headroom_cap_policy": {
+            "apply_caps": constraints.apply_pv_headroom_caps,
+            "reason": (
+                "existing_forecast_selected"
+                if constraints.apply_pv_headroom_caps
+                else "physical_pv_selected"
+            ),
+            "selected_method": pv_forecast.selected_method,
+        },
+        "max_target_soc_percent_after_guards": inputs.max_target_soc_percent,
+        "night_grid_capacity": {"grid_limit_kw_assuming_unity_power_factor": NIGHT_GRID_LIMIT_KW,
+                                "forecast_basis": "hourly_forecast_with_optional_historical_half_hour_load_shape",
+                                "elapsed_hours_after_03": charging.elapsed_hours_after_03,
+                                "pv_opportunity_cost": "existing_export_value_contract",
+                                "initial_soc_source": "existing_planner_input_not_realtime_api"},
+        "forecast_correction": pv_forecast.correction.get("rationale", {}),
+        "pv_physical_forecast": pv_forecast.physical_diagnostics,
+        "hourly_weather_pv_shape": pv_forecast.hourly_weather_shape,
+        "soc_decision_feedback_prior": inputs.prior.payload,
+        "monthly_day_buy_before_target": night_charge.monthly_day_buy_before_target,
+        "expected_rest_of_month_day_buy": night_charge.expected_rest_of_month_day_buy,
+        "soc_cost_risk": _cost_risk_payload(context.config, inputs, optimized),
+        "hourly_load_forecast_kwh": {
+            str(k): round(v, 4)
+            for k, v in sorted(pv_forecast.hourly_load_kwh.items())
+        },
+        "hourly_pv_forecast_kwh": {
+            str(k): round(v, 4)
+            for k, v in sorted(pv_forecast.hourly_pv_kwh.items())
+        },
+        **({"hourly_pv_max_kwh": {str(k): v for k, v in sorted(pv_forecast.hourly_pv_max_kwh.items())}}
+           if pv_forecast.hourly_pv_max_kwh is not None else {}),
+        "legacy_peak_objective": legacy.payload,
+    }
+
+
+def _keep_base_targets(result_payload: dict[str, Any]) -> None:
+    """最適化で上書きする前の目標SOCと充電量を、比較用に残す。"""
+    result_payload["target_soc_7_percent_base"] = result_payload.get("target_soc_7_percent")
+    result_payload["required_night_charge_kwh_base"] = result_payload.get("required_night_charge_kwh")
+
+
+def _apply_cost_result(result_payload: dict[str, Any], optimized: Any, effective_capacity_kwh: float) -> None:
+    _keep_base_targets(result_payload)
+    result_payload.update(
+        {
+            "target_soc_7_percent": optimized.target_soc_7_percent,
+            "expected_morning_soc_percent": 100.0 * optimized.target_energy_kwh / effective_capacity_kwh,
+            "required_night_charge_kwh": optimized.required_night_charge_kwh,
+            "target_soc_7_percent_cost_optimized": optimized.target_soc_7_percent,
+            "required_night_charge_kwh_cost_optimized": optimized.required_night_charge_kwh,
+            "soc_expected_total_cost_yen": optimized.total_expected_cost_yen,
+            "soc_expected_day_buy_kwh": optimized.expected_day_buy_kwh,
+            "soc_expected_sell_kwh": optimized.expected_sell_kwh,
+            "soc_expected_peak_unmet_kwh": optimized.expected_peak_unmet_kwh,
+            "soc_expected_peak_unmet_cost_yen": optimized.expected_peak_unmet_cost_yen,
+        }
+    )
+
+
+def _apply_night_capacity(
+    context: EnergyModelContext, night_charge: NightChargePreparation, pv_forecast: PvForecastBundle,
+    legacy: LegacyOptimizationDecision, charging: _NightCharging,
+    result_payload: dict[str, Any], optimization_payload: dict[str, object] | None,
+) -> None:
+    """費用最適化を使わない計画に、夜間の受電上限で届く朝のSOCを反映する。"""
+    # Preserve the device stop target even when its forecast is unreachable.
+    overnight_soc = (max(0.0, night_charge.expected_overnight_discharge_kwh)
+                     * (context.battery_response.discharge_coefficient(23)
+                        if context.battery_response is not None
+                        else 100.0 / night_charge.result.effective_capacity_kwh))
+    initial = max(0.0, min(100.0, context.latest_soc_percent) - overnight_soc)
+    schedule = simulate_night_charge_capacity(
+        initial_soc_percent=initial, target_soc_percent=float(result_payload["target_soc_7_percent"]),
+        rate_percent_per_hour=charging.rate_percent_per_hour, charge_soc_per_kwh=charging.soc_per_kwh,
+        hourly_load_kwh=pv_forecast.hourly_load_kwh, hourly_pv_kwh=pv_forecast.hourly_pv_kwh,
+        battery_response=context.battery_response,
+        start_offset_hours=charging.elapsed_hours,
+        first_half_shares=charging.first_half_shares,
+    )
+    result_payload["expected_morning_soc_percent"] = schedule.end_soc_percent
+    result_payload["required_night_charge_kwh"] = schedule.charge_kwh
+    if optimization_payload is not None:
+        optimization_payload["night_grid_capacity"] = {
+            "grid_limit_kw_assuming_unity_power_factor": NIGHT_GRID_LIMIT_KW,
+            "forecast_basis": "hourly_forecast_with_optional_historical_half_hour_load_shape",
+            "elapsed_hours_after_03": charging.elapsed_hours_after_03,
+            "initial_soc_source": "existing_planner_input_not_realtime_api",
+            "target_soc_before_capacity_limit": legacy.result.target_soc_7_percent if legacy.result else None,
+            "expected_morning_soc_percent": schedule.end_soc_percent,
+        }
+
+
 def run_current_optimizer(
     context: EnergyModelContext,
     night_charge: NightChargePreparation,
@@ -266,308 +666,32 @@ def run_current_optimizer(
     target_features_builder: Callable[..., dict[str, object]] | None = None,
     as_of: datetime | None = None,
 ) -> OptimizationDecision:
-    from app.energy_plan.plan_quality import (
-        _soc_cost_model_from_env,
-        _to_optional_float,
-        _soc_decision_target_features,
-    )
-    config = context.config
-    if not night_charge.charge_rate_info:
-        night_charge.charge_rate_info = estimate_forced_charge_rate_percent_per_hour(context.csv_paths)
-    night_rate = _to_optional_float(night_charge.charge_rate_info.get("percent_per_hour"))
-    if night_rate is None or night_rate <= 0:
-        raise ValueError("night charging rate is unavailable")
-    night_coefficient = context.coefficients.soc_per_kwh_charge
-    load_shares = first_half_load_shares(context.rows, target_date=context.target_date)
-    elapsed = 0.0
-    legacy_elapsed = 0.0
-    if as_of is not None:
-        if as_of.utcoffset() is None:
-            raise ValueError("night charging planning time must have a timezone")
-        zone = ZoneInfo(context.config.timezone)
-        target_day = date.fromisoformat(context.target_date)
-        start = datetime.combine(target_day, timing.NIGHT_CHARGE_START, tzinfo=zone)
-        cutoff = datetime.combine(target_day, timing.FORCED_MONITOR_CUTOFF, tzinfo=zone)
-        elapsed = max(0.0, (min(as_of, cutoff) - start).total_seconds() / 3600)
-        legacy_elapsed = max(0.0, (min(as_of, cutoff) - datetime.combine(target_day, time(3), tzinfo=zone)).total_seconds() / 3600)
+    charging = _prepare_night_charging(context, night_charge, as_of)
     result_payload = dict(night_charge.result_payload)
     optimization_payload: dict[str, object] | None = None
     cost_payload: dict[str, object] | None = None
-    if config.cost_optimization_enabled:
-        uncertainty = apply_uncertainty_floor(pv_forecast.uncertainty)
-        cost_model = _soc_cost_model_from_env(
-            battery_round_trip_efficiency=context.coefficients.battery_round_trip_efficiency,
-            target_date=context.target_date,
-            as_of=as_of,
-            monthly_day_buy_kwh_before_target=(
-                _to_optional_float(night_charge.monthly_day_buy_before_target.get("kwh"))
-                or 0.0
-            ),
-            expected_rest_of_month_day_buy_kwh=(
-                _to_optional_float(night_charge.expected_rest_of_month_day_buy.get("kwh"))
-                or 0.0
-            ),
+    if context.config.cost_optimization_enabled:
+        inputs = _prepare_cost_inputs(
+            context, night_charge, pv_forecast, constraints,
+            prior_loader=prior_loader, target_features_builder=target_features_builder, as_of=as_of,
         )
-        respect_guard = config.cost_respect_morning_headroom_cap
-        cost_model = apply_financial_contract(cost_model, context.target_date)
-        from app.energy_plan.optimization import cost_max_target_soc
-
-        cost_max_soc = cost_max_target_soc(
-            respect_morning_headroom=respect_guard,
-            apply_pv_headroom_caps=constraints.apply_pv_headroom_caps,
-            morning_headroom=constraints.morning_headroom,
-            daytime_net_surplus=constraints.daytime_net_surplus,
-            historical_soc_gain=constraints.historical_soc_gain,
-        )
-        load_scenario_values = load_scenarios(pv_forecast.correction)
-        paired_scenario_values = paired_scenarios(pv_forecast.correction)
-        weather_upside_probability_value = weather_upside_probability(
-            context.forecast
-        )
-        peak_penalty = pv_forecast.correction.get("peak_penalty", {})
-        peak_target_soc = _to_optional_float(
-            peak_penalty.get("target_peak_soc_percent")
-            if isinstance(peak_penalty, dict)
-            else None
-        )
-        peak_penalty_factor = (
-            _to_optional_float(
-                peak_penalty.get("applied_factor")
-                if isinstance(peak_penalty, dict)
-                else None
-            )
-            or 0.0
-        )
-        prior_reader = prior_loader or load_soc_decision_prior_from_firestore
-        target_builder = target_features_builder or _soc_decision_target_features
-        prior = prior_reader(
-            target_date=context.target_date,
-            target_features=target_builder(
-                forecast=context.forecast,
-                hourly_load_forecast=pv_forecast.hourly_load_kwh,
-                hourly_pv_forecast=pv_forecast.hourly_pv_kwh,
-                final_pv_forecast_source=pv_forecast.source,
-            ),
-        )
-        prior_regret_curve: dict[float | str, float] | None = None
-        raw_prior_curve = prior.get("regret_yen_by_soc") if isinstance(prior, dict) else None
-        if isinstance(prior, dict) and prior.get("applied") and isinstance(raw_prior_curve, dict):
-            prior_regret_curve = {
-                key: float(value)
-                for key, value in raw_prior_curve.items()
-                if isinstance(key, (str, int, float)) and isinstance(value, (int, float)) and not isinstance(value, bool)
-            }
-        prior_weight = (
-            _to_optional_float(prior.get("weight") if isinstance(prior, dict) else None)
-            or 0.0
-        )
-        prior_max_penalty = (
-            _to_optional_float(
-                prior.get("max_penalty_yen") if isinstance(prior, dict) else None
-            )
-            or 0.0
-        )
-        if cost_model.financial_objective != "legacy":
-            # Monetary objective only: avoid adding heuristic penalties to cash costs.
-            peak_penalty_factor = 0.0
-            prior_weight = 0.0
-            prior_max_penalty = 0.0
-            prior = {**(prior or {}), "applied": False, "reason": "disabled_net_cost_objective"}
-        optimized = optimize_request(SocOptimizationRequest(
-            capacity_kwh=night_charge.result.effective_capacity_kwh,
-            soc_now_percent=context.latest_soc_percent,
-            reserve_soc_percent=night_charge.inputs.reserve_soc_percent,
-            hourly_load_kwh=pv_forecast.hourly_load_kwh,
-            hourly_pv_kwh=pv_forecast.hourly_pv_kwh,
-            uncertainty=uncertainty,
-            cost_model=cost_model,
-            soc_step_percent=config.cost_soc_step_percent,
-            max_target_soc_percent=cost_max_soc,
-            sigma_buckets=sigma_buckets(),
-            min_pv_multiplier=config.cost_min_pv_multiplier,
-            max_pv_multiplier=config.cost_max_pv_multiplier,
-            load_scenarios=load_scenario_values,
-            joint_scenarios=paired_scenario_values,
-            weather_upside_probability=weather_upside_probability_value,
-            weather_upside_z=config.cost_weather_upside_z,
-            peak_soc_target_percent=peak_target_soc,
-            peak_soc_unmet_penalty_yen_per_kwh=(
-                cost_model.day_buy_rate_yen_per_kwh * max(0.0, peak_penalty_factor)
-            ),
-            expected_overnight_discharge_kwh=night_charge.expected_overnight_discharge_kwh,
-            decision_prior_regret_yen_by_soc=prior_regret_curve,
-            decision_prior_weight=prior_weight,
-            decision_prior_max_penalty_yen=prior_max_penalty,
-            hourly_pv_max_kwh=pv_forecast.hourly_pv_max_kwh,
-            battery_response=context.battery_response,
-            night_charge_rate_percent_per_hour=night_rate,
-            night_grid_limit_kw=NIGHT_GRID_LIMIT_KW,
-            night_charge_soc_per_kwh=night_coefficient,
-            night_charge_start_offset_hours=elapsed,
-            first_half_shares=load_shares,
-        ))
+        optimized = optimize_request(_cost_optimization_request(context, night_charge, pv_forecast, inputs, charging))
         if optimized is not None:
-            optimized_payload = to_plain_dict(optimized)
-            if cost_model.night_grid_meter_factor == 1.0:
-                saved_model = optimized_payload.get("cost_model")
-                if isinstance(saved_model, dict):
-                    saved_model.pop("night_grid_meter_factor", None)
-            cost_payload = {
-                **optimized_payload,
-                **({"calibrated_night_grid_charge_kwh": cost_model.calibrated_night_grid_kwh(
-                    optimized.required_night_charge_kwh
-                )} if cost_model.night_grid_meter_factor != 1.0 else {}),
-                "objective": cost_model.financial_objective if cost_model.financial_objective != "legacy" else "minimize_night_charge_cost_plus_expected_day_buy_cost_plus_expected_sell_opportunity_loss",
-                "terminal_energy_valuation": {
-                    "basis": "deliverable_ac_inventory_at_night_purchase_rate" if context.battery_response is not None else "carried_inventory_at_night_purchase_rate",
-                    "overnight_discharge_assumed": False,
-                    "rate_yen_per_kwh": cost_model.terminal_energy_value_yen_per_kwh,
-                    "expected_credit_yen": optimized.expected_terminal_energy_credit_yen,
-                },
-                "morning_pv_headroom_guard": constraints.morning_headroom,
-                "daytime_net_surplus_headroom_guard": constraints.daytime_net_surplus,
-                "historical_daytime_soc_gain_guard": constraints.historical_soc_gain,
-                "respect_morning_headroom_guard": bool(
-                    respect_guard and constraints.apply_pv_headroom_caps
-                ),
-                "pv_headroom_cap_policy": {
-                    "apply_caps": constraints.apply_pv_headroom_caps,
-                    "reason": (
-                        "existing_forecast_selected"
-                        if constraints.apply_pv_headroom_caps
-                        else "physical_pv_selected"
-                    ),
-                    "selected_method": pv_forecast.selected_method,
-                },
-                "max_target_soc_percent_after_guards": cost_max_soc,
-                "night_grid_capacity": {"grid_limit_kw_assuming_unity_power_factor": NIGHT_GRID_LIMIT_KW,
-                                        "forecast_basis": "hourly_forecast_with_optional_historical_half_hour_load_shape",
-                                        "elapsed_hours_after_03": legacy_elapsed,
-                                        "pv_opportunity_cost": "existing_export_value_contract",
-                                        "initial_soc_source": "existing_planner_input_not_realtime_api"},
-                "forecast_correction": pv_forecast.correction.get("rationale", {}),
-                "pv_physical_forecast": pv_forecast.physical_diagnostics,
-                "hourly_weather_pv_shape": pv_forecast.hourly_weather_shape,
-                "soc_decision_feedback_prior": prior,
-                "monthly_day_buy_before_target": night_charge.monthly_day_buy_before_target,
-                "expected_rest_of_month_day_buy": night_charge.expected_rest_of_month_day_buy,
-                "soc_cost_risk": {
-                    "expected_day_buy_kwh": optimized.expected_day_buy_kwh_risk,
-                    "expected_sell_kwh": optimized.expected_sell_kwh_risk,
-                    "worst_case_day_buy_kwh": optimized.worst_case_day_buy_kwh,
-                    "worst_case_sell_kwh": optimized.worst_case_sell_kwh,
-                    "buy_risk": optimized.buy_risk,
-                    "sell_risk": optimized.sell_risk,
-                    "peak_unmet_penalty_factor": peak_penalty_factor,
-                    "export_value_mode": cost_model.export_value_mode,
-                    **({"night_grid_meter_factor": cost_model.night_grid_meter_factor}
-                       if cost_model.night_grid_meter_factor != 1.0 else {}),
-                    "sell_revenue_yen_per_kwh": cost_model.sell_revenue_yen_per_kwh,
-                    "sell_opportunity_loss_yen_per_kwh": cost_model.sell_opportunity_loss_yen_per_kwh,
-                    "tariff_mode": cost_model.tariff_mode,
-                    "monthly_day_buy_kwh_before_target": cost_model.monthly_day_buy_kwh_before_target,
-                    "expected_rest_of_month_day_buy_kwh": cost_model.expected_rest_of_month_day_buy_kwh,
-                    "monthly_tariff_projection_enabled": cost_model.monthly_tariff_projection_enabled,
-                    "monthly_tier_landing_enabled": cost_model.monthly_tier_landing_enabled,
-                    "monthly_tier_landing_penalty_yen": optimized.expected_monthly_tier_landing_penalty_yen,
-                    "projected_monthly_day_buy_kwh": round(
-                        cost_model.monthly_day_buy_kwh_before_target
-                        + cost_model.expected_rest_of_month_day_buy_kwh
-                        + optimized.expected_day_buy_kwh,
-                        4,
-                    ),
-                    "monthly_tier_landing_penalties": {
-                        "tier1_underuse_yen_per_kwh": cost_model.tier1_underuse_penalty_yen_per_kwh,
-                        "tier1_crossing_yen_per_kwh": cost_model.tier1_crossing_penalty_yen_per_kwh,
-                        "tier2_extra_yen_per_kwh": cost_model.tier2_extra_penalty_yen_per_kwh,
-                        "tier3_extra_yen_per_kwh": cost_model.tier3_extra_penalty_yen_per_kwh,
-                    },
-                    "day_buy_tiers": {
-                        "tier1_upper_kwh": cost_model.day_tier1_upper_kwh,
-                        "tier2_upper_kwh": cost_model.day_tier2_upper_kwh,
-                        "tier1_rate_yen_per_kwh": cost_model.day_tier1_rate_yen_per_kwh,
-                        "tier2_rate_yen_per_kwh": cost_model.day_tier2_rate_yen_per_kwh,
-                        "tier3_rate_yen_per_kwh": cost_model.day_tier3_rate_yen_per_kwh,
-                    },
-                    "scenario_count": len(optimized.forecast_scenarios),
-                    "scenario_method": (
-                        "smoothed_paired_pv_load_residuals"
-                        if paired_scenario_values
-                        else "pv_sigma_x_load_scenarios_with_weather_upside"
-                    ),
-                    "weather_upside_probability": weather_upside_probability_value,
-                    "weather_upside_z": config.cost_weather_upside_z,
-                },
-                "hourly_load_forecast_kwh": {
-                    str(k): round(v, 4)
-                    for k, v in sorted(pv_forecast.hourly_load_kwh.items())
-                },
-                "hourly_pv_forecast_kwh": {
-                    str(k): round(v, 4)
-                    for k, v in sorted(pv_forecast.hourly_pv_kwh.items())
-                },
-                **({"hourly_pv_max_kwh": {str(k): v for k, v in sorted(pv_forecast.hourly_pv_max_kwh.items())}}
-                   if pv_forecast.hourly_pv_max_kwh is not None else {}),
-                "legacy_peak_objective": legacy.payload,
-            }
-            result_payload["target_soc_7_percent_base"] = result_payload.get(
-                "target_soc_7_percent"
+            cost_payload = _cost_optimization_payload(
+                context, night_charge, pv_forecast, constraints, legacy, inputs, charging, optimized,
             )
-            result_payload["required_night_charge_kwh_base"] = result_payload.get(
-                "required_night_charge_kwh"
-            )
-            result_payload.update(
-                {
-                    "target_soc_7_percent": optimized.target_soc_7_percent,
-                    "expected_morning_soc_percent": 100.0 * optimized.target_energy_kwh / night_charge.result.effective_capacity_kwh,
-                    "required_night_charge_kwh": optimized.required_night_charge_kwh,
-                    "target_soc_7_percent_cost_optimized": optimized.target_soc_7_percent,
-                    "required_night_charge_kwh_cost_optimized": optimized.required_night_charge_kwh,
-                    "soc_expected_total_cost_yen": optimized.total_expected_cost_yen,
-                    "soc_expected_day_buy_kwh": optimized.expected_day_buy_kwh,
-                    "soc_expected_sell_kwh": optimized.expected_sell_kwh,
-                    "soc_expected_peak_unmet_kwh": optimized.expected_peak_unmet_kwh,
-                    "soc_expected_peak_unmet_cost_yen": optimized.expected_peak_unmet_cost_yen,
-                }
-            )
+            _apply_cost_result(result_payload, optimized, night_charge.result.effective_capacity_kwh)
             optimization_payload = cost_payload
 
     if optimization_payload is None and legacy.payload is not None and legacy.result is not None:
-        result_payload["target_soc_7_percent_base"] = result_payload.get(
-            "target_soc_7_percent"
-        )
-        result_payload["required_night_charge_kwh_base"] = result_payload.get(
-            "required_night_charge_kwh"
-        )
+        _keep_base_targets(result_payload)
         result_payload["target_soc_7_percent"] = legacy.result.target_soc_7_percent
         result_payload["required_night_charge_kwh"] = legacy.result.required_night_charge_kwh
         optimization_payload = legacy.payload
     if cost_payload is None:
-        # Preserve the device stop target even when its forecast is unreachable.
-        overnight_soc = (max(0.0, night_charge.expected_overnight_discharge_kwh)
-                         * (context.battery_response.discharge_coefficient(23)
-                            if context.battery_response is not None
-                            else 100.0 / night_charge.result.effective_capacity_kwh))
-        initial = max(0.0, min(100.0, context.latest_soc_percent) - overnight_soc)
-        schedule = simulate_night_charge_capacity(
-            initial_soc_percent=initial, target_soc_percent=float(result_payload["target_soc_7_percent"]),
-            rate_percent_per_hour=night_rate, charge_soc_per_kwh=night_coefficient,
-            hourly_load_kwh=pv_forecast.hourly_load_kwh, hourly_pv_kwh=pv_forecast.hourly_pv_kwh,
-            battery_response=context.battery_response,
-            start_offset_hours=elapsed,
-            first_half_shares=load_shares,
+        _apply_night_capacity(
+            context, night_charge, pv_forecast, legacy, charging, result_payload, optimization_payload,
         )
-        result_payload["expected_morning_soc_percent"] = schedule.end_soc_percent
-        result_payload["required_night_charge_kwh"] = schedule.charge_kwh
-        if optimization_payload is not None:
-            optimization_payload["night_grid_capacity"] = {
-                "grid_limit_kw_assuming_unity_power_factor": NIGHT_GRID_LIMIT_KW,
-                "forecast_basis": "hourly_forecast_with_optional_historical_half_hour_load_shape",
-                "elapsed_hours_after_03": legacy_elapsed,
-                "initial_soc_source": "existing_planner_input_not_realtime_api",
-                "target_soc_before_capacity_limit": legacy.result.target_soc_7_percent if legacy.result else None,
-                "expected_morning_soc_percent": schedule.end_soc_percent,
-            }
     return OptimizationDecision(
         result_payload=result_payload,
         optimization_payload=optimization_payload,

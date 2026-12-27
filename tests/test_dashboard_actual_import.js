@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const storageKey = "dashboardActualImport";
 const execution = "solar-actual-import-abc12";
 const completedAt = "2026-11-05T06:00:00Z";
-const sources = ["dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard.js"]
+const sources = ["dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard_variables_table.js", "dashboard_actual_import.js", "dashboard.js"]
   .map((filename) => [filename, fs.readFileSync(path.join(__dirname, "..", "static", filename), "utf8")]);
 
 function browserGroup() {

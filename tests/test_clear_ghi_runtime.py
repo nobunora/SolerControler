@@ -332,10 +332,6 @@ def test_real_optimizer_to_plan_persistence_keeps_single_trace_and_hourly_source
     monkeypatch.setattr("app.energy_plan.workflow._load_execution_context", lambda config: context)
     monkeypatch.setattr("app.energy_plan.workflow._build_consumption_forecasts", lambda context: ConsumptionForecastBundle(consumption, consumption, {}, None))
     monkeypatch.setattr("app.energy_plan.workflow.load_soc_decision_prior_from_firestore", lambda **kwargs: {"applied": False})
-    def obsolete(*args, **kwargs):
-        pytest.fail("old PV generation path was invoked")
-    monkeypatch.setattr("app.energy_plan.workflow._build_selected_pv_forecast", obsolete)
-    monkeypatch.setattr("app.energy_plan.workflow._prepare_night_charge", obsolete)
     output = build_energy_plan(config, calibration=pack(), as_of=NOW)
     output.persist()
     document = json.loads(output.output_path.read_text(encoding="utf-8"))
@@ -361,7 +357,7 @@ def test_missing_timestamped_radiation_stops_before_decision_or_output(monkeypat
     monkeypatch.setattr("app.energy_plan.workflow._build_consumption_forecasts", lambda context: consumption)
     def forbidden(*args, **kwargs):
         pytest.fail("invalid forecast must not reach a decision or output")
-    for name in ("_build_soc_constraints", "_run_legacy_soc_optimization", "_run_soc_optimization", "_build_energy_model_output", "_build_selected_pv_forecast"):
+    for name in ("_build_soc_constraints", "_run_legacy_soc_optimization", "_run_soc_optimization", "_build_energy_model_output"):
         monkeypatch.setattr(f"app.energy_plan.workflow.{name}", forbidden)
     with pytest.raises(ValueError, match="timestamped radiation"):
         build_energy_plan(context.config, calibration=pack(), as_of=NOW)

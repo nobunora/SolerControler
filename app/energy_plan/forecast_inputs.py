@@ -18,14 +18,6 @@ def load_rows_for_consumption_forecast(rows: list[dict[str, Any]]) -> list[dict[
     return out
 
 
-def pv_forecast_totals(pv_forecast: dict[str, object] | None) -> dict[str, object]:
-    """Return PV forecast totals only when the optional forecast is enabled."""
-    if not pv_forecast or not pv_forecast.get("enabled"):
-        return {}
-    totals = pv_forecast.get("totals", {})
-    return totals if isinstance(totals, dict) else {}
-
-
 def hourly_pv_kwh_from_forecast(
     pv_forecast: dict[str, object] | None,
     *,
@@ -156,69 +148,10 @@ def build_hourly_pv_forecast(
     return {hour: total * profile[hour] for hour in hours}
 
 
-def reshape_hourly_pv_by_weather(
-    hourly_pv_kwh: dict[int, float],
-    forecast: dict[str, object],
-    *,
-    enabled: bool,
-    blend: float,
-) -> tuple[dict[int, float], dict[str, object]]:
-    """Blend the PV profile toward forecast shortwave radiation without changing its total."""
-    if not enabled:
-        return hourly_pv_kwh, {"enabled": False, "reason": "disabled"}
-    hourly_weather = forecast.get("hourly_weather")
-    if not isinstance(hourly_weather, list):
-        return hourly_pv_kwh, {"enabled": False, "reason": "no_hourly_weather"}
-
-    weights: dict[int, float] = {}
-    for row in hourly_weather:
-        if not isinstance(row, dict):
-            continue
-        hour = _optional_int(row.get("hour"))
-        if hour is None or not 7 <= hour < 23:
-            continue
-        shortwave = _optional_float(row.get("shortwave_radiation_w_m2"))
-        if shortwave is not None:
-            weights[hour] = max(0.0, shortwave)
-    if sum(weights.values()) <= 0:
-        return hourly_pv_kwh, {"enabled": False, "reason": "no_positive_shortwave"}
-
-    original_total = sum(max(0.0, value) for value in hourly_pv_kwh.values())
-    if original_total <= 0:
-        return hourly_pv_kwh, {"enabled": False, "reason": "no_hourly_pv_total"}
-
-    total_weight = sum(weights.values())
-    reshaped = {hour: original_total * weights.get(hour, 0.0) / total_weight for hour in range(7, 23)}
-    clamped_blend = max(0.0, min(1.0, blend))
-    out = {
-        hour: max(0.0, hourly_pv_kwh.get(hour, 0.0)) * (1.0 - clamped_blend)
-        + reshaped[hour] * clamped_blend
-        for hour in range(7, 23)
-    }
-    return out, {
-        "enabled": True,
-        "method": "blend_existing_pv_shape_with_hourly_shortwave",
-        "blend": clamped_blend,
-        "source": forecast.get("source"),
-        "original_total_kwh": round(original_total, 4),
-        "reshaped_total_kwh": round(sum(out.values()), 4),
-        "shortwave_hours": sorted(weights),
-    }
-
-
 def _optional_float(value: object) -> float | None:
     if not isinstance(value, (int, float, str)):
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _optional_int(value: object) -> int | None:
-    if not isinstance(value, (int, float, str)):
-        return None
-    try:
-        return int(value)
     except (TypeError, ValueError):
         return None

@@ -8,13 +8,13 @@ import os
 import time
 import tempfile
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from collections import defaultdict
 from collections.abc import Callable
-from concurrent.futures import FIRST_EXCEPTION, CancelledError, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_EXCEPTION, CancelledError, Future, ThreadPoolExecutor, wait
 from functools import partial
 from threading import Event
 from zoneinfo import ZoneInfo
@@ -25,7 +25,7 @@ from app.backup.night_plan_archive import _parse_gs_uri as _parse_gs_uri
 from app.dashboard.data import clear_dashboard_cache, load_dashboard_slice
 from app.dashboard.aggregation import _monitoring_history_start
 from app.dashboard.models import DashboardSlice
-from app.dashboard.revision_reader import RevisionSnapshot
+from app.dashboard.revision_reader import RevisionReader, RevisionSnapshot
 from app.dashboard.slice_assembler import extract_pv_forecast_diagnostics
 from app.separated_runtime.plan import PublishedPlan
 
@@ -647,6 +647,286 @@ def _check_source_epoch_order(previous: dict[str, str], incoming: dict[str, str]
             raise ValueError("dashboard actuals source epoch cannot regress")
 
 
+_EPOCH_MAX_DOCUMENTS = 3660
+# 保持境界より古い行を別枠でも要約する対象。
+_EPOCH_RETAINED_SOURCES = frozenset({
+    "sunshine_daily", "battery_daily_metrics", "forecast_hourly", "forecast_hourly_snapshots",
+    "forecast_hourly_reconstructed", "forecast_plans", "dashboard_daily_metrics", "night_charge_plans",
+    "monitoring_samples", "cost_daily", "analog_plans"})
+# 実績取込みが所有する対象。除外日の行はこの対象だけ要約から外す。
+_EPOCH_ACTUAL_IMPORT_SOURCES = (
+    "monitoring_samples", "cost_daily", "battery_daily_metrics", "dashboard_daily_metrics", "latest_battery")
+_EPOCH_BOUND_SOURCES = (
+    ("sunshine_daily", "date"), ("cost_daily", "date"), ("battery_daily_metrics", "date"),
+    ("forecast_hourly", "date"), ("monitoring_samples", "ts"), ("forecast_hourly_reconstructed", "date"))
+_EPOCH_DATED_SOURCES = (
+    "sunshine_daily", "battery_daily_metrics", "forecast_hourly", "forecast_hourly_snapshots",
+    "forecast_hourly_reconstructed", "forecast_plans", "dashboard_daily_metrics", "night_charge_plans")
+# 1回の上限を超えるため、ページに分けて読む対象(総件数の上限, エラー表示名)。
+_EPOCH_PAGED_SOURCES = {
+    "forecast_hourly": (24 * 1096, "hourly forecast"),
+    "forecast_hourly_snapshots": (24 * 1096 * 8, "hourly forecast snapshots"),
+    "forecast_hourly_reconstructed": (24 * 1096, "reconstructed hourly forecast"),
+}
+# 期間で絞らずに読む対象(記録名, 日付の項目)。_epoch_source_readersの末尾と同じ順序。
+_EPOCH_UNDATED_SOURCES = (
+    ("cost_daily", "date"), ("model_parameters", "name"), ("settings_events", "recorded_at"),
+    ("latest_plan", "date"), ("latest_battery", "date"))
+
+
+class _EpochReadControl:
+    """全workerが共有する期限と停止信号。最大4並列の読取を管理する。"""
+
+    def __init__(self, deadline: float) -> None:
+        self.deadline = deadline
+        self.stop_event = Event()
+
+    def timeout(self) -> float:
+        if self.stop_event.is_set():
+            raise CancelledError("dashboard source read stopped")
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("dashboard source revision deadline exceeded")
+        return min(4.0, remaining)
+
+    def _read_one(self, reader: Callable[[], Any]) -> Any:
+        try:
+            self.timeout()
+            return reader()
+        except BaseException:
+            self.stop_event.set()
+            raise
+
+    def read_parallel(self, readers: list[Callable[[], Any]]) -> list[Any]:
+        executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dashboard-epoch")
+        futures: list[Future[Any]] = []
+        failure: BaseException | None = None
+        results: list[Any] = []
+        try:
+            futures = [executor.submit(self._read_one, reader) for reader in readers]
+            done, pending = wait(futures, return_when=FIRST_EXCEPTION)
+            failed = _first_original_failure([future for future in futures if future in done])
+            if failed is not None:
+                for future in pending:
+                    future.cancel()
+                failed.result()
+            self.timeout()
+            results = [future.result() for future in futures]
+        except BaseException as exc:
+            self.stop_event.set()
+            failure = exc
+        finally:
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
+        if failure is not None:
+            if isinstance(failure, CancelledError):
+                # A sibling can observe stop before the originating worker's
+                # Future has stored its exception. Resolve it after joining.
+                failed = _first_original_failure(futures)
+                if failed is not None:
+                    failed.result()
+            raise failure
+        return results
+
+
+def _first_original_failure(futures: list[Future[Any]]) -> Future[Any] | None:
+    """停止の連鎖で生じた取消しを除き、最初に失敗した読取を返す。"""
+    return next((future for future in futures if not future.cancelled()
+                 and future.exception() is not None
+                 and not isinstance(future.exception(), CancelledError)), None)
+
+
+@dataclass(frozen=True)
+class _EpochWindow:
+    start: date
+    end: date
+    monitoring_start: date
+    retained_before: str | None
+
+    def source_start(self, name: str) -> date:
+        return self.monitoring_start if name == "dashboard_daily_metrics" else self.start
+
+
+@dataclass
+class _EpochRecorder:
+    """読み取った行の版を対象ごとに集め、読取件数を数える。"""
+
+    timeout: Callable[[], float]
+    excluded_dates: frozenset[str]
+    history_compare_before: str | None
+    read_count: int
+    cached_reads: int
+    retained_before: str | None = None
+    groups: dict[str, list[tuple[str, str]]] = field(default_factory=lambda: defaultdict(list))
+
+    def record(self, collection: str, snapshots: list[Any], *, stamp_field: str = "date") -> list[Any]:
+        self.timeout()
+        self.read_count += len(snapshots)
+        if len(snapshots) > _EPOCH_MAX_DOCUMENTS:
+            raise ValueError("dashboard source revision query exceeds 3660 documents")
+        for snapshot in snapshots:
+            if snapshot.exists:
+                self._record_revision(collection, snapshot, stamp_field)
+        return snapshots
+
+    def _record_revision(self, collection: str, snapshot: Any, stamp_field: str) -> None:
+        updated = snapshot.update_time
+        if not isinstance(updated, datetime) or updated.utcoffset() is None:
+            raise ValueError("dashboard source native revision is unavailable")
+        row = snapshot.to_dict() or {}
+        day = str(row.get(stamp_field) or snapshot.id)[:10]
+        nanos = getattr(updated, "nanosecond", 0) or updated.microsecond * 1000
+        revision = updated.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + f".{nanos:09d}+00:00"
+        # Every document participates in the digest, including corrected
+        # old dates. Grouping by source scope keeps full SHA256 evidence
+        # within GCS metadata; no row or digest is silently truncated.
+        if day in self.excluded_dates and collection in _EPOCH_ACTUAL_IMPORT_SOURCES:
+            return
+        entry = (f"{day}/{snapshot.id}", revision)
+        self.groups[collection].append(entry)
+        if self.retained_before and collection in _EPOCH_RETAINED_SOURCES:
+            if day < self.retained_before:
+                self.groups[f"retained/{collection}"].append(entry)
+            if self.history_compare_before and day < self.history_compare_before:
+                self.groups[f"compare_retained/{collection}"].append(entry)
+
+    def components(self) -> dict[str, str]:
+        """対象ごとに「最新の版|件数|全行の要約」を作る。"""
+        components: dict[str, str] = {}
+        for key, rows in self.groups.items():
+            unique = sorted(set(rows))
+            digest = hashlib.sha256(json.dumps(unique, separators=(",", ":")).encode()).hexdigest()
+            components[key] = f"{max(stamp for _, stamp in unique)}|{len(unique)}|{digest}"
+        return components
+
+
+def _read_epoch_window(client: Any, reader: RevisionReader, control: _EpochReadControl, recorder: _EpochRecorder,
+                       *, history_scope: bool) -> _EpochWindow:
+    """各対象の最初と最後の行から、版を確認する期間を決める。"""
+    def bound_rows(collection: str, field_name: str) -> list[Any]:
+        query = client.collection(collection).select([field_name]).order_by(field_name)
+        return reader.query(query.limit(1)) + reader.query(query.limit_to_last(1), last=True)
+
+    bounds: list[str] = []
+    bound_results = control.read_parallel([partial(bound_rows, collection, field_name)
+                                           for collection, field_name in _EPOCH_BOUND_SOURCES])
+    for (collection, field_name), samples in zip(_EPOCH_BOUND_SOURCES, bound_results):
+        for snapshot in recorder.record(f"bounds_{collection}", samples, stamp_field=field_name):
+            bounds.append(str((snapshot.to_dict() or {})[field_name])[:10])
+    if not bounds:
+        raise ValueError("dashboard source revision bounds are unavailable")
+    end = date.fromisoformat(max(bounds))
+    retained_before = (end - timedelta(days=30)).isoformat() if history_scope else None
+    start = date.fromisoformat(min(bounds)) if history_scope else end - timedelta(days=30)
+    monitoring_start = date.fromisoformat(_monitoring_history_start(start, include_static=True))
+    return _EpochWindow(start, end, monitoring_start, retained_before)
+
+
+def _epoch_analog_dates(pages: list[list[Any]]) -> set[str]:
+    """夜間計画が参照した類似日を集める。"""
+    analog_dates = set()
+    for page in pages:
+        for snapshot in page:
+            row = snapshot.to_dict() or {}
+            for section in ("decision_rationale", "daytime_soc_optimization"):
+                correction = (row.get(section) or {}).get("forecast_correction") or {}
+                analog_day = (correction.get("recent_and_analog_hourly_floor") or {}).get("analog_day")
+                if analog_day:
+                    analog_dates.add(date.fromisoformat(str(analog_day)).isoformat())
+    return analog_dates
+
+
+def _read_epoch_dated_source(name: str, *, client: Any, reader: RevisionReader, window: _EpochWindow,
+                             revision_snapshot: RevisionSnapshot | None) -> tuple[list[list[Any]], list[Any], int, int]:
+    """期間内の行を読み、(ページ, 類似日の計画, 先読みの重複件数, 再利用件数)を返す。"""
+    source_start, source_end = window.source_start(name).isoformat(), window.end.isoformat()
+    fields = ["date"]
+    if name == "night_charge_plans":
+        fields.extend(["decision_rationale.forecast_correction.recent_and_analog_hourly_floor.analog_day",
+                       "daytime_soc_optimization.forecast_correction.recent_and_analog_hourly_floor.analog_day"])
+    query = client.collection(name).where("date", ">=", source_start).where("date", "<=", source_end)
+    query = query.select(fields)
+    cached = revision_snapshot.find(name, "date", source_start, source_end) if revision_snapshot else None
+    pages: list[list[Any]] = cached if cached is not None else []
+    sentinel_reads = 0
+    if cached is None and name in _EPOCH_PAGED_SOURCES:
+        max_documents, source_label = _EPOCH_PAGED_SOURCES[name]
+        pages, sentinel_reads = reader.pages(
+            query.order_by("date").order_by("__name__"), "date", max_documents=max_documents, label=source_label)
+    elif cached is None:
+        samples = reader.query(query.limit(_EPOCH_MAX_DOCUMENTS + 1))
+        if len(samples) > _EPOCH_MAX_DOCUMENTS:
+            raise ValueError("dashboard source revision query exceeds 3660 documents")
+        pages.append(samples)
+    if revision_snapshot is not None and cached is None:
+        revision_snapshot.remember(name, "date", source_start, source_end, pages)
+    analog: list[Any] = []
+    analog_dates = _epoch_analog_dates(pages) if name == "night_charge_plans" else set()
+    if analog_dates:
+        refs = [client.collection(name).document(day) for day in sorted(analog_dates)]
+        analog = reader.documents(client, refs, ["date"])
+    return pages, analog, sentinel_reads, sum(map(len, cached)) if cached is not None else 0
+
+
+def _read_epoch_monitoring(*, client: Any, reader: RevisionReader, window: _EpochWindow,
+                           revision_snapshot: RevisionSnapshot | None) -> tuple[list[list[Any]], int, int]:
+    """監視の行を読み、(ページ, 先読みの重複件数, 再利用件数)を返す。"""
+    monitoring_start = window.monitoring_start.isoformat()
+    monitoring_end = (window.end + timedelta(days=1)).isoformat()
+    if revision_snapshot is not None:
+        cached = revision_snapshot.find("monitoring_samples", "ts", monitoring_start, monitoring_end, inclusive=False)
+        if cached is not None:
+            return cached, 0, sum(map(len, cached))
+    monitoring_query = (client.collection("monitoring_samples").where("ts", ">=", monitoring_start)
+                        .where("ts", "<", monitoring_end)
+                        .order_by("ts").order_by("__name__").select(["ts"]))
+    pages, sentinel_reads = reader.pages(monitoring_query, "ts", max_documents=48 * 1096, label="monitoring")
+    if revision_snapshot is not None:
+        revision_snapshot.remember("monitoring_samples", "ts", monitoring_start, monitoring_end, pages, inclusive=False)
+    return pages, sentinel_reads, 0
+
+
+def _epoch_source_readers(client: Any, reader: RevisionReader, window: _EpochWindow,
+                          revision_snapshot: RevisionSnapshot | None) -> list[Callable[[], Any]]:
+    """本体の読取を並べる。順序は_record_epoch_sourcesでの取り出し順と一致させる。"""
+    readers: list[Callable[[], Any]] = [
+        partial(_read_epoch_dated_source, name, client=client, reader=reader, window=window,
+                revision_snapshot=revision_snapshot) for name in _EPOCH_DATED_SOURCES]
+    readers.extend([
+        partial(_read_epoch_monitoring, client=client, reader=reader, window=window, revision_snapshot=revision_snapshot),
+        lambda: reader.query(client.collection("cost_daily").select(["date"]).limit(_EPOCH_MAX_DOCUMENTS + 1)),
+        lambda: reader.query(client.collection("model_parameters").select(["name"]).limit(_EPOCH_MAX_DOCUMENTS + 1)),
+        lambda: reader.query(client.collection("settings_events").select(["recorded_at"]).order_by("recorded_at").limit_to_last(40), last=True),
+        lambda: reader.documents(client, [client.collection("night_charge_plans").document("latest")], ["date"]),
+        lambda: reader.query(client.collection("battery_daily_metrics").select(["date"]).order_by("date").limit_to_last(1), last=True),
+    ])
+    return readers
+
+
+def _record_epoch_sources(results: list[Any], recorder: _EpochRecorder, window: _EpochWindow) -> dict[str, str]:
+    """読取結果を固定の順序で記録し、対象ごとの確認開始日を返す。"""
+    scopes: dict[str, str] = {}
+    dated_count = len(_EPOCH_DATED_SOURCES)
+    for name, (source_pages, analog, source_sentinels, cache_hits) in zip(_EPOCH_DATED_SOURCES, results[:dated_count]):
+        recorder.read_count += source_sentinels
+        recorder.cached_reads += cache_hits
+        for page in source_pages:
+            recorder.record(name, page)
+        scopes[f"scope/{name}"] = window.source_start(name).isoformat()
+        if analog:
+            recorder.record("analog_plans", analog)
+    pages, sentinel_reads, cache_hits = results[dated_count]
+    recorder.read_count += sentinel_reads
+    recorder.cached_reads += cache_hits
+    for page in pages:
+        recorder.record("monitoring_samples", page, stamp_field="ts")
+    scopes["scope/monitoring_samples"] = window.monitoring_start.isoformat()
+    for (name, stamp_field), rows in zip(_EPOCH_UNDATED_SOURCES, results[dated_count + 1:]):
+        recorder.record(name, rows, stamp_field=stamp_field)
+    return scopes
+
+
 def _read_dashboard_source_epoch(client: Any, *, history_scope: bool, deadline: float | None = None,
                                 history_compare_before: str | None = None,
                                 excluded_dates: frozenset[str] = frozenset(),
@@ -663,223 +943,31 @@ def _read_dashboard_source_epoch(client: Any, *, history_scope: bool, deadline: 
     if isinstance(client, IncrementalRevisionClient):
         return client.read_epoch(history_scope=history_scope, deadline=deadline, history_compare_before=history_compare_before,
                                  excluded_dates=excluded_dates, revision_snapshot=revision_snapshot)
-    stop_event = Event()
-    groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    retained_before: str | None = None
-    retained_sources = {"sunshine_daily", "battery_daily_metrics", "forecast_hourly", "forecast_hourly_snapshots",
-                        "forecast_hourly_reconstructed", "forecast_plans", "dashboard_daily_metrics", "night_charge_plans",
-                        "monitoring_samples", "cost_daily", "analog_plans"}
-    read_count = 0
     deadline = deadline if deadline is not None else time.monotonic() + 60.0
     if not math.isfinite(deadline):
         raise ValueError("dashboard source revision requires a finite deadline")
-
-    def timeout() -> float:
-        if stop_event.is_set():
-            raise CancelledError("dashboard source read stopped")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError("dashboard source revision deadline exceeded")
-        return min(4.0, remaining)
-
-    from app.dashboard.revision_reader import RevisionReader
+    control = _EpochReadControl(deadline)
     cached_reads = int(revision_snapshot is not None and revision_snapshot.read_time is not None)
-    reader = RevisionReader(client, timeout, revision_snapshot)
-    read_count += 1
+    reader = RevisionReader(client, control.timeout, revision_snapshot)
+    # 読取時刻を決める最初の1件も読取件数に含める。
+    recorder = _EpochRecorder(control.timeout, excluded_dates, history_compare_before, read_count=1, cached_reads=cached_reads)
 
-    def read_parallel(readers: list[Callable[[], Any]]) -> list[Any]:
-        executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dashboard-epoch")
-        futures = []
-        failure: BaseException | None = None
-        results: list[Any] = []
-
-        def read_one(reader: Callable[[], Any]) -> Any:
-            try:
-                timeout()
-                return reader()
-            except BaseException:
-                stop_event.set()
-                raise
-
-        try:
-            futures = [executor.submit(read_one, reader) for reader in readers]
-            done, pending = wait(futures, return_when=FIRST_EXCEPTION)
-            failed = next((future for future in futures if future in done and not future.cancelled()
-                           and future.exception() is not None
-                           and not isinstance(future.exception(), CancelledError)), None)
-            if failed is not None:
-                for future in pending:
-                    future.cancel()
-                failed.result()
-            timeout()
-            results = [future.result() for future in futures]
-        except BaseException as exc:
-            stop_event.set()
-            failure = exc
-        finally:
-            for future in futures:
-                future.cancel()
-            executor.shutdown(wait=True, cancel_futures=True)
-        if failure is not None:
-            if isinstance(failure, CancelledError):
-                # A sibling can observe stop before the originating worker's
-                # Future has stored its exception. Resolve it after joining.
-                failed = next((future for future in futures if not future.cancelled()
-                               and future.exception() is not None
-                               and not isinstance(future.exception(), CancelledError)), None)
-                if failed is not None:
-                    failed.result()
-            raise failure
-        return results
-
-    def record(collection: str, snapshots: list[Any], *, stamp_field: str = "date") -> list[Any]:
-        nonlocal read_count
-        timeout()
-        read_count += len(snapshots)
-        if len(snapshots) > 3660:
-            raise ValueError("dashboard source revision query exceeds 3660 documents")
-        for snapshot in snapshots:
-            if not snapshot.exists:
-                continue
-            updated = snapshot.update_time
-            if not isinstance(updated, datetime) or updated.utcoffset() is None:
-                raise ValueError("dashboard source native revision is unavailable")
-            row = snapshot.to_dict() or {}
-            day = str(row.get(stamp_field) or snapshot.id)[:10]
-            nanos = getattr(updated, "nanosecond", 0) or updated.microsecond * 1000
-            revision = updated.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + f".{nanos:09d}+00:00"
-            # Every document participates in the digest, including corrected
-            # old dates. Grouping by source scope keeps full SHA256 evidence
-            # within GCS metadata; no row or digest is silently truncated.
-            if day in excluded_dates and collection in (
-                "monitoring_samples", "cost_daily", "battery_daily_metrics", "dashboard_daily_metrics", "latest_battery",
-            ):
-                continue
-            groups[collection].append((f"{day}/{snapshot.id}", revision))
-            if retained_before and collection in retained_sources:
-                if day < retained_before:
-                    groups[f"retained/{collection}"].append((f"{day}/{snapshot.id}", revision))
-                if history_compare_before and day < history_compare_before:
-                    groups[f"compare_retained/{collection}"].append((f"{day}/{snapshot.id}", revision))
-        return snapshots
-
-    bounds: list[str] = []
-    bound_sources = (("sunshine_daily", "date"), ("cost_daily", "date"), ("battery_daily_metrics", "date"),
-                     ("forecast_hourly", "date"), ("monitoring_samples", "ts"), ("forecast_hourly_reconstructed", "date"))
-    def bound_rows(collection: str, field: str) -> list[Any]:
-        query = client.collection(collection).select([field]).order_by(field)
-        return reader.query(query.limit(1)) + reader.query(query.limit_to_last(1), last=True)
-    bound_results = read_parallel([partial(bound_rows, collection, field)
-                                   for collection, field in bound_sources])
-    for (collection, field), samples in zip(bound_sources, bound_results):
-        for snapshot in record(f"bounds_{collection}", samples, stamp_field=field):
-            bounds.append(str((snapshot.to_dict() or {})[field])[:10])
-    if not bounds:
-        raise ValueError("dashboard source revision bounds are unavailable")
-    end = date.fromisoformat(max(bounds))
-    retained_before = (end - timedelta(days=30)).isoformat() if history_scope else None
-    start = date.fromisoformat(min(bounds)) if history_scope else end - timedelta(days=30)
-    monitoring_start = date.fromisoformat(_monitoring_history_start(start, include_static=True))
+    window = _read_epoch_window(client, reader, control, recorder, history_scope=history_scope)
+    recorder.retained_before = window.retained_before
     epoch: dict[str, str] = {}
-    if retained_before:
-        epoch["history_retained_before"] = retained_before
+    if window.retained_before:
+        epoch["history_retained_before"] = window.retained_before
         if history_compare_before:
             date.fromisoformat(history_compare_before)
             epoch["history_compare_before"] = history_compare_before
-    source_names = ("sunshine_daily", "battery_daily_metrics", "forecast_hourly", "forecast_hourly_snapshots",
-                    "forecast_hourly_reconstructed", "forecast_plans", "dashboard_daily_metrics", "night_charge_plans")
-    def source_rows(name: str) -> tuple[list[list[Any]], list[Any], int, int]:
-        source_start = monitoring_start if name == "dashboard_daily_metrics" else start
-        fields = ["date"]
-        if name == "night_charge_plans":
-            fields.extend(["decision_rationale.forecast_correction.recent_and_analog_hourly_floor.analog_day",
-                           "daytime_soc_optimization.forecast_correction.recent_and_analog_hourly_floor.analog_day"])
-        query = client.collection(name).where("date", ">=", source_start.isoformat()).where("date", "<=", end.isoformat())
-        query = query.select(fields)
-        cached = revision_snapshot.find(name, "date", source_start.isoformat(), end.isoformat()) if revision_snapshot else None
-        pages: list[list[Any]] = cached if cached is not None else []
-        sentinel_reads = 0
-        paged_sources = {
-            "forecast_hourly": (24 * 1096, "hourly forecast"),
-            "forecast_hourly_snapshots": (24 * 1096 * 8, "hourly forecast snapshots"),
-            "forecast_hourly_reconstructed": (24 * 1096, "reconstructed hourly forecast"),
-        }
-        if cached is None and name in paged_sources:
-            max_documents, source_label = paged_sources[name]
-            pages, sentinel_reads = reader.pages(
-                query.order_by("date").order_by("__name__"), "date", max_documents=max_documents, label=source_label)
-        elif cached is None:
-            samples = reader.query(query.limit(3661))
-            if len(samples) > 3660:
-                raise ValueError("dashboard source revision query exceeds 3660 documents")
-            pages.append(samples)
-        if revision_snapshot is not None and cached is None:
-            revision_snapshot.remember(name, "date", source_start.isoformat(), end.isoformat(), pages)
-        analog: list[Any] = []
-        if name == "night_charge_plans":
-            analog_dates = set()
-            for page in pages:
-                for snapshot in page:
-                    row = snapshot.to_dict() or {}
-                    for section in ("decision_rationale", "daytime_soc_optimization"):
-                        correction = (row.get(section) or {}).get("forecast_correction") or {}
-                        analog_day = (correction.get("recent_and_analog_hourly_floor") or {}).get("analog_day")
-                        if analog_day:
-                            analog_dates.add(date.fromisoformat(str(analog_day)).isoformat())
-            if analog_dates:
-                refs = [client.collection(name).document(day) for day in sorted(analog_dates)]
-                analog = reader.documents(client, refs, ["date"])
-        return pages, analog, sentinel_reads, sum(map(len, cached)) if cached is not None else 0
-    def monitoring_rows() -> tuple[list[list[Any]], int, int]:
-        monitoring_end = (end + timedelta(days=1)).isoformat()
-        if revision_snapshot is not None:
-            cached = revision_snapshot.find("monitoring_samples", "ts", monitoring_start.isoformat(), monitoring_end, inclusive=False)
-            if cached is not None:
-                return cached, 0, sum(map(len, cached))
-        monitoring_query = (client.collection("monitoring_samples").where("ts", ">=", monitoring_start.isoformat())
-                            .where("ts", "<", monitoring_end)
-                            .order_by("ts").order_by("__name__").select(["ts"]))
-        pages, sentinel_reads = reader.pages(monitoring_query, "ts", max_documents=48 * 1096, label="monitoring")
-        if revision_snapshot is not None:
-            revision_snapshot.remember("monitoring_samples", "ts", monitoring_start.isoformat(), monitoring_end, pages, inclusive=False)
-        return pages, sentinel_reads, 0
-    readers: list[Callable[[], Any]] = [partial(source_rows, name) for name in source_names]
-    readers.extend([
-        monitoring_rows,
-        lambda: reader.query(client.collection("cost_daily").select(["date"]).limit(3661)),
-        lambda: reader.query(client.collection("model_parameters").select(["name"]).limit(3661)),
-        lambda: reader.query(client.collection("settings_events").select(["recorded_at"]).order_by("recorded_at").limit_to_last(40), last=True),
-        lambda: reader.documents(client, [client.collection("night_charge_plans").document("latest")], ["date"]),
-        lambda: reader.query(client.collection("battery_daily_metrics").select(["date"]).order_by("date").limit_to_last(1), last=True),
-    ])
-    results = read_parallel(readers)
-    for name, (source_pages, analog, source_sentinels, cache_hits) in zip(source_names, results[:len(source_names)]):
-        read_count += source_sentinels
-        cached_reads += cache_hits
-        for page in source_pages:
-            record(name, page)
-        source_start = monitoring_start if name == "dashboard_daily_metrics" else start
-        epoch[f"scope/{name}"] = source_start.isoformat()
-        if analog:
-            record("analog_plans", analog)
-    pages, sentinel_reads, cache_hits = results[len(source_names)]
-    read_count += sentinel_reads
-    cached_reads += cache_hits
-    for page in pages:
-        record("monitoring_samples", page, stamp_field="ts")
-    epoch["scope/monitoring_samples"] = monitoring_start.isoformat()
-    for name, field, rows in zip(("cost_daily", "model_parameters", "settings_events", "latest_plan", "latest_battery"),
-                                 ("date", "name", "recorded_at", "date", "date"), results[len(source_names)+1:]):
-        record(name, rows, stamp_field=field)
-    for key, rows in groups.items():
-        unique = sorted(set(rows))
-        digest = hashlib.sha256(json.dumps(unique, separators=(",", ":")).encode()).hexdigest()
-        epoch[key] = f"{max(stamp for _, stamp in unique)}|{len(unique)}|{digest}"
-    timeout()
+    results = control.read_parallel(_epoch_source_readers(client, reader, window, revision_snapshot))
+    epoch.update(_record_epoch_sources(results, recorder, window))
+    epoch.update(recorder.components())
+    control.timeout()
     if emit_metrics:
         print(json.dumps({"event": "dashboard_source_revisions_read", "stage": "snapshot_producer",
-                          "document_reads": read_count - cached_reads, "components": len(epoch), "history_scope": history_scope,
-                          **({"cached_documents": cached_reads} if revision_snapshot is not None else {})}), flush=True)
+                          "document_reads": recorder.read_count - recorder.cached_reads, "components": len(epoch), "history_scope": history_scope,
+                          **({"cached_documents": recorder.cached_reads} if revision_snapshot is not None else {})}), flush=True)
     return epoch
 
 

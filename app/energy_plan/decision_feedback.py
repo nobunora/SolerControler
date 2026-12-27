@@ -11,6 +11,7 @@ from typing import Any
 from app.energy_plan.soc_cost import SocCostModel
 from app.configuration.environment import env_bool, env_float
 from app.parsing.numbers import parse_csv_float, to_float
+from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH
 
 
 MODEL_VERSION = 1
@@ -98,8 +99,8 @@ def _cost_model_from_plan(plan: dict[str, Any]) -> SocCostModel:
         sell_revenue_yen_per_kwh=_finite_float(source.get("sell_revenue_yen_per_kwh"), 0.0),
         tariff_mode=str(source.get("tariff_mode") or "flat"),
         monthly_day_buy_kwh_before_target=_finite_float(source.get("monthly_day_buy_kwh_before_target"), 0.0),
-        day_tier1_upper_kwh=_finite_float(source.get("day_tier1_upper_kwh"), 90.0),
-        day_tier2_upper_kwh=_finite_float(source.get("day_tier2_upper_kwh"), 230.0),
+        day_tier1_upper_kwh=_finite_float(source.get("day_tier1_upper_kwh"), DEFAULT_DAY_TIER1_UPPER_KWH),
+        day_tier2_upper_kwh=_finite_float(source.get("day_tier2_upper_kwh"), DEFAULT_DAY_TIER2_UPPER_KWH),
         day_tier1_rate_yen_per_kwh=_finite_float(source.get("day_tier1_rate_yen_per_kwh"), 31.80),
         day_tier2_rate_yen_per_kwh=_finite_float(source.get("day_tier2_rate_yen_per_kwh"), 39.10),
         day_tier3_rate_yen_per_kwh=_finite_float(source.get("day_tier3_rate_yen_per_kwh"), 43.62),

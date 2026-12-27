@@ -3,14 +3,15 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from app.forecasting.consumption import ConsumptionForecast
+from app.energy_plan.clear_ghi_adapter import _prepare_night_charge_from_hourly
 from app.energy_plan.energy_model import EnergyModelCoefficients
 from app.energy_plan.soc_cost import PvForecastUncertainty
 from app.energy_plan.workflow import (
-    ConsumptionForecastBundle,
     EnergyModelConfig,
     EnergyModelContext,
     LegacyOptimizationDecision,
@@ -21,7 +22,6 @@ from app.energy_plan.workflow import (
     _build_soc_constraints,
     build_energy_plan,
     _load_execution_context,
-    _prepare_night_charge,
     _run_soc_optimization,
     _soc_cap_or_unbounded,
     _DefaultHistoricalInputPort,
@@ -236,21 +236,13 @@ def test_consumption_bundle_preserves_forecast_and_diagnostics(
     assert bundle.occupancy_adjustment is None
 
 
-def _prepare_night_charge_with_pv_totals(
+def _prepare_night_charge_with_hourly_pv(
     monkeypatch: pytest.MonkeyPatch,
-    totals: dict[str, object],
+    hourly_pv_kwh: float,
     *,
     temp_c: object = 25.0,
     battery_temp_c: float | None = None,
 ):
-    forecast = ConsumptionForecast(
-        target_date=datetime(2026, 7, 20).date(),
-        morning_load_kwh=2.0,
-        daytime_load_kwh=8.0,
-        source="test",
-        sample_count=1,
-        features=[],
-    )
     context = EnergyModelContext(
         config=replace(EnergyModelConfig.from_env(), battery_temp_c=battery_temp_c),
         csv_paths=[],
@@ -262,35 +254,25 @@ def _prepare_night_charge_with_pv_totals(
         latest_soc_percent=20.0,
         occupancy_events=[],
     )
-    consumption = ConsumptionForecastBundle(
-        daily=forecast,
-        base_daily=forecast,
-        training_diagnostics={},
-        occupancy_adjustment=None,
+    monkeypatch.setattr(
+        "app.energy_plan.clear_ghi_adapter.monthly_day_buy_kwh_before_target", lambda *_, **__: {}
     )
     monkeypatch.setattr(
-        "app.energy_plan.workflow._build_pv_forecast_or_disabled",
-        lambda **_: {
-            "enabled": True,
-            "totals": totals,
-        },
+        "app.energy_plan.clear_ghi_adapter.expected_rest_of_month_day_buy_kwh", lambda *_, **__: {}
     )
-    monkeypatch.setattr(
-        "app.energy_plan.workflow._monthly_day_buy_kwh_before_target", lambda *_, **__: {}
+    bundle = SimpleNamespace(
+        hourly_pv_kwh=dict.fromkeys(range(24), hourly_pv_kwh),
+        hourly_load_kwh=dict.fromkeys(range(24), 0.05),
     )
-    monkeypatch.setattr(
-        "app.energy_plan.workflow._expected_rest_of_month_day_buy_kwh", lambda *_, **__: {}
-    )
-
-    return _prepare_night_charge(context, consumption)
+    return _prepare_night_charge_from_hourly(context, SimpleNamespace(), bundle)
 
 
 def test_prepare_night_charge_preserves_zero_pv_forecast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preparation = _prepare_night_charge_with_pv_totals(
+    preparation = _prepare_night_charge_with_hourly_pv(
         monkeypatch,
-        {"total_kwh": 0.0, "morning_kwh": 0.0, "midday_kwh": 0.0},
+        0.0,
     )
 
     assert preparation.inputs.predicted_pv_kwh_override == 0.0
@@ -299,36 +281,25 @@ def test_prepare_night_charge_preserves_zero_pv_forecast(
     assert preparation.result.predicted_pv_kwh == 0.0
 
 
-@pytest.mark.parametrize("total_kwh", [None, -1.0, float("nan"), float("inf"), -float("inf")])
-def test_prepare_night_charge_rejects_missing_or_invalid_pv_total(
-    monkeypatch: pytest.MonkeyPatch,
-    total_kwh: float | None,
-) -> None:
-    preparation = _prepare_night_charge_with_pv_totals(
-        monkeypatch,
-        {"total_kwh": total_kwh, "morning_kwh": 1.0, "midday_kwh": 1.0},
-    )
-
-    assert preparation.inputs.predicted_pv_kwh_override is None
-
-
-def test_prepare_night_charge_preserves_positive_pv_total(
+def test_prepare_night_charge_uses_the_same_hourly_pv_for_every_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preparation = _prepare_night_charge_with_pv_totals(
+    preparation = _prepare_night_charge_with_hourly_pv(
         monkeypatch,
-        {"total_kwh": 1.5, "morning_kwh": 0.5, "midday_kwh": 1.0},
+        0.1,
     )
 
-    assert preparation.inputs.predicted_pv_kwh_override == pytest.approx(1.5)
+    assert preparation.inputs.predicted_pv_kwh_override == pytest.approx(1.6)
+    assert preparation.inputs.predicted_morning_pv_kwh_override == pytest.approx(0.3)
+    assert preparation.inputs.predicted_midday_surplus_kwh_override == pytest.approx(0.3)
 
 
 def test_prepare_night_charge_preserves_zero_forecast_temperature(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preparation = _prepare_night_charge_with_pv_totals(
+    preparation = _prepare_night_charge_with_hourly_pv(
         monkeypatch,
-        {"total_kwh": 1.5, "morning_kwh": 0.5, "midday_kwh": 1.0},
+        0.1,
         temp_c=0.0,
         battery_temp_c=None,
     )
@@ -355,9 +326,9 @@ def test_prepare_night_charge_normalizes_forecast_temperature(
     raw_temp_c: object,
     expected_temp_c: float,
 ) -> None:
-    preparation = _prepare_night_charge_with_pv_totals(
+    preparation = _prepare_night_charge_with_hourly_pv(
         monkeypatch,
-        {"total_kwh": 1.5, "morning_kwh": 0.5, "midday_kwh": 1.0},
+        0.1,
         temp_c=raw_temp_c,
         battery_temp_c=None,
     )
@@ -369,9 +340,9 @@ def test_prepare_night_charge_normalizes_forecast_temperature(
 def test_prepare_night_charge_prefers_measured_battery_temperature(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preparation = _prepare_night_charge_with_pv_totals(
+    preparation = _prepare_night_charge_with_hourly_pv(
         monkeypatch,
-        {"total_kwh": 1.5, "morning_kwh": 0.5, "midday_kwh": 1.0},
+        0.1,
         temp_c=0.0,
         battery_temp_c=7.0,
     )
@@ -383,9 +354,9 @@ def test_prepare_night_charge_prefers_measured_battery_temperature(
 def test_build_soc_constraints_preserves_zero_percent_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    night_charge = _prepare_night_charge_with_pv_totals(
+    night_charge = _prepare_night_charge_with_hourly_pv(
         monkeypatch,
-        {"total_kwh": 1.0, "morning_kwh": 0.5, "midday_kwh": 0.5},
+        0.1,
     )
     context = EnergyModelContext(
         config=EnergyModelConfig.from_env(),
@@ -447,9 +418,9 @@ def test_cost_optimization_request_preserves_zero_percent_cap(
     monkeypatch.setenv("DAYTIME_SOC_COST_OPTIMIZATION_ENABLED", "true")
     monkeypatch.setenv("SOC_EXPORT_CONTRACT_STATUS", "unknown")
     monkeypatch.setenv("SOC_EXPORT_VALUE_MODE", "neutral")
-    night_charge = _prepare_night_charge_with_pv_totals(
+    night_charge = _prepare_night_charge_with_hourly_pv(
         monkeypatch,
-        {"total_kwh": 1.0, "morning_kwh": 0.5, "midday_kwh": 0.5},
+        0.1,
     )
     context = EnergyModelContext(
         config=EnergyModelConfig.from_env(),

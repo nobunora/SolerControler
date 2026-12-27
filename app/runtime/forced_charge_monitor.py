@@ -7,16 +7,11 @@ import os
 import statistics
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from app.kpnet.monitoring_history import iter_charge_soc_points
 
 
 PlanMeta = dict[str, float | str | None]
-
-
-def hhmm_after_delay(*, timezone_name: str, delay_seconds: int) -> str:
-    return (datetime.now(ZoneInfo(timezone_name)) + timedelta(seconds=max(0, delay_seconds))).strftime("%H:%M")
 
 
 def required_charge_percent_from_plan(plan_meta: PlanMeta) -> float:

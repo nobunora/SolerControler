@@ -1,5 +1,9 @@
 # 時刻別PVベクトル補正の改善方針
 
+> 2026-12-27追記: 本書が「現行」と呼ぶ残差補正(`_physical_vector_residual_correction`)は、2026-10-12の発電モデル切替(`c9f5312`)で
+> 使われなくなり、2026-12-27に削除した。現在の予想経路は `app/energy_plan/ideal_max_adapter.py` と `clear_ghi_adapter.py`。
+> 本書は切替前の分析記録として読む。
+
 ## 1. 結論
 
 `HOURLY_VECTOR_CORRECTION_REVIEW.md` の再現実験は、時刻単位で補正候補を扱うことと、補正量を減衰させることには一定の根拠を与えている。一方で、現在の証拠だけから `multiplier` 法を本番採用してはならない。

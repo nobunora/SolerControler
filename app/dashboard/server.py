@@ -37,6 +37,8 @@ _STATIC_ASSET_FILES = {
     "/static/dashboard_dates.js": ("text/javascript; charset=utf-8", "dashboard_dates.js"),
     "/static/dashboard_api.js": ("text/javascript; charset=utf-8", "dashboard_api.js"),
     "/static/dashboard_store.js": ("text/javascript; charset=utf-8", "dashboard_store.js"),
+    "/static/dashboard_variables_table.js": ("text/javascript; charset=utf-8", "dashboard_variables_table.js"),
+    "/static/dashboard_actual_import.js": ("text/javascript; charset=utf-8", "dashboard_actual_import.js"),
     "/static/dashboard.js": ("text/javascript; charset=utf-8", "dashboard.js"),
 }
 _STATIC_ASSETS: dict[str, tuple[str, bytes, bytes, str]] = {}

@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any
 
 from app.domain.constants import SOCBounds
-from app.domain.tariff import tiered_day_increment_cost
+from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH, tiered_day_increment_cost
 from app.energy_plan.battery_response import BatterySocResponse
 from app.energy_plan.battery_dispatch import dispatch_soc, night_charge_ac_kwh
 from app.energy_plan.night_charge_capacity import simulate_night_charge_capacity
@@ -59,8 +59,8 @@ class SocCostModel:
     sell_revenue_yen_per_kwh: float = 0.0
     tariff_mode: str = "flat"
     monthly_day_buy_kwh_before_target: float = 0.0
-    day_tier1_upper_kwh: float = 90.0
-    day_tier2_upper_kwh: float = 230.0
+    day_tier1_upper_kwh: float = DEFAULT_DAY_TIER1_UPPER_KWH
+    day_tier2_upper_kwh: float = DEFAULT_DAY_TIER2_UPPER_KWH
     day_tier1_rate_yen_per_kwh: float = 31.80
     day_tier2_rate_yen_per_kwh: float = 39.10
     day_tier3_rate_yen_per_kwh: float = 43.62
