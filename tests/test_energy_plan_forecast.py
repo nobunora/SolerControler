@@ -1,14 +1,6 @@
 from __future__ import annotations
 
-from app.energy_plan import coerce_hourly_energy, estimate_sunset_hour, summarize_hourly_pv
-
-
-def test_coerce_hourly_energy_preserves_missing_negative_and_hour_bounds() -> None:
-    assert coerce_hourly_energy({"7": 1.5, 8: -1, "24": 2, "bad": 3, 9: None}) == {
-        7: 1.5,
-        8: 0.0,
-    }
-    assert coerce_hourly_energy(None) == {}
+from app.energy_plan import estimate_sunset_hour, summarize_hourly_pv
 
 
 def test_hourly_pv_summary_preserves_windows_rounding_and_peak() -> None:

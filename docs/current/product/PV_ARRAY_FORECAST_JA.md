@@ -1,32 +1,14 @@
-# 東・南・西アレイの発電予測モデル
+# 東・南・西アレイの設定と過去分析用の校正
 
-対象コードは主に `app/pv_array_forecast.py`, `energy_model_main.py`, `app/energy_model.py` です。
+面別アレイを合算して翌日の発電量を予想する旧経路(Open-Meteo GTIとForecast.Solarの併用)は、2026-10-12の発電モデル切替
+(`c9f5312`)で使われなくなり、2026-12-27に利用者承認で削除した。現在の計画作成は次の1本だけである。
 
-## 概要
+- 主経路: `app/energy_plan/ideal_max_adapter.py`。説明は [PV_IDEAL_MAX_LEDGER_JA.md](../ops/PV_IDEAL_MAX_LEDGER_JA.md)
+- 能力台帳が使えないとき: `app/energy_plan/clear_ghi_adapter.py`。説明は [新100％PV予測](../architecture/pv_clear_ghi_new100/README.md)
 
-太陽光パネルが東・南・西の複数面に分かれている場合、1つの日照時間係数にまとめると朝・昼・夕方の発電分布が崩れます。
+## 面別設定(現在も使用)
 
-現行実装では、`config/pv_arrays.json` に面別アレイを定義し、Open-Meteo の hourly `global_tilted_irradiance` を面ごとに取得して発電量を計算します。
-
-```text
-PV_total(t) = PV_east(t) + PV_south(t) + PV_west(t)
-```
-
-各面の予測式は次の形です。
-
-```text
-PV_i(t)
-= capacity_i_kw
-  * GTI_i(t) / 1000
-  * performance_ratio_i
-  * calibration_factor
-  * shading_factor_i
-  * temperature_factor_i(t)
-```
-
-## 面別設定
-
-設定ファイルは `config/pv_arrays.json` です。
+設定ファイルは `config/pv_arrays.json`。`app/forecasting/pv_array.py` の `load_pv_array_configs` が読み、上の2経路と設置条件の移行が使う。
 
 Open-Meteo の方位角は次の定義です。
 
@@ -37,56 +19,16 @@ Open-Meteo の方位角は次の定義です。
 | 西 | 90 |
 | 北 | 180 または -180 |
 
-`capacity_kw` は面別のDC容量です。現時点の初期値は東・南・西とも `1.0` の仮値です。
+`capacity_kw` は面別のDC容量です。合計値だけでなく東西南の比率が朝・夕方の予測に効きます。
 
-実際の面別kWが分かる場合は、ここを更新してください。合計値だけでなく東西南の比率が朝・夕方の予測に効きます。
+## 実績との校正(過去分析用)
 
-## 実績補正
-
-KP CSV の実測発電量と、過去日のOpen-Meteo GTIモデル発電量を比較し、全体の `calibration_factor` を推定します。
-
-```text
-calibration_factor
-= sum(actual_pv_kwh) / sum(modeled_pv_kwh)
-```
-
-現状のCSVは発電量が全アレイ合算なので、東・南・西それぞれの `performance_ratio` を個別同定することはできません。
-
-そのため、面別の形は `capacity_kw` の比率で表現し、実績補正は全体係数として全アレイに同じ倍率で掛けます。
-
-## 夜間充電モデルへの接続
-
-3面合算後、次の時間帯別に集計します。
-
-| 指標 | 時間帯 |
-|---|---|
-| `morning_kwh` | 07:00-10:00 |
-| `midday_kwh` | 10:00-16:00 |
-| `evening_kwh` | 16:00-23:00 |
-| `daytime_kwh` | 07:00-23:00 |
-| `total_kwh` | 00:00-24:00 |
-
-夜間充電計算では、旧来の固定比率ではなく、次の値を優先して使います。
+`app/forecasting/pv_array_calibration.py` は、KP CSV の実測発電量と過去日のOpen-Meteo GTIモデル発電量を比べ、全体の係数を推定する。
+過去予想の再現(`scripts/generate_historical_forecast_replay.py`)だけが使い、日々の計画には使わない。
 
 ```text
-predicted_pv_kwh = total_kwh
-predicted_morning_pv_kwh = morning_kwh
-predicted_midday_surplus_kwh = max(0, midday_kwh - estimated_midday_load_kwh)
+PV_i(t) = capacity_i_kw * GTI_i(t) / 1000 * performance_ratio_i * shading_factor_i * temperature_factor_i(t)
+calibration_factor = sum(actual_pv_kwh) / sum(modeled_pv_kwh)
 ```
 
-`estimated_midday_load_kwh` は、朝以外の日中消費予測に `PV_MIDDAY_LOAD_FRACTION` を掛けて求めます。未設定時は `6/13` です。
-
-## 出力
-
-`artifacts/night_charge_plan.json` に `pv_array_forecast` が追加されます。
-
-また、Firestore/SQLite/PostgreSQL の `sunshine_daily` には次の値を保存します。
-
-| 列 | 意味 |
-|---|---|
-| `forecast_pv_total_kwh` | 3面合算の予測発電量 |
-| `forecast_pv_morning_kwh` | 朝の予測発電量 |
-| `forecast_pv_midday_kwh` | 昼の予測発電量 |
-| `forecast_pv_evening_kwh` | 夕方の予測発電量 |
-| `forecast_pv_calibration_factor` | 実績補正係数 |
-
+CSVの発電量は全アレイ合算なので、面別の `performance_ratio` は個別に同定できない。係数は全アレイに同じ倍率で掛ける。

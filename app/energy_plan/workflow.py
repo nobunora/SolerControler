@@ -35,10 +35,8 @@ from app.energy_plan.energy_model import (
     EnergyModelCoefficients,
     NightChargeInputs,
     NightChargeResult,
-    compute_night_charge_target,
     fit_coefficients_from_csv,
     fit_coefficients_from_rows,
-    to_dict,
 )
 from app.forecasting.occupancy import (
     OccupancyAdjustment,
@@ -47,8 +45,6 @@ from app.forecasting.occupancy import (
     filter_training_load_rows,
     load_occupancy_events_from_env,
 )
-from app.forecasting.pv_array import build_pv_array_forecast, load_pv_array_configs
-from app.forecasting.correction import _build_forecast_correction as _build_forecast_correction
 from app.energy_plan.soc_cost import (
     ForecastScenario,
     PvForecastUncertainty,
@@ -72,17 +68,12 @@ from app.energy_plan.weather_history import (
 )
 from app.energy_plan.forecast_inputs import (
     load_rows_for_consumption_forecast,
-    pv_forecast_totals,
 )
 from app.energy_plan.soc_constraints import (
     SocConstraintSet,
     morning_pv_headroom_guard,
 )
 from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
-from app.energy_plan.monthly_projection import (
-    expected_rest_of_month_day_buy_kwh as _expected_rest_of_month_day_buy_kwh,
-    monthly_day_buy_kwh_before_target as _monthly_day_buy_kwh_before_target,
-)
 from app.energy_plan.plan_quality import (
     _annotate_pv_headroom_guard_policy,
     _decision_cost_breakdown as _decision_cost_breakdown,
@@ -94,7 +85,6 @@ from app.energy_plan.plan_quality import (
     _to_optional_int,
     _uses_physical_pv_forecast,
 )
-from app.energy_plan.pv_selection import _build_selected_pv_forecast as _build_selected_pv_forecast
 from app.energy_plan.result_builder import _build_energy_model_output
 from app.energy_plan.optimization import LegacyOptimizationDecision, OptimizationDecision
 
@@ -704,39 +694,6 @@ def _occupancy_adjustment_to_dict(adjustment: OccupancyAdjustment | None) -> dic
     return dict(adjustment.to_dict())
 
 
-def _build_pv_forecast_or_disabled(
-    *,
-    rows: list[dict[str, Any]],
-    target_date: str,
-    lat: float,
-    lon: float,
-    timezone: str,
-    target_weather_class: str | None,
-    target_sun_hours: float | None,
-    target_precipitation_sum_mm: float | None,
-) -> dict[str, object] | None:
-    if not _env_bool("PV_ARRAY_FORECAST_ENABLED", True):
-        return {"enabled": False, "source": "disabled"}
-    arrays = load_pv_array_configs()
-    if not arrays:
-        return {"enabled": False, "source": "no_pv_array_config"}
-    try:
-        result = build_pv_array_forecast(
-            arrays=arrays,
-            rows=rows,
-            target_date=target_date,
-            lat=lat,
-            lon=lon,
-            timezone=timezone,
-            target_weather_class=target_weather_class,
-            target_sun_hours=target_sun_hours,
-            target_precipitation_sum_mm=target_precipitation_sum_mm,
-        )
-        return dict(result) if result is not None else {"enabled": False, "source": "pv_array_forecast_empty"}
-    except Exception as exc:
-        return {"enabled": False, "source": "pv_array_forecast_failed", "error": str(exc)}
-
-
 def _morning_pv_headroom_guard(
     *,
     hourly_load_kwh: dict[int, float],
@@ -805,30 +762,6 @@ def _load_scenarios_for_cost_optimizer(
     from app.energy_plan.optimization import load_scenarios
 
     return load_scenarios(forecast_correction)
-
-
-def _estimate_midday_surplus_from_pv_forecast(
-    *,
-    pv_forecast: dict[str, object] | None,
-    consumption_forecast: ConsumptionForecast,
-) -> float | None:
-    totals = pv_forecast_totals(pv_forecast)
-    midday_pv = _to_optional_float(totals.get("midday_kwh"))
-    if midday_pv is None:
-        return None
-    non_morning_load = max(
-        0.0,
-        consumption_forecast.daytime_load_kwh - consumption_forecast.morning_load_kwh,
-    )
-    # Midday is 10:00-16:00. The remaining daytime load window is 10:00-23:00.
-    default_fraction = 6.0 / 13.0
-    midday_load_fraction = _to_optional_float(os.getenv("PV_MIDDAY_LOAD_FRACTION", "").strip())
-    if midday_load_fraction is None:
-        midday_load_fraction = default_fraction
-    midday_load_fraction = max(0.0, min(1.0, midday_load_fraction))
-    estimated_midday_load = non_morning_load * midday_load_fraction
-    net_surplus = max(0.0, midday_pv - estimated_midday_load)
-    return float(net_surplus)
 
 
 def _load_execution_context(
@@ -992,97 +925,6 @@ def _build_consumption_forecasts(
         training_diagnostics=diagnostics,
         occupancy_adjustment=occupancy_adjustment,
     )
-
-
-# readable-code-audit: skip STRUCT-04 — forecast inputs, SOC constraints, and charge target are prepared from one plan snapshot
-def _prepare_night_charge(
-    context: EnergyModelContext,
-    consumption: ConsumptionForecastBundle,
-) -> NightChargePreparation:
-    config = context.config
-    forecast = context.forecast
-    pv_array_forecast = _build_pv_forecast_or_disabled(
-        rows=context.rows,
-        target_date=context.target_date,
-        lat=config.latitude,
-        lon=config.longitude,
-        timezone=config.timezone,
-        target_weather_class=str(forecast.get("weather_class") or ""),
-        target_sun_hours=_to_optional_float(forecast.get("sun_hours")),
-        target_precipitation_sum_mm=_to_optional_float(
-            forecast.get("precipitation_sum_mm")
-        ),
-    )
-    pv_totals = pv_forecast_totals(pv_array_forecast)
-    predicted_pv_total_raw = _to_optional_float(pv_totals.get("total_kwh"))
-    predicted_pv_override = predicted_pv_total_raw
-    if predicted_pv_override is not None and (
-        predicted_pv_override < 0 or not math.isfinite(predicted_pv_override)
-    ):
-        predicted_pv_override = None
-    predicted_morning_pv_override = _to_optional_float(pv_totals.get("morning_kwh"))
-    if predicted_morning_pv_override is not None and (
-        predicted_morning_pv_override < 0
-        or not math.isfinite(predicted_morning_pv_override)
-    ):
-        predicted_morning_pv_override = None
-    predicted_midday_surplus_override = _estimate_midday_surplus_from_pv_forecast(
-        pv_forecast=pv_array_forecast,
-        consumption_forecast=consumption.daily,
-    )
-    if predicted_pv_total_raw is not None and (
-        predicted_pv_total_raw < 0 or not math.isfinite(predicted_pv_total_raw)
-    ):
-        predicted_midday_surplus_override = None
-    if isinstance(pv_array_forecast, dict) and pv_array_forecast.get("enabled"):
-        pv_array_forecast["surplus_estimate"] = {
-            "midday_surplus_kwh": predicted_midday_surplus_override,
-            "method": "net_midday_surplus_without_safety_floor",
-            "midday_load_fraction": config.pv_midday_load_fraction,
-        }
-
-    parsed_temp_c = _to_optional_float(forecast.get("temp_c"))
-    temp_c = (
-        20.0
-        if parsed_temp_c is None or not math.isfinite(parsed_temp_c)
-        else parsed_temp_c
-    )
-    expected_overnight_discharge_kwh = 0.0
-    monthly_day_buy = _monthly_day_buy_kwh_before_target(
-        context.billing_rows if context.billing_rows is not None else context.rows,
-        target_date=context.target_date,
-    )
-    expected_rest_of_month = _expected_rest_of_month_day_buy_kwh(
-        context.billing_rows if context.billing_rows is not None else context.rows,
-        target_date=context.target_date,
-    )
-    inputs = NightChargeInputs(
-        soc_now_percent=context.latest_soc_percent,
-        sun_hours_forecast=_to_optional_float(forecast.get("sun_hours")) or 0.0,
-        temp_forecast_c=temp_c,
-        daytime_load_forecast_kwh=consumption.daily.daytime_load_kwh,
-        morning_load_forecast_kwh=consumption.daily.morning_load_kwh,
-        morning_pv_ratio=context.historical_profile["morning_pv_ratio"],
-        midday_surplus_ratio=context.historical_profile["midday_surplus_ratio"],
-        reserve_soc_percent=config.reserve_soc_percent,
-        cycle_count=config.cycle_count,
-        battery_temp_c=config.battery_temp_c if config.battery_temp_c is not None else temp_c,
-        predicted_pv_kwh_override=predicted_pv_override,
-        predicted_morning_pv_kwh_override=predicted_morning_pv_override,
-        predicted_midday_surplus_kwh_override=predicted_midday_surplus_override,
-        expected_overnight_discharge_kwh=expected_overnight_discharge_kwh,
-    )
-    result = compute_night_charge_target(context.coefficients, inputs)
-    preparation = NightChargePreparation(
-        pv_array_forecast=pv_array_forecast,
-        inputs=inputs,
-        result=result,
-        result_payload=to_dict(result),
-        monthly_day_buy_before_target=monthly_day_buy,
-        expected_rest_of_month_day_buy=expected_rest_of_month,
-        expected_overnight_discharge_kwh=expected_overnight_discharge_kwh,
-    )
-    return preparation
 
 
 def _paired_scenarios_for_cost_optimizer(

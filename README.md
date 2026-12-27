@@ -36,7 +36,7 @@
 - Google Cloud無料運用（初心者向け手順）: [docs/current/ops/GCP_FREE_BEGINNER_JA.md](docs/current/ops/GCP_FREE_BEGINNER_JA.md)
 - 運用条件ファイルガイド: [docs/current/product/OPERATION_CONDITIONS_GUIDE.md](docs/current/product/OPERATION_CONDITIONS_GUIDE.md)
 - 現在の判定フロー: [docs/current/architecture/06-decision-flow.md](docs/current/architecture/06-decision-flow.md)
-- 東・南・西アレイ発電予測: [docs/current/product/PV_ARRAY_FORECAST_JA.md](docs/current/product/PV_ARRAY_FORECAST_JA.md)
+- 東・南・西アレイの設定と過去分析用の校正: [docs/current/product/PV_ARRAY_FORECAST_JA.md](docs/current/product/PV_ARRAY_FORECAST_JA.md)
 - 消費電力量予測モデル仕様: [docs/current/product/CONSUMPTION_FORECAST_MODEL_JA.md](docs/current/product/CONSUMPTION_FORECAST_MODEL_JA.md)
 - 不在予定入力シート仕様: [docs/current/product/OCCUPANCY_SCHEDULE_JA.md](docs/current/product/OCCUPANCY_SCHEDULE_JA.md)
 - Google Cloud料金情報CLI: [docs/current/ops/GCP_PRICING_CLI_JA.md](docs/current/ops/GCP_PRICING_CLI_JA.md)
@@ -152,9 +152,8 @@ python kpnet_main.py
 - 上記2値は履歴推定・夜間判定の論理窓です。実機スケジュールは00:00以降の同日内へ制限されます。詳細は `docs/current/product/OPERATION_CONDITIONS_GUIDE.md` を参照してください。
 - `KP_DAY_DISCHARGE_WINDOW_START=07:00`
 - `KP_DAY_DISCHARGE_WINDOW_END=23:00`
-- `PV_ARRAY_FORECAST_ENABLED=true`（`config/pv_arrays.json` の東・南・西などの面別アレイをOpen-Meteo hourly GTIで予測）
 - `PV_ARRAY_CONFIG_PATH=config/pv_arrays.json`
-- `PV_ARRAY_CALIBRATION_LOOKBACK_DAYS=45`（実測発電量でperformance_ratioを補正する履歴日数）
+- `PV_ARRAY_CALIBRATION_LOOKBACK_DAYS=45`（過去予想の再現分析で、実測発電量からperformance_ratioを補正する履歴日数）
 - `NIGHT_RESERVE_SOC_PERCENT=0`（固定の翌朝SOC目標下限を設けず、料金最適化に委ねる）
 - `OVERNIGHT_DISCHARGE_GUARD_CAP_KWH=0`（最新計測時刻から7:00までの残り夜間放電見込みの上限。`0`は上限なし）
 - `WEATHER_ARCHIVE_CHUNK_DAYS=14`（過去気象を分割取得し、成功した期間をキャッシュへ保存）

@@ -119,6 +119,15 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
   03時制御から外れた。23/03/07の制御にleaseやDB依存を戻さない契約は、上表と`slot_orchestration.py`、
   `cloud_job.py`、`separated_runtime/control.py`のlockで引き続き保護する。
   同じファイルの`persist_previous_day_soc_feedback`は、SOC判断フィードバックの唯一の書込み処理のため残す。
+- `app/energy_plan/pv_selection.py::_build_selected_pv_forecast`のlock。守っていた障害は、SQLiteの校正履歴が
+  選択済みの7日を広げ、旧PV校正に範囲外の日を混ぜる事故(2026-10-08の修正`ebe998b`で追加)。最後の呼出し元は
+  2026-10-12の`c9f5312`で新しい発電モデルへ置き換わった。予測履歴を完全な実測7日に限る契約は、
+  `app/energy_plan/monitoring_history.py`のlockと`test_forecast_monitoring_history.py`で引き続き保護する。
+- `app/forecasting/correction_model.py::_physical_vector_residual_correction`のlock。守っていた障害は、欠損した
+  発電実績を実測0として残差学習し、予想を7.6392 kWhから3.5021 kWhへ下げた事故(2026-10-07、`5bd41fa`)。
+  同じ`c9f5312`で呼出し元がなくなった。欠損を0にしない契約は、消費補正が今も使う
+  `app/forecasting/correction_calculations.py::actual_hourly_totals_by_day`のlockと
+  `test_physical_pv_residual_quality.py`で引き続き保護する。
 
 ## 履歴の扱い
 
@@ -135,7 +144,7 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
 `app/energy_plan/monitoring_history.py` の `HISTORICAL_FAILURE_LOCK` は、予測に
 直近の観測が揃った7日を使い、最新CSVの月で期間を切らない契約である。
 当日・未来・欠損・非有限・負の発電/消費を含む日を学習せず、有効な実測0は保持する。
-`pv_selection.py` のlockはSQLite校正履歴が選択済み7日を広げることを禁止する。
+SQLite校正履歴が選択済み7日を広げることを禁止していた`pv_selection.py`のlockは、2026-12-27に旧PV経路と同時に退役した。
 料金評価はこの7日に切らず、永続監視実績から現在と直前の請求期間を取得する。
 現在の請求期間に欠けた日がある場合は正常な料金累積を発明しない。2026-12-26の利用者承認により、
 停止はせず、欠損日を記録し、欠けた累積だけで料金段階を決めずに続ける(冒頭の同日の項を参照)。
@@ -153,14 +162,14 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
 
 ### PV残差の欠損と実測0（2026-10-07障害）
 
-`app/forecasting/correction_model.py::_physical_vector_residual_correction` と
 `app/forecasting/correction_calculations.py::actual_hourly_totals_by_day` の
 `HISTORICAL_FAILURE_LOCK` は、欠損・NULL・非有限・負のPVを実測0として学習しない契約である。
 10/6の保存入力では139件中111件が欠損で、物理予想7.6392 kWhが3.5021 kWhへ下方補正された。
 有効な実績との組だけでは8.1773 kWhとなった。この差を天気の誤差として扱わない。
 無効な計測区間を含む時間はPVキーを除外し、後続の有効区間で復活させない。
-日別の比率学習にもこの欠損を0として戻さない。実測0と有効な負残差は保持する。
-`tests/test_physical_pv_residual_quality.py` が欠損、集計順序、実測0、負残差、履歴期間差の回帰を固定する。
+日別の比率学習にもこの欠損を0として戻さない。実測0は保持する。
+`tests/test_physical_pv_residual_quality.py` が欠損、集計順序、実測0の回帰を固定する。
+残差補正`_physical_vector_residual_correction`のlockは、2026-12-27に旧PV経路と同時に退役した。
 保存済みの過去予想は当時の原本として保持し、この修正で後日の計算値へ置き換えない。
 
 ### 予想履歴と表示の共通契約（2026-10-06障害）

@@ -5,6 +5,11 @@
 2026-10-12の全表示再監査と未実装の追加仕様は [dashboard_followup](dashboard_followup/README.md)。
 全81表示・18観点・7供給gapのD01〜D05は文書設計であり、次のユーザー実装指示を待つ。
 
+2026-12-27 利用者承認で、このモデルへの切替(`c9f5312`)以降どこからも呼ばれない旧PV経路を削除した。
+S01〜S04と`boundaries.json`が「互換用に残す」「変更禁止」と記す次のsymbolは現在のコードにない。導入時の記録として残し、復活の指示とは扱わない:
+`pv_selection._build_selected_pv_forecast`、`workflow._prepare_night_charge`、`workflow._estimate_midday_surplus_from_pv_forecast`、
+`correction.build_forecast_correction`、`correction_model.calculate_forecast_correction`、`_correct_hourly_pv`、`_physical_vector_residual_correction`。
+
 ## 必要な箇所だけ読む
 
 1. [index.json](index.json) から担当stepを選ぶ。通常は全step本文を読み込まない。
