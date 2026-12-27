@@ -11,7 +11,7 @@ flowchart LR
     jobs --> controller[Solar Controller]
     controller --> kpnet[KP-NET]
     controller --> weather[Open-Meteo]
-    controller --> storage[(Firestore / PostgreSQL / SQLite)]
+    controller --> storage[(Firestore / SQLite)]
     controller --> sheets[Google Sheets]
     controller --> drive[Google Drive]
     dashboard --> storage
@@ -21,7 +21,7 @@ flowchart LR
 | --- | --- | --- |
 | KP-NET | 蓄電池の監視・設定 | CSV、設定プロファイル |
 | Open-Meteo | 気象予報 | 時間別気象・日射関連データ |
-| Firestore / PostgreSQL / SQLite | 永続化 | 実績、計画、設定イベント、集計値 |
+| Firestore / SQLite | 永続化 | 実績、計画、設定イベント、集計値 |
 | Google Sheets | 任意の運用出力 | 集計・運用向けデータ |
 | Google Drive | 復旧用バックアップ | データスナップショット |
 | Dashboard | 利用者の確認画面 | 予測、実績、設定、警告 |

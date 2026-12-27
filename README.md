@@ -47,11 +47,10 @@
 
 - ローカル/検証: `artifacts/` に実行ごとの `summary.json` とCSVを保存
 - 本番: `DATA_BACKEND=firestore` で Firestore に永続化（無料枠運用しやすい）
-- 代替: `DATA_BACKEND=postgres` で PostgreSQL に永続化（`requirements.txt` を入れたローカル環境のみ。本番のコンテナイメージにはPostgreSQLのドライバーを入れていない）
 - 復旧用バックアップ: 03:00ジョブ内で Firestore データを Google Drive へ退避
 
 注意: Cloud Run のコンテナファイルシステムはインメモリで、インスタンス停止時に永続化されません。  
-クラウド本番で履歴を残す場合は Firestore / PostgreSQL などのDB連携を使ってください。  
+クラウド本番で履歴を残す場合は Firestore などのDB連携を使ってください。  
 
 ## 1. 事前準備
 
@@ -183,7 +182,7 @@ python kpnet_main.py
 - `SOC_SELL_REVENUE_YEN_PER_KWH=0`（`active + revenue` の場合は正の契約単価が必須）
 - `DAY_RATE_YEN_PER_KWH=31`（`COST_TARIFF_MODE=flat` 時に使用）
 - `DATA_DB_PATH=artifacts/solar_monitor.db`
-- `DATA_BACKEND=sqlite|postgres|firestore`
+- `DATA_BACKEND=sqlite|firestore`
 - `DATA_DB_SYNC_ENABLED=false`（既定。逐次Cloud Storage同期は無効化）
 - `DATA_DB_WRITE_ONLY_23=false`（03:00ジョブでDB永続化を許可）
 - `DATA_WEEKLY_BACKUP_ENABLED=true`（週1回だけ差分バックアップ）
@@ -192,7 +191,6 @@ python kpnet_main.py
 - `DRIVE_BACKUP_FOLDER_ID`（Google Drive の共有フォルダID。完全復旧用の退避先）
 - `DRIVE_BACKUP_MODE=all|data|source`（Cloud Runの03:00ジョブでは `data` を指定。`source` は手動またはソース更新時に実行）
 - `DRIVE_BACKUP_REPO_ROOT`（空ならリポジトリルートを自動使用）
-- `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`（`DATA_BACKEND=postgres` 時）
 - `FIRESTORE_PROJECT_ID`, `FIRESTORE_DATABASE_ID`（`DATA_BACKEND=firestore` 時）
 - `DRY_RUN=true` の間は設定登録は行わず、確認画面到達までを検証
 
@@ -330,7 +328,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\pre_release_check.ps1
 
 ## 9. DB保存方針（今回の運用）
 
-- DB形式: `DATA_BACKEND=firestore`（推奨）または `sqlite` / `postgres`
+- DB形式: `DATA_BACKEND=firestore`（推奨）または `sqlite`
 - 03:00ジョブで `db_pipeline_main.py` を実行し、以下をDBに反映
   - モニタリングCSVの30分データ
   - 日照・天気予報・当日計画
