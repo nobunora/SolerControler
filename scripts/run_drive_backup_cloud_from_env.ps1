@@ -1,8 +1,8 @@
+[CmdletBinding()]
 param(
     [ValidateSet('data')][string]$Mode = 'data',
     [switch]$UpdateScheduledJobMemory,
     [switch]$SeparatedRuntime,
-    [switch]$AllowLegacyLayout,
     [string]$ScheduledJobName = 'solar-drive-backup'
 )
 
@@ -29,8 +29,8 @@ $projectId = Get-RequiredProductionEnv 'GCP_PROJECT_ID'
 $region = Get-RequiredProductionEnv 'GCP_REGION'
 $repository = Get-RequiredProductionEnv 'GCP_RUNNER_REPOSITORY'
 $imageName = Get-RequiredProductionEnv 'GCP_RUNNER_IMAGE_NAME'
-$useSeparatedRuntime = (Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime -AllowLegacyLayout:$AllowLegacyLayout) -eq 'separated'
-if ($useSeparatedRuntime) { $imageName += '-planner' }
+[void](Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime)
+$imageName += '-planner'
 $serviceAccount = Get-RequiredProductionEnv 'GCP_RUN_SERVICE_ACCOUNT'
 $firestoreProject = Get-RequiredProductionEnv 'FIRESTORE_PROJECT_ID'
 $firestoreDatabase = Get-RequiredProductionEnv 'FIRESTORE_DATABASE_ID'
@@ -38,16 +38,13 @@ $folderId = Get-RequiredProductionEnv 'DRIVE_BACKUP_FOLDER_ID'
 $usernameSecret = Get-RequiredProductionEnv 'KP_MONITOR_USERNAME_SECRET'
 $passwordSecret = Get-RequiredProductionEnv 'KP_MONITOR_PASSWORD_SECRET'
 $jobName = "solar-drive-backup-manual-$((Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss'))-$PID"
-$image = "$region-docker.pkg.dev/$projectId/$repository/${imageName}:latest"
 $gcloud = Join-Path $PSScriptRoot 'gcloud.ps1'
-if ($useSeparatedRuntime) {
-    # Reuse the exact deployed planner, never an absent/stale mutable tag.
-    $image = ((& $gcloud run jobs describe $ScheduledJobName --project $projectId --region $region `
-        --format 'value(spec.template.spec.template.spec.containers[0].image)') -join '').Trim()
-    $expectedPackage = "$region-docker.pkg.dev/$projectId/$repository/${imageName}@sha256:"
-    if ($LASTEXITCODE -ne 0 -or -not $image.StartsWith($expectedPackage) -or $image -notmatch '@sha256:[0-9a-f]{64}$') {
-        throw 'Scheduled backup does not reference a verified immutable planner image.'
-    }
+# Reuse the exact deployed planner, never an absent/stale mutable tag.
+$image = ((& $gcloud run jobs describe $ScheduledJobName --project $projectId --region $region `
+    --format 'value(spec.template.spec.template.spec.containers[0].image)') -join '').Trim()
+$expectedPackage = "$region-docker.pkg.dev/$projectId/$repository/${imageName}@sha256:"
+if ($LASTEXITCODE -ne 0 -or -not $image.StartsWith($expectedPackage) -or $image -notmatch '@sha256:[0-9a-f]{64}$') {
+    throw 'Scheduled backup does not reference a verified immutable planner image.'
 }
 # Detailed plans and the 14-generation quota fallback exceed the default 512Mi.
 # This is the same bounded allocation used by the scheduled backup job.

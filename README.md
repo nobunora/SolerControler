@@ -47,7 +47,7 @@
 
 - ローカル/検証: `artifacts/` に実行ごとの `summary.json` とCSVを保存
 - 本番: `DATA_BACKEND=firestore` で Firestore に永続化（無料枠運用しやすい）
-- 代替本番: `DATA_BACKEND=postgres` で Compute Engine 上 PostgreSQL に永続化
+- 代替: `DATA_BACKEND=postgres` で PostgreSQL に永続化（`requirements.txt` を入れたローカル環境のみ。本番のコンテナイメージにはPostgreSQLのドライバーを入れていない）
 - 復旧用バックアップ: 03:00ジョブ内で Firestore データを Google Drive へ退避
 
 注意: Cloud Run のコンテナファイルシステムはインメモリで、インスタンス停止時に永続化されません。  
@@ -286,7 +286,7 @@ pwsh -NoProfile -File .\scripts\check_production_env.ps1 -CheckCloud
 pwsh -NoProfile -File .\scripts\deploy_production_from_env.ps1
 ```
 
-統合スクリプトはpre-release、Cloud Run Jobs、Scheduler、Dashboard、DRY_RUN smoke、KP-NET CSV読込、Firestore反映、Google Driveデータバックアップを順に実行します。個別工程だけ再実行する場合も値は `.env` から読み込みます。
+統合スクリプトは計算・制御・画面の3つのimageをbuildし、保存原本との比較、実機の設定往復確認、制御Job・画面の更新、07:00のDRY_RUN、Google Driveデータバックアップを順に実行します。詳細と必須の引数は `docs/current/ops/PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md` に従ってください。データ取込みとバックアップだけを行う場合も値は `.env` から読み込みます。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\run_kpnet_import_from_env.ps1
@@ -295,78 +295,21 @@ pwsh -NoProfile -File .\scripts\run_drive_backup_cloud_from_env.ps1
 
 `.env` の必須値が空なら、外部更新やビルドを始める前に停止します。認証情報、フォルダID、Spreadsheet ID、project固有値はリポジトリへコミットしません。
 
-内部では `deploy_gcp_jobs.ps1` が 23:00 / 03:00夜間コントローラ / 07:00 ジョブと Scheduler を一括登録します。通常はこの低レベルスクリプトを直接呼ばず、上記の `deploy_production_from_env.ps1` を使います。
-
-上記は以下を実施します:
-- API有効化
-- Artifact Registry 作成
-- Docker build/push（Cloud Run Jobs runner は `requirements-runner.txt` を使い、未使用のPlaywright/Chromiumは含めない）
-- Secret Manager に監視ログイン情報登録
-- 実行用 / Scheduler用の専用サービスアカウント作成
-- Cloud Run Job 3本（23時モード変更 / 03スロット夜間コントローラ / 7時用）デプロイ
-- Cloud Scheduler 3本（`0 23 * * *`, `0 2 * * *`, `0 7 * * *` JST）作成/更新。03スロットの起動時刻は `app/runtime/night_soc_time_contract.py` の `NIGHT_CHARGE_START` に従う
-- `solar-battery-run-23` は待機モードへの変更用として有効化
-- SheetsエクスポートとDriveデータバックアップは03スロットのジョブ内で実行
-- 既存の `solar-sheets-export*` / `solar-drive-backup*` 専用Job・Schedulerは削除
-- 東京リージョン（`asia-northeast1`）の既存Schedulerは `pause` して停止（削除しない）
-- Schedulerは3本に集約するため、Cloud Scheduler無料枠内に収まります
+Cloud Run JobとSchedulerの定義(環境変数、再試行、時刻など)は `scripts/separated_job_manifest.json` にまとめています。本番との比較と反映は次の命令で行います。
 
 ```powershell
-# 例: 環境
-$PROJECT_ID="YOUR_PROJECT"
-$REGION="us-central1"
-$JOB_NAME="solar-battery-controller"
-$IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/solar-controller/runner:latest"
-
-# Artifact Registry (未作成なら作成)
-gcloud artifacts repositories create solar-controller `
-  --repository-format=docker `
-  --location=$REGION `
-  --project=$PROJECT_ID
-
-# Build & push
-gcloud builds submit --tag $IMAGE --project=$PROJECT_ID
-
-# Job 作成
-gcloud run jobs create $JOB_NAME `
-  --image=$IMAGE `
-  --region=$REGION `
-  --project=$PROJECT_ID `
-  --task-timeout=1800 `
-  --max-retries=1 `
-  --env-vars-file=.env.prod
+# 読み取り専用の比較
+pwsh -NoProfile -File .\scripts\check_job_manifest_from_env.ps1
+# 差分の表示(本番は変更しない)。反映の手順は運用手順書の2節を参照
+pwsh -NoProfile -File .\scripts\apply_job_manifest_from_env.ps1 -ValidateOnly
 ```
 
-## 6. 07:00/02:00/23:00 実行の Scheduler 設定例
+新しいGoogle Cloudプロジェクトを一から作る場合の前提は `docs/current/ops/GCP_OPERATION_JA.md` の「初回構築」を参照してください。
 
-```powershell
-$SCHEDULER_REGION="us-central1"
-$PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format="value(projectNumber)")
+## 6. Scheduler の時刻
 
-gcloud scheduler jobs create http "solar-battery-run-23" `
-  --location=$SCHEDULER_REGION `
-  --schedule="0 23 * * *" `
-  --time-zone="Asia/Tokyo" `
-  --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/solar-battery-23:run" `
-  --http-method=POST `
-  --oauth-service-account-email="$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
-
-gcloud scheduler jobs create http "solar-battery-run-03" `
-  --location=$SCHEDULER_REGION `
-  --schedule="0 2 * * *" `
-  --time-zone="Asia/Tokyo" `
-  --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/solar-battery-03:run" `
-  --http-method=POST `
-  --oauth-service-account-email="$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
-
-gcloud scheduler jobs create http "solar-battery-run-07" `
-  --location=$SCHEDULER_REGION `
-  --schedule="0 7 * * *" `
-  --time-zone="Asia/Tokyo" `
-  --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/solar-battery-07:run" `
-  --http-method=POST `
-  --oauth-service-account-email="$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
-```
+- `solar-battery-run-23` は `0 23 * * *`、`solar-battery-run-03` は `0 2 * * *`、`solar-battery-run-07` は `0 7 * * *`（すべてJST）
+- 03スロットと予測の起動時刻は `app/runtime/night_soc_time_contract.py` の `NIGHT_CHARGE_START` に従います
 
 ## 7. 安全運用の注意
 

@@ -50,27 +50,22 @@ function Get-ProductionEnv {
     return $value.Trim()
 }
 
-# 本番の構成(separated/legacy)を解決する。.envを作り直してキーが抜けても、
-# 旧単一imageが黙って選ばれないように、未指定は拒否し、legacyは明示の許可を必須にする。
+# 本番の構成はseparatedだけ。.envに古い値や誤った値が残っていれば、-SeparatedRuntimeの有無に
+# かかわらず止める。値がない場合は、-SeparatedRuntimeで明示されたときだけ受け付ける。
 function Resolve-ProductionRuntimeLayout {
-    param(
-        [switch]$SeparatedRuntime,
-        [switch]$AllowLegacyLayout
-    )
+    param([switch]$SeparatedRuntime)
 
-    if ($SeparatedRuntime) { return 'separated' }
     $layout = (Get-ProductionEnv 'SOLAR_RUNTIME_LAYOUT').ToLowerInvariant()
-    if ($layout -eq 'separated') { return 'separated' }
-    if (-not $layout) {
+    if ($layout -eq 'legacy') {
+        throw "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported: the legacy single-image layout was removed. Set SOLAR_RUNTIME_LAYOUT=separated in .env."
+    }
+    if ($layout -and $layout -ne 'separated') {
+        throw "SOLAR_RUNTIME_LAYOUT must be 'separated': $layout"
+    }
+    if (-not $layout -and -not $SeparatedRuntime) {
         throw 'SOLAR_RUNTIME_LAYOUT is not set. Set SOLAR_RUNTIME_LAYOUT=separated in .env (production layout).'
     }
-    if ($layout -ne 'legacy') {
-        throw "SOLAR_RUNTIME_LAYOUT must be 'separated' or 'legacy': $layout"
-    }
-    if (-not $AllowLegacyLayout) {
-        throw 'The legacy single-image layout is refused: it can overwrite separated production with the old image. Set SOLAR_RUNTIME_LAYOUT=separated, or pass -AllowLegacyLayout only for a deliberate legacy operation.'
-    }
-    return 'legacy'
+    return 'separated'
 }
 
 function Assert-ProductionEnv {

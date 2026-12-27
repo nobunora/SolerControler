@@ -13,8 +13,8 @@ def test_non_control_scopes_record_settings_roundtrip_as_not_applicable() -> Non
     script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
 
     assert "[ValidateSet('auto', 'full', 'runner', 'forecast', 'dashboard', 'control-readonly')]" in script
-    assert "if ($resolvedScope -eq 'dashboard')" in script
-    assert "if ($resolvedScope -eq 'forecast')" in script
+    # forecastは専用スクリプトへ渡し、画面限定だけがこの先の工程へ進む。
+    assert script.index("if ($DeploymentScope -eq 'forecast')") < script.index("if ($DeploymentScope -ne 'dashboard')")
     assert "if ($resolvedScope -in @('dashboard', 'forecast', 'control-readonly'))" in script
     assert "$roundTripStage.status = 'skipped_not_applicable'" in script
     assert "Skip stage: settings_roundtrip (not applicable to $resolvedScope deployment)" in script
@@ -24,15 +24,12 @@ def test_non_control_scopes_record_settings_roundtrip_as_not_applicable() -> Non
 
 
 def test_forecast_scope_updates_only_forecast_job_revision() -> None:
-    script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
+    script = (ROOT / "scripts" / "deploy_separated_forecast_from_env.ps1").read_text(encoding="utf-8")
 
-    assert "$SkipJob23Deploy = $true" in script
-    assert "$SkipJob03Deploy = $true" in script
-    assert "$SkipJob07Deploy = $true" in script
-    assert "$SkipForecastJobDeploy = $false" in script
-    assert "$SkipForecastSchedulerDeploy = $true" in script
-    assert "$SkipSettingsRoundTripJobDeploy = $true" in script
-    assert "$SkipInlineSmokeTest = $true" in script
+    updates = [line for line in script.splitlines() if "'jobs', 'update'" in line or "'jobs', 'deploy'" in line]
+    assert updates and all("'solar-forecast-daily'" in line for line in updates)
+    for mutation in ("'scheduler', 'jobs', 'update'", "'services', 'update'", "add-iam-policy-binding"):
+        assert mutation not in script
 
 
 def test_non_control_scope_runbook_is_explicit() -> None:
@@ -61,13 +58,9 @@ def test_protected_regions_keep_roundtrip_for_runner_full_only() -> None:
     assert "`skipped_not_applicable`" in protected
 
 
-def test_dashboard_deploy_preserves_runtime_identity_and_grants_read_only_snapshot_access() -> None:
+def test_dashboard_deploy_preserves_runtime_identity_and_configuration() -> None:
     script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
 
-    assert "value(spec.template.spec.serviceAccountName)" in script
-    assert "roles/storage.objectViewer" in script
-    assert "Dashboard Cloud Run service account could not be resolved." in script
-    assert "compute@developer.gserviceaccount.com" in script
-    assert "Dashboard default service account project number could not be resolved." in script
-    assert "--service-account (Get-RequiredProductionEnv 'GCP_RUN_SERVICE_ACCOUNT')" not in script
-
+    # 画面はimageだけを替え、実行identity・IAM・環境変数一式を作り直さない。
+    for rebuild in ("--service-account", "add-iam-policy-binding", "--env-vars-file", "--set-env-vars", "--set-secrets"):
+        assert rebuild not in script

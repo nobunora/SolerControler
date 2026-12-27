@@ -29,8 +29,9 @@ def _run(tmp_path: Path, code: str, **environment: str) -> subprocess.CompletedP
 
 @pytest.mark.parametrize(("layout", "explicit", "scope", "expected"), [
     ("separated", False, "dashboard", "dashboard"),
-    ("legacy", True, "dashboard", "dashboard"),
-    ("legacy", False, "dashboard", "dashboard"),
+    ("", True, "dashboard", "dashboard"),
+    ("legacy", True, "dashboard", "stale"),
+    ("legacy", False, "full", "stale"),
     ("separated", False, "auto", "full"),
     ("separated", False, "full", "full"),
     ("separated", False, "forecast", "forecast"),
@@ -47,7 +48,6 @@ def test_separated_scope_never_expands_dashboard_into_control(
     completed = _run(tmp_path, r"""
 . (Join-Path (Split-Path $env:TEST_DEPLOY_SCRIPT) 'production_env.ps1')
 function Get-ProductionEnv { param($Name, $Default) return $env:TEST_LAYOUT }
-$AllowLegacyLayout = $true
 $ValidateOnly = $false
 $EnableDashboardActualImport = $false
 $SeparatedRuntime = [bool]::Parse($env:TEST_EXPLICIT)
@@ -60,7 +60,7 @@ $MonitoringRepairStatePath = ''
 $ReviewedRepairStateSha256 = ''
 $AdapterProofFixturePath = 'test-fixture.json'
 $source = Get-Content -Raw -LiteralPath $env:TEST_DEPLOY_SCRIPT
-$start = $source.IndexOf('$useSeparatedRuntime =')
+$start = $source.IndexOf('$runtimeLayout =')
 $end = $source.IndexOf('$artifactsRoot =', $start)
 $route = $source.Substring($start, $end - $start)
 # Execute the actual routing in this file's scope, preserving its early return.
@@ -71,6 +71,10 @@ Set-Content -LiteralPath $routePath -Value ($route + "`nWrite-Output 'dashboard'
     if expected == "reject":
         assert completed.returncode != 0
         assert "requires auto/full scope" in completed.stderr
+    elif expected == "stale":
+        assert completed.returncode != 0
+        assert "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported" in completed.stderr
+        assert completed.stdout.strip() == ""
     else:
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout.strip().splitlines()[-1] == expected
@@ -105,7 +109,7 @@ def test_separated_web_action_is_image_only_and_fails_closed(tmp_path: Path, fai
     (tmp_path / "fake_cloud.ps1").write_text(FAKE_CLOUD, encoding="utf-8")
     calls_path = tmp_path / "calls.jsonl"
     completed = _run(tmp_path, r"""
-$useSeparatedRuntime = $true
+$EnableDashboardActualImport = $false
 $region = 'test-region'
 $projectId = 'test-project'
 $dashboardRepository = 'web'

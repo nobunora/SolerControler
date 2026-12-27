@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -36,6 +38,18 @@ REQUIRED_ENV_KEYS = {
     "DASHBOARD_BASIC_PASSWORD",
     "DASHBOARD_SESSION_SECRET",
 }
+
+
+LAYOUT_ENTRIES = (
+    "deploy_production_from_env.ps1",
+    "deploy_control_jobs_image_only.ps1",
+    "run_control_postdeploy_live_probe.ps1",
+    "run_drive_backup_cloud_from_env.ps1",
+)
+
+
+def _manifest_job(name: str) -> dict:
+    return next(job for job in job_manifest()["jobs"] if job["name"] == name)
 
 
 def _env_example_keys() -> set[str]:
@@ -100,13 +114,10 @@ def test_production_deployment_runbook_documents_safe_resume_and_verification() 
 
 def test_control_readonly_scope_is_rejected_in_favor_of_the_live_probed_rollout() -> None:
     wrapper = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
-    deploy = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
 
     assert "'control-readonly'" in wrapper
     assert "control-readonly cannot release control images" in wrapper
     assert "deploy_control_jobs_image_only.ps1 with its mandatory live probe" in wrapper
-    assert "[switch]$SkipSchedulerDeploy" in deploy
-    assert "[switch]$SkipLegacyResourceCleanup" in deploy
 
 
 def test_manual_actual_import_cannot_overwrite_production_plan() -> None:
@@ -248,7 +259,8 @@ def test_manual_dry_run_execution_assertion_rejects_gcloud_status_query_failure(
 
 def test_cloud_settings_roundtrip_job_is_explicit_and_can_run_at_any_time() -> None:
     runner = (ROOT / "scripts" / "run_cloud_job_from_env.ps1").read_text(encoding="utf-8")
-    deploy = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
+    manifest = job_manifest()
+    probe = _manifest_job("solar-battery-settings-roundtrip")
     runtime = (ROOT / "app" / "runtime" / "cloud_job.py").read_text(encoding="utf-8")
 
     assert "'settings-roundtrip'" in runner
@@ -256,24 +268,22 @@ def test_cloud_settings_roundtrip_job_is_explicit_and_can_run_at_any_time() -> N
     assert "[ValidateRange(50, 50)]" in runner
     assert "[double]$SettingsRoundTripTargetSoc = 50" in runner
     assert "SETTINGS_ROUNDTRIP_TARGET_SOC=$SettingsRoundTripTargetSoc,DRY_RUN=false" in runner
-    assert "solar-battery-settings-roundtrip" in deploy
-    assert "--task-timeout 600 --max-retries 0" in deploy
-    assert "CLOUD_JOB_SLOT=settings-roundtrip" in deploy
+    assert probe["max_retries"] == 0
+    assert probe["environment"]["CLOUD_JOB_SLOT"] == "settings-roundtrip"
+    assert all(item["target_job"] != probe["name"] for item in manifest["schedulers"])
     assert "run_settings_roundtrip(target_soc_percent=target_soc)" in runtime
 
 
 def test_forecast_job_is_a_separate_bounded_non_control_deployment() -> None:
-    deploy = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-    wrapper = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
+    forecast = _manifest_job("solar-forecast-daily")
+    script = (ROOT / "scripts" / "deploy_separated_forecast_from_env.ps1").read_text(encoding="utf-8")
 
-    assert '"solar-forecast-daily"' in deploy
-    assert '"solar-forecast-daily-0230"' in deploy
-    assert '--task-timeout 600 --max-retries 0 --command python --args forecast_job_main.py' in deploy
-    assert '-Schedule $nightSchedule.forecast_cron' in deploy
-    assert "SkipForecastJobDeploy" in deploy
-    assert "SkipForecastSchedulerDeploy" in deploy
-    assert "SkipForecastJobDeploy" in wrapper
-    assert "SkipForecastSchedulerDeploy" in wrapper
+    assert forecast["image_role"] == "planner"
+    assert forecast["args"] == ["planner_job_main.py"] and forecast["max_retries"] == 0
+    # 予測Jobは制御のslotを持たない。
+    assert "CLOUD_JOB_SLOT" not in {**job_manifest()["common_environment"], **forecast["environment"]}
+    updates = [line for line in script.splitlines() if "'run', 'jobs', 'update'" in line]
+    assert updates and all("'solar-forecast-daily'" in line for line in updates)
 
 
 def test_separated_forecast_timeout_is_900_seconds_and_ends_before_the_charge_job() -> None:
@@ -298,7 +308,6 @@ def test_runbook_fixes_single_build_cache_resume_and_roundtrip_rules() -> None:
     for required in (
         "一つのcommitへ固定",
         "同一commitでrunnerを複数回ビルドしない",
-        "-SkipInlineSmokeTest",
         "Cloud Runの再試行は0回",
         "同じ状態ファイルの`-Resume`",
     ):
@@ -332,26 +341,30 @@ def test_runbook_keeps_fixed_paths_and_excludes_unsafe_recovery_commands() -> No
     assert "status=complete` を確認してから" not in runbook
 
 
-def test_dashboard_cloudbuild_requires_an_explicit_image_substitution() -> None:
-    config = (ROOT / "cloudbuild.dashboard.yaml").read_text(encoding="utf-8")
+def test_web_cloudbuild_requires_an_explicit_image_substitution() -> None:
+    config = (ROOT / "cloudbuild.web.yaml").read_text(encoding="utf-8")
 
-    assert config.count("${_DASHBOARD_IMAGE}") == 4
+    assert config.count("${_WEB_IMAGE}") == 2
     assert "codrivernavi-web" not in config
 
 
-def test_deploy_script_rejects_implicit_empty_backup_destinations() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
+def test_deploy_rejects_implicit_empty_backup_destinations() -> None:
+    wrapper = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
+    environment = job_manifest()["common_environment"]
 
-    assert "Drive backup is enabled, but DRIVE_BACKUP_FOLDER_ID is empty" in script
-    assert "Sheets export is enabled, but SHEETS_SPREADSHEET_ID is empty" in script
+    assert environment["SHEETS_EXPORT_ENABLED"] == "true"
+    for key in ("DRIVE_BACKUP_FOLDER_ID", "SHEETS_SPREADSHEET_ID"):
+        # 値は.envから解決し、空なら正式入口が更新前に止める。
+        assert environment[key] == "${" + key + "}"
+        assert f"'{key}'" in wrapper[wrapper.index("Assert-ProductionEnv @("):wrapper.index("$projectId =")]
 
 
 def test_production_export_cost_configuration_matches_inactive_contract() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
+    environment = job_manifest()["common_environment"]
 
-    assert '"SOC_EXPORT_CONTRACT_STATUS=inactive"' in script
-    assert '"SOC_EXPORT_VALUE_MODE=neutral"' in script
-    assert '"SOC_SELL_REVENUE_YEN_PER_KWH=0"' in script
+    assert environment["SOC_EXPORT_CONTRACT_STATUS"] == "inactive"
+    assert environment["SOC_EXPORT_VALUE_MODE"] == "neutral"
+    assert environment["SOC_SELL_REVENUE_YEN_PER_KWH"] == "0"
 
 
 def test_production_adjust03_has_independent_time_ownership() -> None:
@@ -361,50 +374,21 @@ def test_production_adjust03_has_independent_time_ownership() -> None:
         FORCED_MONITOR_CUTOFF,
     )
 
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-
-    assert '-SchedulerName "solar-battery-run-03" -Schedule $nightSchedule.control_cron' in script
-    assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in script
-    assert "ADJUST03_POST_CHARGE_HOLD_PROFILE=standby" in script
-    assert "--task-timeout $nightSchedule.control_timeout_seconds --max-retries 3" in script
+    # cron、timeout、再試行3回はtest_job_manifest_is_well_formed_and_keeps_protected_valuesで確認する。
+    environment = {**job_manifest()["common_environment"], **_manifest_job("solar-battery-03")["environment"]}
+    assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in environment
+    assert environment["ADJUST03_POST_CHARGE_HOLD_PROFILE"] == "standby"
     assert (FORCED_MONITOR_CUTOFF.hour, FORCED_MONITOR_CUTOFF.minute) == (6, 45)
     assert (FINAL_STANDBY_START_CUTOFF.hour, FINAL_STANDBY_START_CUTOFF.minute) == (6, 50)
     assert (CONTROL_HARD_CUTOFF.hour, CONTROL_HARD_CUTOFF.minute) == (6, 55)
 
 
-def test_job_deploy_uses_isolated_gcloud_python_and_absolute_build_source() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-
-    assert 'platform\\bundledpython\\python.exe' in script
-    assert 'lib\\gcloud.py' in script
-    assert "[System.Diagnostics.ProcessStartInfo]::new()" in script
-    assert "$process.WaitForExit()" in script
-    assert "$gcloudExitCode = $process.ExitCode" in script
-    assert "$process.StandardOutput.ReadToEndAsync()" in script
-    assert "Write-Output $stdout.TrimEnd()" in script
-    assert "cmd.exe /d /c gcloud.cmd" not in script
-    assert "builds submit --config $runnerBuildConfig" in script
-    assert "--substitutions \"_RUNNER_IMAGE=$image\"" in script
-
-
 def test_production_disables_fixed_weather_upside_scenario() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-
-    assert '"SOC_COST_WEATHER_UPSIDE_SCENARIO_ENABLED=false"' in script
+    assert job_manifest()["common_environment"]["SOC_COST_WEATHER_UPSIDE_SCENARIO_ENABLED"] == "false"
 
 
 def test_production_enables_smoothed_paired_pv_load_scenarios() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-
-    assert '"SOC_COST_PAIRED_SCENARIOS_ENABLED=true"' in script
-
-
-def test_high_level_wrapper_supports_resuming_individual_job_deploys() -> None:
-    script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
-
-    for slot in ("23", "03", "07"):
-        assert f"[switch]$SkipJob{slot}Deploy" in script
-        assert f"if ($SkipJob{slot}Deploy) {{ $jobDeployArgs.SkipJob{slot}Deploy = $true }}" in script
+    assert job_manifest()["common_environment"]["SOC_COST_PAIRED_SCENARIOS_ENABLED"] == "true"
 
 
 def test_example_preserves_production_soc_and_export_safety_settings() -> None:
@@ -418,17 +402,17 @@ def test_example_preserves_production_soc_and_export_safety_settings() -> None:
 
 def test_production_uses_previous_billing_period_without_heuristic_tier_penalties() -> None:
     values = _env_example_values()
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
+    environment = job_manifest()["common_environment"]
 
     assert values["SOC_MONTHLY_TARIFF_PROJECTION_ENABLED"] == "true"
     assert values["SOC_TIER1_CROSSING_PENALTY_YEN_PER_KWH"] == "0"
     assert values["SOC_TIER2_EXTRA_PENALTY_YEN_PER_KWH"] == "0"
     assert values["SOC_TIER3_EXTRA_PENALTY_YEN_PER_KWH"] == "0"
-    assert '"SOC_MONTHLY_TARIFF_PROJECTION_ENABLED=true"' in script
-    assert '"SOC_MONTHLY_TIER_LANDING_ENABLED=false"' in script
-    assert '"SOC_TIER3_EXTRA_PENALTY_YEN_PER_KWH=0"' in script
-    assert 'ADJUST03_MIN_TARGET_SOC_PERCENT=0' in script
-    assert '"NIGHT_RESERVE_SOC_PERCENT=0"' in script
+    assert environment["SOC_MONTHLY_TARIFF_PROJECTION_ENABLED"] == "true"
+    assert environment["SOC_MONTHLY_TIER_LANDING_ENABLED"] == "false"
+    assert environment["SOC_TIER3_EXTRA_PENALTY_YEN_PER_KWH"] == "0"
+    assert _manifest_job("solar-battery-03")["environment"]["ADJUST03_MIN_TARGET_SOC_PERCENT"] == "0"
+    assert environment["NIGHT_RESERVE_SOC_PERCENT"] == "0"
 
 
 def test_production_deploy_supports_non_mutating_validation() -> None:
@@ -476,52 +460,26 @@ def test_drive_backup_scheduler_access_repair_is_scoped_and_verifiable() -> None
         assert other not in script
 
 
-def test_production_deploy_skips_duplicate_legacy_capacity_subprocess() -> None:
-    script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
-        encoding="utf-8"
-    )
-
-    assert "SkipCapacityCheck = $true" in script
-    assert "SkipIamSetup = $true" in script
-    assert "SkipSecretSetup = $true" in script
-
-
-def test_production_deploy_auto_scope_skips_irrelevant_cloud_work() -> None:
+def test_production_deploy_has_no_scope_guessing_or_manual_stage_skips() -> None:
     script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
         encoding="utf-8"
     )
 
     assert "[ValidateSet('auto', 'full', 'runner', 'forecast', 'dashboard', 'control-readonly')]" in script
-    assert "function Resolve-DeploymentScope" in script
-    assert "Get-LastCompletedDeploymentCommit" in script
-    assert "No deployable runner or dashboard source changed" in script
-    assert "$SkipDashboardBuild = $true" in script
-    assert "$SkipJobBuild = $true" in script
-    assert "$SkipKpNetImport = $true" in script
-    assert "$SkipDriveBackup = $true" in script
+    parameters = script[script.index("param("):script.index("$ErrorActionPreference")]
+    # 省けるのは事前検査だけ(同commitのpreflight成功が条件)。工程は状態ファイルの-Resumeで再開する。
+    assert re.findall(r"\$Skip\w+", parameters) == ["$SkipPreRelease"]
 
 
-def test_production_deploy_splats_named_job_arguments() -> None:
+def test_production_deploy_records_safe_stage_details() -> None:
     script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
         encoding="utf-8"
     )
 
-    assert "$jobDeployArgs = @{" in script
-    assert "DataBackend = Get-RequiredProductionEnv 'DATA_BACKEND'" in script
-    assert "@jobDeployArgs" in script
-
-
-def test_production_deploy_has_fast_verified_smoke_path_and_safe_stage_details() -> None:
-    script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
-        encoding="utf-8"
-    )
-
-    assert "[switch]$SkipInlineSmokeTest" in script
-    assert "if (-not $SkipInlineSmokeTest) { $jobDeployArgs.RunSmokeTest = $true }" in script
     assert "error_detail = $null" in script
     assert "Get-SafeErrorDetail" in script
     assert "Where-Object { $_ -notmatch '(?i)password|secret|token|authorization|credential' }" in script
-    assert "--ignore-file $dashboardIgnoreFile" in script
+    assert "--ignore-file .gcloudignore-separated" in script
 
 
 def test_every_production_deploy_runs_the_50_percent_forced_charge_roundtrip() -> None:
@@ -566,28 +524,16 @@ def test_deployment_stage_state_uses_explicit_dictionary_or_json_lookup() -> Non
     assert "Get-DeploymentStageRecord -Name $Name" in script
 
 
-def test_runner_build_uses_explicit_cache_and_narrow_context() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-    build = (ROOT / "cloudbuild.runner.yaml").read_text(encoding="utf-8")
-    ignore = (ROOT / ".gcloudignore-runner").read_text(encoding="utf-8")
+def test_separated_build_uses_explicit_cache_and_narrow_context() -> None:
+    script = (ROOT / "scripts" / "deploy_separated_runtime.ps1").read_text(encoding="utf-8")
+    build = (ROOT / "cloudbuild.separated.yaml").read_text(encoding="utf-8")
+    ignore = (ROOT / ".gcloudignore-separated").read_text(encoding="utf-8")
 
-    assert "cloudbuild.runner.yaml" in script
-    assert ".gcloudignore-runner" in script
-    assert "--ignore-file $runnerIgnoreFile" in script
-    assert "--cache-from" in build
-    assert "allowFailure: true" in build
+    assert "cloudbuild.separated.yaml" in script
+    assert ".gcloudignore-separated" in script
+    assert build.count("--cache-from") == build.count("allowFailure: true") == 3
     assert "tests/" in ignore
     assert "artifacts/" in ignore
-
-
-def test_gcloud_failures_capture_redacted_stderr_without_credentials() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-
-    assert "$startInfo.RedirectStandardError = $true" in script
-    assert "$stderrTask = $process.StandardError.ReadToEndAsync()" in script
-    assert "$stderr = $stderrTask.GetAwaiter().GetResult()" in script
-    assert "gcloud failed (exit code $gcloudExitCode)" in script
-    assert "password|secret|token|authorization|credential" in script
 
 
 def test_cloud_validation_checks_every_production_entrypoint() -> None:
@@ -639,24 +585,10 @@ def test_deployment_resume_requires_same_commit_and_successful_stages() -> None:
     assert "[switch]$Resume" in script
     assert "Resume state belongs to a different repository commit." in script
     assert "if ($state.stages.pre_release.status -eq 'success')" in script
-    assert "if ($state.stages.jobs.status -eq 'success')" in script
+    assert "if ($state.stages.dashboard.status -eq 'success')" in script
     assert "status = 'running'" in script
     assert "error_code = 'command_failed'" in script
     assert "StatePath must remain under artifacts/deployment_state" in script
-
-
-def test_smoke_requires_explicit_cloud_run_execution_conditions() -> None:
-    script = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-
-    assert "Assert-LatestSmokeExecution" in script
-    assert "$status = $latest.status" in script
-    assert "$conditions = @($status.conditions)" in script
-    assert "$status.PSObject.Properties.Name -contains 'failedCount'" in script
-    assert "[int]$status.failedCount" in script
-    assert "$failedCount = if" in script
-    assert "conditions were missing from gcloud output" in script
-    for condition in ("Completed", "ResourcesAvailable", "Started", "ContainerReady"):
-        assert f"'{condition}'" in script
 
 
 def test_local_source_backup_excludes_credential_environment_files() -> None:
@@ -699,6 +631,30 @@ def test_security_check_compares_sensitive_dotenv_values_with_tracked_files() ->
     assert "value.encode(\"utf-8\") in content" in script
 
 
+@pytest.mark.parametrize("fault", (None, "manifest_plain", "manifest_no_secret", "script"))
+def test_security_check_rejects_credentials_passed_as_plain_environment(tmp_path: Path, fault: str | None) -> None:
+    spec = importlib.util.spec_from_file_location("security_check", ROOT / "scripts" / "security_check.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    manifest = job_manifest()
+    line = "--set-secrets KP_MONITOR_PASSWORD=x:latest"
+    if fault == "manifest_plain":
+        manifest["jobs"][0]["environment"]["KP_MONITOR_PASSWORD"] = "x"
+    elif fault == "manifest_no_secret":
+        del manifest["secret_environment"]["KP_MONITOR_USERNAME"]
+    elif fault == "script":
+        line = "--set-env-vars KP_MONITOR_PASSWORD=x"
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "separated_job_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "scripts" / "deploy.ps1").write_text(line, encoding="utf-8")
+    failures: list[str] = []
+
+    module._check_deploy_credentials(tmp_path, failures)
+
+    assert len(failures) == (0 if fault is None else 1)
+
+
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
 def test_production_env_loader_rejects_a_missing_required_value(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
@@ -721,10 +677,8 @@ def test_production_env_loader_rejects_a_missing_required_value(tmp_path: Path) 
 
 
 def test_scheduled_and_manual_backups_have_explicit_memory_for_plan_generations() -> None:
-    deploy = (ROOT / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
     backup = (ROOT / "scripts" / "run_drive_backup_cloud_from_env.ps1").read_text(encoding="utf-8")
-    drive_deploy = next(line for line in deploy.splitlines() if "run jobs deploy $DriveBackupJobName" in line)
-    assert "--memory 2Gi" in drive_deploy
+    assert _manifest_job("solar-drive-backup")["memory"] == "2Gi"
     assert "$backupMemory = '2Gi'" in backup
     assert "'--memory', $backupMemory" in backup
     assert "if ($UpdateScheduledJobMemory)" in backup
@@ -747,9 +701,8 @@ def _resolve_layout(layout: str, arguments: str = "") -> subprocess.CompletedPro
     ("layout", "arguments", "expected"),
     (
         ("separated", "", "separated"),
+        ("Separated", "", "separated"),
         ("", "-SeparatedRuntime", "separated"),
-        ("legacy", "-SeparatedRuntime", "separated"),
-        ("legacy", "-AllowLegacyLayout", "legacy"),
     ),
 )
 def test_runtime_layout_resolves_only_explicit_choices(layout: str, arguments: str, expected: str) -> None:
@@ -761,29 +714,61 @@ def test_runtime_layout_resolves_only_explicit_choices(layout: str, arguments: s
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
 @pytest.mark.parametrize(
-    ("layout", "arguments"),
-    (("", ""), ("", "-AllowLegacyLayout"), ("legacy", ""), ("typo", "-AllowLegacyLayout")),
+    ("layout", "arguments", "message"),
+    (
+        ("", "", "SOLAR_RUNTIME_LAYOUT is not set"),
+        ("legacy", "", "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported"),
+        ("legacy", "-SeparatedRuntime", "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported"),
+        ("typo", "", "must be 'separated'"),
+        ("typo", "-SeparatedRuntime", "must be 'separated'"),
+    ),
 )
-def test_runtime_layout_refuses_implicit_or_unapproved_legacy(layout: str, arguments: str) -> None:
+def test_runtime_layout_refuses_missing_stale_and_unknown_values(layout: str, arguments: str, message: str) -> None:
     result = _resolve_layout(layout, arguments)
 
     assert result.returncode != 0
-    assert "SOLAR_RUNTIME_LAYOUT" in result.stderr or "legacy" in result.stderr
+    assert message in result.stderr
 
 
-def test_every_legacy_capable_entry_requires_the_explicit_layout_resolution() -> None:
+def test_every_layout_dependent_entry_resolves_the_layout_before_acting() -> None:
     scripts = ROOT / "scripts"
     wrapper = (scripts / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
 
     # -ValidateOnlyより前に解決して表示するので、検証でも構成が分かる。
     assert wrapper.index("Resolve-ProductionRuntimeLayout") < wrapper.index("if ($ValidateOnly)")
     assert wrapper.index('Write-Host "Runtime layout:') < wrapper.index("if ($ValidateOnly)")
-    for name in ("run_drive_backup_cloud_from_env.ps1", "deploy_control_jobs_image_only.ps1"):
-        assert "Resolve-ProductionRuntimeLayout" in (scripts / name).read_text(encoding="utf-8")
-    assert "if (-not $AllowLegacyLayout)" in (scripts / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8-sig")
-    for path in scripts.glob("*.ps1"):
-        assert "'SOLAR_RUNTIME_LAYOUT' 'legacy'" not in path.read_text(encoding="utf-8-sig"), path.name
+    for name in LAYOUT_ENTRIES[1:]:
+        script = (scripts / name).read_text(encoding="utf-8")
+        assert script.index("Resolve-ProductionRuntimeLayout") < script.index("& $gcloud"), name
     assert _env_example_values()["SOLAR_RUNTIME_LAYOUT"] == "separated"
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
+def test_removed_legacy_switch_is_an_error_instead_of_being_ignored() -> None:
+    # 実行はしない。引数定義だけを読み、未知の引数を拒否する形(共通引数を持つ=CmdletBinding)かを確認する。
+    command = "; ".join(
+        f"$c = Get-Command '{ROOT / 'scripts' / name}'; "
+        f"if (-not $c.Parameters.ContainsKey('Verbose') -or $c.Parameters.ContainsKey('AllowLegacyLayout')) {{ throw '{name}' }}"
+        for name in LAYOUT_ENTRIES
+    )
+    result = subprocess.run(
+        [shutil.which("pwsh") or "pwsh", "-NoProfile", "-Command", command],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_legacy_single_image_files_and_references_are_gone() -> None:
+    removed = (
+        "Dockerfile", "Dockerfile.dashboard", "cloudbuild.runner.yaml", "cloudbuild.dashboard.yaml",
+        ".gcloudignore-runner", ".gcloudignore-dashboard", "requirements-runner.txt", "requirements-dashboard.txt",
+        "postdeploy_probe_main.py", "scripts/deploy_gcp_jobs.ps1", "scripts/release_control_jobs_with_live_proof.ps1",
+    )
+    for name in removed:
+        assert not (ROOT / name).exists(), name
+    for path in (ROOT / "scripts").glob("*.ps1"):
+        text = path.read_text(encoding="utf-8-sig")
+        assert not [name for name in removed[1:] if name.rsplit("/", 1)[-1] in text], path.name
 
 
 def test_job_manifest_is_well_formed_and_keeps_protected_values() -> None:
@@ -880,9 +865,7 @@ def test_job_manifest_check_is_read_only() -> None:
     ("ignore_name", "dockerfiles"),
     (
         (".gcloudignore-separated", ("Dockerfile.planner", "Dockerfile.control", "Dockerfile.web")),
-        (".gcloudignore-runner", ("Dockerfile",)),
-        (".gcloudignore-dashboard", ("Dockerfile.dashboard",)),
-        (".dockerignore", ("Dockerfile", "Dockerfile.planner", "Dockerfile.control", "Dockerfile.web")),
+        (".dockerignore", ("Dockerfile.planner", "Dockerfile.control", "Dockerfile.web")),
     ),
 )
 def test_build_context_excludes_local_only_paths_but_keeps_copied_sources(
