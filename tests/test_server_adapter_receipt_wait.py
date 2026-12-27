@@ -5,6 +5,7 @@ import shutil
 import subprocess
 
 import pytest
+from pwsh_support import PWSH_HANG_GUARD_SECONDS
 
 ROOT = Path(__file__).resolve().parents[1]
 PWSH = shutil.which('pwsh')
@@ -47,7 +48,7 @@ catch { $success=$false }
 @{success=$success;reads=$script:reads} | ConvertTo-Json -Compress
 ''', encoding='utf-8')
     result = subprocess.run([PWSH or 'pwsh', '-NoProfile', '-File', str(runner)],
-        capture_output=True, text=True, encoding='utf-8', check=False, timeout=15,
+        capture_output=True, text=True, encoding='utf-8', check=False, timeout=PWSH_HANG_GUARD_SECONDS,
         env={**os.environ, 'TEST_SCRIPT': str(ROOT / 'scripts/run_server_adapter_proof_from_env.ps1'),
              'TEST_SCENARIO': scenario})
     assert result.returncode == 0, result.stderr
