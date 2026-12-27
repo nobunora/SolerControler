@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# 電気料金の第1段階・第2段階の上限（kWh）の既定値。環境変数や料金表に値がないときに使う。
+DEFAULT_DAY_TIER1_UPPER_KWH = 90.0
+DEFAULT_DAY_TIER2_UPPER_KWH = 230.0
+
 
 @dataclass(frozen=True)
 class TieredTariff:

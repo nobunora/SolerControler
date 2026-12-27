@@ -30,6 +30,7 @@ from app.operations.monitoring_sync import (
 )
 from app.configuration.environment import env, env_float, load_dotenv_if_present
 from app.parsing.numbers import to_float, to_int
+from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH
 
 
 @dataclass(frozen=True)
@@ -89,8 +90,8 @@ class PipelineConfig:
             cost_tariff_mode=cost_tariff_mode,
             night8_day_start_hhmm=env("NIGHT8_DAY_START_HHMM", default="07:00").strip() or "07:00",
             night8_day_end_hhmm=env("NIGHT8_DAY_END_HHMM", default="23:00").strip() or "23:00",
-            night8_day_tier1_upper_kwh=env_float("NIGHT8_DAY_TIER1_UPPER_KWH", default=90.0),
-            night8_day_tier2_upper_kwh=env_float("NIGHT8_DAY_TIER2_UPPER_KWH", default=230.0),
+            night8_day_tier1_upper_kwh=env_float("NIGHT8_DAY_TIER1_UPPER_KWH", default=DEFAULT_DAY_TIER1_UPPER_KWH),
+            night8_day_tier2_upper_kwh=env_float("NIGHT8_DAY_TIER2_UPPER_KWH", default=DEFAULT_DAY_TIER2_UPPER_KWH),
             storage_gcs_db_uri=env("DATA_GCS_DB_URI", default=""),
             storage_gcs_daily_prefix=env("DATA_GCS_DAILY_PREFIX", default=""),
             storage_sync_enabled=sync_enabled,

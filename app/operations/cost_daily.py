@@ -7,7 +7,7 @@ from typing import Any, Iterable
 
 from app.configuration.billing_period import billing_period_for_target
 from app.configuration.electricity_tariff import TariffSchedule, current_tariff_schedule, rates_on
-from app.domain.tariff import TieredTariff
+from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH, TieredTariff
 from app.domain.time_windows import DailyWindow, parse_hhmm
 
 
@@ -25,8 +25,8 @@ class DailyCostPolicy:
     day_rate_yen_per_kwh: float = 0.0
     day_start_hhmm: str = "07:00"
     day_end_hhmm: str = "23:00"
-    day_tier1_upper_kwh: float = 90.0
-    day_tier2_upper_kwh: float = 230.0
+    day_tier1_upper_kwh: float = DEFAULT_DAY_TIER1_UPPER_KWH
+    day_tier2_upper_kwh: float = DEFAULT_DAY_TIER2_UPPER_KWH
     tariff: TariffSchedule = field(default_factory=current_tariff_schedule)
 
 
