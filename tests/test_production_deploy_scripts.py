@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from job_manifest_fixture import job_manifest, manifest_snapshot
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -785,14 +786,11 @@ def test_every_legacy_capable_entry_requires_the_explicit_layout_resolution() ->
     assert _env_example_values()["SOLAR_RUNTIME_LAYOUT"] == "separated"
 
 
-def _job_manifest() -> dict:
-    return json.loads((ROOT / "scripts" / "separated_job_manifest.json").read_text(encoding="utf-8"))
-
-
 def test_job_manifest_is_well_formed_and_keeps_protected_values() -> None:
+    from app.runtime.night_soc_operational_contract import SLOT03_CLOUD_RUN_MAX_RETRIES
     from app.runtime.night_soc_time_contract import deployment_schedule
 
-    manifest = _job_manifest()
+    manifest = job_manifest()
     jobs = {job["name"]: job for job in manifest["jobs"]}
     schedulers = {item["name"]: item for item in manifest["schedulers"]}
     assert len(jobs) == len(manifest["jobs"])
@@ -805,9 +803,13 @@ def test_job_manifest_is_well_formed_and_keeps_protected_values() -> None:
         assert scheduler["target_job"] in jobs
         assert scheduler["time_zone"] == "Asia/Tokyo"
         assert len(scheduler["schedule"].split()) == 5
-    # 02:00の充電Jobの再試行3回は保護値。
-    assert jobs["solar-battery-03"]["max_retries"] == 3
-    assert "max_retries" in jobs["solar-battery-03"]["protected_values"]
+    # 02:00の充電Jobの再試行3回と、設定往復Jobの再試行0回・Schedulerなしは保護値。
+    assert jobs["solar-battery-03"]["max_retries"] == SLOT03_CLOUD_RUN_MAX_RETRIES == 3
+    assert "HISTORICAL_FAILURE_LOCK" in jobs["solar-battery-03"]["protected_values"]["max_retries"]
+    probe = jobs["solar-battery-settings-roundtrip"]
+    assert probe["max_retries"] == 0 and probe["task_count"] == 1
+    assert "HISTORICAL_FAILURE_LOCK" in probe["protected_values"]["max_retries"]
+    assert all(item["target_job"] != "solar-battery-settings-roundtrip" for item in schedulers.values())
     night = deployment_schedule()
     assert jobs["solar-battery-03"]["task_timeout_seconds"] == night["control_timeout_seconds"]
     assert schedulers["solar-battery-run-03"]["schedule"] == night["control_cron"]
@@ -816,36 +818,6 @@ def test_job_manifest_is_well_formed_and_keeps_protected_values() -> None:
     text = json.dumps(manifest)
     for forbidden in ("gs://", "pkg.dev", "iam.gserviceaccount.com", "projects/"):
         assert forbidden not in text
-
-
-def _manifest_snapshot() -> dict:
-    manifest = _job_manifest()
-    jobs = []
-    for job in manifest["jobs"]:
-        container = {
-            "image": f"example/repo/runner-{job['image_role']}@sha256:{'a' * 64}",
-            "command": job["command"],
-            "args": job["args"],
-            "resources": {"limits": {"memory": job["memory"], "cpu": job["cpu"]}},
-        }
-        task = {"containers": [container], "timeoutSeconds": str(job["task_timeout_seconds"]),
-                "maxRetries": job["max_retries"]}
-        jobs.append({"metadata": {"name": job["name"]},
-                     "spec": {"template": {"spec": {"taskCount": job["task_count"],
-                                                    "template": {"spec": task}}}}})
-    schedulers = []
-    for item in manifest["schedulers"]:
-        retry = item["retry"]
-        target = {"uri": f"https://example.invalid/jobs/{item['target_job']}:run", "httpMethod": item["http_method"]}
-        if item["has_body"]:
-            target["body"] = "e30="
-        schedulers.append({
-            "name": f"parent/jobs/{item['name']}", "schedule": item["schedule"], "timeZone": item["time_zone"],
-            "state": item["state"], "attemptDeadline": item["attempt_deadline"], "httpTarget": target,
-            "retryConfig": {"maxRetryDuration": retry["max_retry_duration"], "minBackoffDuration": retry["min_backoff"],
-                            "maxBackoffDuration": retry["max_backoff"], "maxDoublings": retry["max_doublings"]},
-        })
-    return {"jobs": jobs, "schedulers": schedulers}
 
 
 def _check_manifest(tmp_path: Path, snapshot: dict) -> subprocess.CompletedProcess[str]:
@@ -862,7 +834,7 @@ def _check_manifest(tmp_path: Path, snapshot: dict) -> subprocess.CompletedProce
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
 def test_job_manifest_check_reports_only_differences(tmp_path: Path) -> None:
-    snapshot = _manifest_snapshot()
+    snapshot = manifest_snapshot()
     matched = _check_manifest(tmp_path, snapshot)
     assert matched.returncode == 0, matched.stdout + matched.stderr
 
@@ -880,11 +852,28 @@ def test_job_manifest_check_reports_only_differences(tmp_path: Path) -> None:
     assert "private-bucket" not in changed.stdout + changed.stderr
 
 
-def test_job_manifest_check_is_read_only() -> None:
-    script = (ROOT / "scripts" / "check_job_manifest_from_env.ps1").read_text(encoding="utf-8")
+def test_job_manifest_check_hides_changed_environment_values(tmp_path: Path) -> None:
+    snapshot = manifest_snapshot()
+    container = snapshot["jobs"][0]["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]
+    changed = {"KP_WORKFLOW_MODE": "private-value", "DAY_RATE_YEN_PER_KWH": "99"}
+    for entry in container["env"]:
+        entry["value"] = changed.get(entry["name"], entry.get("value", ""))
+    container["env"] = [entry for entry in container["env"] if entry["name"] != "KP_MONITOR_PASSWORD"]
 
-    for mutation in ("'update'", "'deploy'", "'create'", "'delete'", "'execute'", "'replace'"):
-        assert mutation not in script
+    result = _check_manifest(tmp_path, snapshot)
+
+    assert result.returncode == 1
+    assert "env:DAY_RATE_YEN_PER_KWH expected=31 actual=99" in result.stdout
+    assert "env:KP_WORKFLOW_MODE expected=settings actual=<hidden>" in result.stdout
+    assert "secret:KP_MONITOR_PASSWORD expected=<from .env> actual=<missing>" in result.stdout
+    assert "private-value" not in result.stdout + result.stderr
+
+
+def test_job_manifest_check_is_read_only() -> None:
+    for name in ("check_job_manifest_from_env.ps1", "job_manifest.ps1"):
+        script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        for mutation in ("'update'", "'deploy'", "'create'", "'delete'", "'execute'", "'replace'", "'resume'", "'pause'"):
+            assert mutation not in script, name
 
 
 @pytest.mark.parametrize(

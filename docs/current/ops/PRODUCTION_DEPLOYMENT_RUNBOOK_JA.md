@@ -95,8 +95,8 @@ pwsh -NoProfile -File scripts/production_deployment_gate.ps1 -RunPreRelease
 この移行経路は`auto/full`を受け付ける。明示`dashboard`は画面限定、明示`forecast`は下記の計算限定経路へ進む。それ以外の非制御scopeを指定したときは制御操作へ拡大せず、明示的に拒否する。
 #### Job/Scheduler定義の一覧と読み取り比較
 
-分離構成の全Cloud Run Job・Schedulerの定義(image role、command/args、memory、cpu、task timeout、最大再試行、cron、time zone、起動先、再試行設定)は
-`scripts/separated_job_manifest.json`にまとめる。project・region・service accountなどの識別子は書かず`.env`に置く。
+分離構成の全Cloud Run Job・Schedulerの定義(image role、command/args、環境変数、secret参照、memory、cpu、task timeout、最大再試行、cron、time zone、起動先、再試行設定)は
+`scripts/separated_job_manifest.json`にまとめる。project・region・service accountなどの識別子は書かず`.env`に置き、一覧では`${キー名}`で参照する。
 本番との比較は読み取り専用の次の命令で行う。差分は短い名前と設定値だけを表示し、差分があれば終了コード1になる。
 
 ```powershell
@@ -105,8 +105,24 @@ pwsh -NoProfile -File scripts/check_job_manifest_from_env.ps1
 
 - 02:00充電Job(`solar-battery-03`)の最大再試行3回は保護値(`HISTORICAL_FAILURE_LOCK`)。差分が出ても一覧側を合わせて下げない。
 - Jobやスケジュールを変える変更では、スクリプトと一覧を同じ変更で直す。反映前は差分が出るのが正しい。
-- この一覧からJobを作成・更新する命令はまだない。反映は既存の正式入口だけを使う。
+- 料金単価など環境変数の値を変える場合も、一覧を直してから下の手順で反映する。本番だけを直すと差分として表示される。
 - 本番を直接変える検証(probe)の実行中は、`solar-battery-settings-roundtrip`が一時的に差分になる。
+
+一覧の内容を本番へ反映する命令は次の1つだけにする。imageの切替、Jobの実行、削除は行わない(imageは2節の正式入口が担当する)。
+
+```powershell
+# 1. 差分と計画SHAの表示(本番は変更しない)
+pwsh -NoProfile -File scripts/apply_job_manifest_from_env.ps1 -ValidateOnly
+# 2. 利用者の承認後、同じcommitで実行する
+pwsh -NoProfile -File scripts/apply_job_manifest_from_env.ps1 -ReviewedPlanSha256 <計画SHA>
+```
+
+- 反映するのは`PLAN`と表示した差分だけ。`MANUAL`は理由を表示して触らない(image roleの違い、一覧にない資源、余分な環境変数、
+  `solar-actual-import`と`solar-charge-deadline`の新規作成)。新規作成の後2つは専用の設定スクリプトが担当する。
+- 計画SHAが違う、作業ツリーがcleanでない、07:15〜22:29 JSTの外、対象Jobが実行中のいずれかなら、変更前に終了する。条件が満たされれば再実行できる。
+- 結果は`artifacts/deployment_state/job-manifest-*.json`へ記録し、読み戻した値が一覧と一致したときだけ`success`になる。
+  失敗時は自動で繰り返さない。`-ValidateOnly`で残った差分を確認してから次を判断する。
+- Jobを新規作成した場合は、Schedulerの起動権限(`roles/run.invoker`)も付けて確認する。
 
 `SOLAR_RECOVERY_BACKUP_PATH`には保存済み完全バックアップのローカルパスを指定する。
 保存済み原本との比較が読むのは、2026-10-04〜07の計画原本4件とその目録（`storage/bucket-*-objects.json`）だけである。
