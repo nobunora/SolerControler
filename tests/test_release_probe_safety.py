@@ -197,18 +197,28 @@ def test_native_omitted_zero_failed_requires_integer_all_task_success(tmp_path, 
     assert json.loads(result.stdout) == expected
 
 
-IDLE_CASES = [({}, False), ({'conditions': []}, False), ({'completionTime': '2026-10-13T03:20:00+09:00'}, True)]
+# 値がnullなら、scriptのthrowが拒否理由を出す。キー自体がないと、その前にStrictModeの未定義参照で拒否される。
+# 拒否されたことだけを見るとthrowの欠落に気付けないため、どちらで拒否されたかまで確かめる。
+IDLE_CASES = [
+    ({}, 'missing_key'), ({'conditions': []}, 'missing_key'),
+    ({'completionTime': None}, 'refused'), (None, 'refused'),
+    ({'completionTime': '2026-10-13T03:20:00+09:00'}, 'accepted'),
+]
 
 
-@pytest.mark.parametrize('script,function', [
-    ('scripts/deploy_separated_runtime.ps1', 'Assert-Idle'),
-    ('scripts/run_kpnet_soc_setting_probe_from_env.ps1', 'Assert-SocIdle'),
+@pytest.mark.parametrize('script,function,refusal', [
+    ('scripts/deploy_separated_runtime.ps1', 'Assert-Idle', 'A target job has an active or inconclusive execution.'),
+    ('scripts/run_kpnet_soc_setting_probe_from_env.ps1', 'Assert-SocIdle', 'A control execution is active or unknown.'),
 ])
-@pytest.mark.parametrize('status,accepted', IDLE_CASES)
-def test_active_or_unknown_control_owner_blocks_both_wrappers(tmp_path, script, function, status, accepted):
+@pytest.mark.parametrize('status,expected', IDLE_CASES)
+def test_active_or_unknown_control_owner_blocks_both_wrappers(tmp_path, script, function, refusal, status, expected):
     batch = [{'Job': 'solar-battery-03', 'Rows': [{'status': item}]} for item, _ in IDLE_CASES]
-    result = guard_outcome(tmp_path, script, function, batch, IDLE_CASES.index((status, accepted)))
-    assert result['accepted'] is accepted, result['error']
+    result = guard_outcome(tmp_path, script, function, batch, IDLE_CASES.index((status, expected)))
+    assert result['accepted'] is (expected == 'accepted'), result['error']
+    if expected == 'refused':
+        assert result['error'] == refusal
+    elif expected == 'missing_key':
+        assert 'completionTime' in result['error']
 
 
 def test_night_schedule_updates_only_drift_and_readback_never_writes(tmp_path):
