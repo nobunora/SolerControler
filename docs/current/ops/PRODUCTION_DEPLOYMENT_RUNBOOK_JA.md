@@ -383,6 +383,19 @@ pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1
 Schedulerの呼び出し先がDriveバックアップJobでない場合は、権限を付けずに終了する。
 この修復は23/03/07 Job、予測Job、機器settings、control collectionを変更しない。
 
+### 失敗のメール通知の設定
+
+Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
+宛先は `.env` の `ALERT_NOTIFICATION_EMAIL` で指定する。設定は本番の変更なので、利用者の承認を得てから行う。
+
+```powershell
+pwsh -NoProfile -File scripts/setup_failure_alerts_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/setup_failure_alerts_from_env.ps1
+```
+
+再実行すると同じ名前の通知先とポリシーを更新する(増えない)。ジョブや予定の名前を増やした場合は、
+スクリプトの一覧に足して再実行する。反応の内容は[トラブル別の反応一覧](TROUBLE_RESPONSE_JA.md)の8章を参照する。
+
 ### runner / full
 
 次のすべてを確認します。
