@@ -425,6 +425,22 @@ Schedulerの呼び出し先がDriveバックアップJobでない場合は、権
 `-Repair`は6本のうち欠けている権限をすべて付けるため、先に`-ValidateOnly`の結果で対象を確認する。
 ジョブの定義、機器settings、control collectionは変更しない。
 
+### Driveバックアップ用Jobのimageの付け替え
+
+明示`forecast`の反映は`solar-drive-backup`を変更しない。バックアップの処理(`app/backup/`、`scripts/backup_drive.py`)を
+直したときは、予測の反映が成功した後に、同じ検証済みimageへこのJobのimageだけを合わせる(本番の変更なので利用者の承認を得てから行う)。
+command、args、memory、環境変数、secret参照、service account、Schedulerは変更しない。
+
+```powershell
+pwsh -NoProfile -File scripts/repin_drive_backup_image_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/repin_drive_backup_image_from_env.ps1 -Apply
+```
+
+- 予測Jobが記録している`PLAN_SOURCE_REVISION`/`PLAN_IMAGE_DIGEST`と実際のimageが一致する場合だけ使う。新しいbuildは行わない。
+- バックアップが実行中・未完了なら変更前に終了する。終われば再実行できる。01:10の定時実行の前後は避ける。
+- 読み戻してimageの一致とそれ以外の設定の不変を確かめ、結果を`artifacts/deployment_state/drive-backup-image-*.json`へ残す。
+- 反映後は`scripts/run_drive_backup_cloud_from_env.ps1`で1回実行し、成功を確認する。
+
 ### 失敗のメール通知の設定
 
 Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
