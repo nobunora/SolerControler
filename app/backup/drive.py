@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import gzip
 import hashlib
 import io
 import json
@@ -10,7 +9,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, BinaryIO, Iterable
 from uuid import uuid4
 
 from google.auth import default as google_auth_default
@@ -22,11 +21,16 @@ from googleapiclient.http import MediaFileUpload
 from app.domain.constants import FileConstants
 from app.operations.sync import TABLE_SPECS
 from app.operations.firestore import open_firestore
+from app.backup.data_archive import (
+    copy_archive_text, dump_json, index_data_archive, iter_json_text, open_gzip_text_writer,
+)
 from app.backup.device import build_device_settings_snapshot
 from app.backup.plan_snapshot import embed_plan_detail
 
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+# 既定の100MiBではファイル全体が1回の応答としてメモリに載るため、小分けに読む。
+DRIVE_DOWNLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 
 IGNORED_DIRS = {
     ".git",
@@ -212,17 +216,17 @@ def build_firestore_snapshot(
     }
 
 
+def _describe_artifact(path: Path) -> BackupArtifact:
+    return BackupArtifact(name=path.name, path=path, sha256=hash_file(path), size_bytes=path.stat().st_size)
+
+
 def write_gzip_json(payload: dict[str, Any], out_path: Path) -> BackupArtifact:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    with gzip.open(out_path, "wb", compresslevel=9) as f:
-        f.write(raw)
-    return BackupArtifact(
-        name=out_path.name,
-        path=out_path,
-        sha256=hash_file(out_path),
-        size_bytes=out_path.stat().st_size,
-    )
+    with open_gzip_text_writer(out_path) as target:
+        # collectionsの1行ずつまで分け、全体のJSON文字列を作らない。
+        for text in iter_json_text(payload, depth=3):
+            target.write(text)
+    return _describe_artifact(out_path)
 
 
 def write_json(payload: dict[str, Any], out_path: Path) -> BackupArtifact:
@@ -274,23 +278,27 @@ def download_drive_file_text(service: Any, *, file_id: str) -> str:
 
 
 def download_drive_file_bytes(service: Any, *, file_id: str) -> bytes:
-    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
     buf = io.BytesIO()
-    downloader = None
+    _download_drive_file(service, file_id=file_id, sink=buf)
+    return buf.getvalue()
+
+
+def _download_drive_file(service: Any, *, file_id: str, sink: BinaryIO) -> None:
+    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
     try:
         from googleapiclient.http import MediaIoBaseDownload
 
-        downloader = MediaIoBaseDownload(buf, request)
+        downloader = MediaIoBaseDownload(sink, request, chunksize=DRIVE_DOWNLOAD_CHUNK_BYTES)
         done = False
         while not done:
             _, done = downloader.next_chunk()
     except Exception:
-        # Fallback to streaming via request.execute() if download helper is unavailable.
+        # Fallback to request.execute() if download helper is unavailable.
         content = request.execute()
-        if isinstance(content, bytes):
-            return content
-        return str(content).encode("utf-8")
-    return buf.getvalue()
+        # 途中まで書いた分を捨ててから、全体を書き直す。
+        sink.seek(0)
+        sink.truncate()
+        sink.write(content if isinstance(content, bytes) else str(content).encode("utf-8"))
 
 
 def read_drive_json(service: Any, *, folder_id: str, file_name: str) -> dict[str, Any] | None:
@@ -370,36 +378,15 @@ def _is_drive_storage_quota_error(error: Exception) -> bool:
     return isinstance(error, HttpError) and error.resp.status == 403 and "storage quota" in str(error).lower()
 
 
-def _read_drive_gzip_json(service: Any, *, folder_id: str, file_name: str, expected_sha256: str | None = None) -> dict[str, Any] | None:
-    existing = find_drive_file(service, folder_id=folder_id, file_name=file_name)
+def _download_previous_archive(service: Any, *, folder_id: str, target: Path, expected_sha256: str | None) -> bool:
+    existing = find_drive_file(service, folder_id=folder_id, file_name=DATA_BACKUP_NAME)
     if not existing:
-        return None
-    raw = download_drive_file_bytes(service, file_id=existing["id"])
-    if expected_sha256 and hashlib.sha256(raw).hexdigest() != expected_sha256:
+        return False
+    with target.open("wb") as sink:
+        _download_drive_file(service, file_id=existing["id"], sink=sink)
+    if expected_sha256 and hash_file(target) != expected_sha256:
         raise ValueError("existing Drive data archive checksum mismatch")
-    try:
-        payload = json.loads(gzip.decompress(raw).decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError("existing Drive data archive is corrupt") from error
-    if not isinstance(payload, dict):
-        raise ValueError("existing Drive data archive is not an object")
-    return payload
-
-
-def _legacy_generation_entry(
-    *,
-    snapshot: dict[str, Any],
-    manifest: dict[str, Any] | None,
-) -> dict[str, Any]:
-    captured_at = str(snapshot.get("captured_at_utc", "unknown"))
-    return {
-        "generation_id": f"legacy-{captured_at.replace(':', '').replace('-', '')}",
-        "captured_at_utc": captured_at,
-        "counts": snapshot.get("counts", {}),
-        "snapshot": snapshot,
-        "source_manifest": manifest or {},
-        "device_settings": None,
-    }
+    return True
 
 
 def _build_cumulative_data_archive(
@@ -414,41 +401,71 @@ def _build_cumulative_data_archive(
     max_generations: int = 14,
 ) -> tuple[BackupArtifact, BackupArtifact, int]:
     previous_manifest = read_drive_json(service, folder_id=folder_id, file_name=DATA_MANIFEST_NAME)
-    previous_snapshot = _read_drive_gzip_json(service, folder_id=folder_id, file_name=DATA_BACKUP_NAME,
-                                             expected_sha256=(previous_manifest or {}).get("archive_sha256"))
+    downloaded_path = out_path.with_name(f"data_previous-{current_generation_id}.json.gz.part")
+    # Keep the previous archive locally before updating the quota fallback.
+    previous_path = out_path.with_name(f"data_previous-{current_generation_id}.json.gz")
     generations: list[dict[str, Any]] = []
-    if previous_snapshot is not None:
-        # Keep the previous archive locally before updating the quota fallback.
-        write_gzip_json(previous_snapshot, out_path.with_name(f"data_previous-{current_generation_id}.json.gz"))
-    if previous_snapshot is not None:
-        if previous_snapshot.get("backup_type") == "data_generations":
-            entries = previous_snapshot.get("generations")
-            if not isinstance(entries, list) or any(not isinstance(entry, dict) or not isinstance(entry.get("snapshot"), dict) for entry in entries):
+    # 引き継ぐ世代の、展開後の文字範囲。連続しているので1区間で足りる。
+    copy_range: tuple[int, int] | None = None
+    text_before, text_after = "", ""
+    if _download_previous_archive(service, folder_id=folder_id, target=downloaded_path,
+                                  expected_sha256=(previous_manifest or {}).get("archive_sha256")):
+        # 書き始める前に最後まで検証する。壊れた累積ファイルは1世代も引き継がない。
+        index = index_data_archive(downloaded_path)
+        downloaded_path.replace(previous_path)
+        if index.fields.get("backup_type") == "data_generations":
+            if index.generations is None:
                 raise ValueError("invalid existing backup generations")
-            generations = entries
-        elif previous_snapshot.get("backend") == "firestore" and isinstance(previous_snapshot.get("collections"), dict):
-            generations.append(_legacy_generation_entry(snapshot=previous_snapshot, manifest=previous_manifest))
+            # 今回の1世代を加えて上限に収まるよう、古い方から落とす。
+            kept = index.generations[max(0, len(index.generations) + 1 - max_generations):]
+            generations = [
+                {"generation_id": entry.generation_id, "captured_at_utc": entry.captured_at_utc, "counts": entry.counts}
+                for entry in kept
+            ]
+            if kept:
+                copy_range = (kept[0].start, kept[-1].end)
+        elif index.fields.get("backend") == "firestore" and index.has_collections:
+            if max_generations > 1:
+                # 旧形式は全体が1世代分のsnapshot。前後に見出しを足して包む。
+                captured_at = str(index.fields.get("captured_at_utc", "unknown"))
+                generations = [{
+                    "generation_id": f"legacy-{captured_at.replace(':', '').replace('-', '')}",
+                    "captured_at_utc": captured_at,
+                    "counts": index.fields.get("counts", {}),
+                }]
+                copy_range = (index.start, index.end)
+                text_before = dump_json(generations[0])[:-1] + ',"snapshot":'
+                text_after = "," + dump_json({"source_manifest": previous_manifest or {}, "device_settings": None})[1:]
         else:
             raise ValueError("unrecognized existing data backup format")
-    generations.append(
-        {
-            "generation_id": current_generation_id,
-            "captured_at_utc": current_snapshot["captured_at_utc"],
-            "counts": current_snapshot["counts"],
-            "snapshot": current_snapshot,
-            "source_manifest": current_manifest,
-            "device_settings": device_snapshot,
-        }
-    )
-    generations = generations[-max_generations:]
-    archive_payload = {
+    current_heading = {
+        "generation_id": current_generation_id,
+        "captured_at_utc": current_snapshot["captured_at_utc"],
+        "counts": current_snapshot["counts"],
+    }
+    generations.append(current_heading)
+    archive_heading = {
         "schema_version": 2,
         "backup_type": "data_generations",
         "backend": "firestore",
         "latest_generation_id": current_generation_id,
-        "generations": generations,
     }
-    archive_artifact = write_gzip_json(archive_payload, out_path)
+    current_entry = {
+        **current_heading,
+        "snapshot": current_snapshot,
+        "source_manifest": current_manifest,
+        "device_settings": device_snapshot,
+    }
+    with open_gzip_text_writer(out_path) as target:
+        target.write(dump_json(archive_heading)[:-1] + ',"generations":[')
+        if copy_range is not None:
+            target.write(text_before)
+            copy_archive_text(previous_path, start=copy_range[0], end=copy_range[1], target=target)
+            target.write(text_after + ",")
+        for text in iter_json_text(current_entry, depth=4):
+            target.write(text)
+        target.write("]}")
+    archive_artifact = _describe_artifact(out_path)
     archive_manifest = {
         "schema_version": 3,
         "backup_type": "data_generations",
@@ -458,14 +475,7 @@ def _build_cumulative_data_archive(
         "archive_name": DATA_BACKUP_NAME,
         "archive_sha256": archive_artifact.sha256,
         "archive_size_bytes": archive_artifact.size_bytes,
-        "generations": [
-            {
-                "generation_id": entry.get("generation_id"),
-                "captured_at_utc": entry.get("captured_at_utc"),
-                "counts": entry.get("counts", {}),
-            }
-            for entry in generations
-        ],
+        "generations": generations,
     }
     manifest_path = out_path.with_name(f"{DATA_MANIFEST_PREFIX}-archive-{current_generation_id}.json")
     manifest_artifact = write_json(archive_manifest, manifest_path)
@@ -526,9 +536,15 @@ def _verify_uploaded_data(service: Any, uploaded: dict[str, Any], path: Path) ->
     file_id = str(uploaded.get("id") or "")
     if not file_id:
         raise ValueError("Drive upload returned no file ID")
-    remote = download_drive_file_bytes(service, file_id=file_id)
-    if hashlib.sha256(remote).hexdigest() != hash_file(path):
-        raise ValueError("Drive data backup read-back mismatch")
+    readback_path = path.with_name(f"{path.name}.readback")
+    try:
+        with readback_path.open("wb") as sink:
+            _download_drive_file(service, file_id=file_id, sink=sink)
+        if hash_file(readback_path) != hash_file(path):
+            raise ValueError("Drive data backup read-back mismatch")
+    finally:
+        # Cloud Runでは一時ファイルもメモリを使うため、照合後すぐに消す。
+        readback_path.unlink(missing_ok=True)
 
 
 def make_backup_generation_id(captured_at: datetime | None = None) -> str:
