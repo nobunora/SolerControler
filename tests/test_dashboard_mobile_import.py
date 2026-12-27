@@ -51,7 +51,7 @@ def test_mobile_tap_handles_storage_refusal_and_legacy_unknown_without_resending
                 page.evaluate("""() => localStorage.setItem('dashboardActualImportSchedule', JSON.stringify({
                     nextAt: Date.now(), pending: 'unknown', paused: false
                 }))""")
-            for filename in ("dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard.js"):
+            for filename in ("dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard_variables_table.js", "dashboard_actual_import.js", "dashboard.js"):
                 page.add_script_tag(content=(ROOT / "static" / filename).read_text(encoding="utf-8"))
             page.locator("#importActualsBtn").tap()
             if unknown:

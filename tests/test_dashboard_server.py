@@ -16,6 +16,18 @@ from app.dashboard.server import Handler, _html, _static_asset, _static_version
 from app.dashboard.snapshots import BOOTSTRAP_KIND, artifact_from_payload, clear_snapshot_cache
 
 
+# ページが読む自前スクリプト(読込順)
+_DASHBOARD_SCRIPTS = (
+    "dashboard_api.js",
+    "dashboard_calculations.js",
+    "dashboard_dates.js",
+    "dashboard_store.js",
+    "dashboard_variables_table.js",
+    "dashboard_actual_import.js",
+    "dashboard.js",
+)
+
+
 def test_dashboard_template_keeps_critical_dom_and_nonce() -> None:
     payload = {"latest_schedule": {"charge_start_time": "02:43"}, "pv_daily": [{"date": "2026-07-15"}]}
     html = _html(payload, script_nonce="test-nonce")
@@ -42,6 +54,9 @@ def test_dashboard_template_keeps_critical_dom_and_nonce() -> None:
         assert html.index(f'src="/static/{dependency}?v={static_version}"') < html.index(
             f'src="/static/dashboard.js?v={static_version}"'
         )
+    # 読込順と本数を固定する。main() を持つ dashboard.js は必ず最後に読む。
+    assert re.findall(r'src="/static/([^"?]+)\?v=' + static_version + '"', html) == list(_DASHBOARD_SCRIPTS)
+    assert html.count("<script nonce=\"test-nonce\" src=") == len(_DASHBOARD_SCRIPTS) + 1  # +1 は Chart.js
     assert html.index('src="/static/dashboard_api.js') < html.index("DashboardApi.preloadBootstrap")
     assert html.index("DashboardApi.preloadBootstrap") < html.index('src="https://cdn.jsdelivr.net/npm/chart.js"')
 
@@ -60,9 +75,15 @@ def test_dashboard_static_assets_are_available() -> None:
     assert "PV予測モデル".encode() not in javascript[1]
     assert "第1 ${arrival".encode() not in javascript[1]
     assert "日中最大SOC".encode() not in javascript[1]
-    for path in ("dashboard_dates.js", "dashboard_api.js", "dashboard_store.js"):
+    for path in _DASHBOARD_SCRIPTS:
         asset = _static_asset(f"/static/{path}")
         assert asset is not None and asset[0].startswith("text/javascript")
+        # 分割先にも dashboard.js と同じ禁止事項を適用する。
+        assert b"function estimateHourlyNightGridCharge" not in asset[1]
+        assert b"__DASHBOARD_DATA_PLACEHOLDER__" not in asset[1]
+        assert "PV予測モデル".encode() not in asset[1]
+        assert "第1 ${arrival".encode() not in asset[1]
+        assert "日中最大SOC".encode() not in asset[1]
     assert _static_asset("/static/missing.js") is None
 
 
@@ -171,8 +192,10 @@ def test_bootstrap_http_uses_precomputed_gzip_etag_without_db(
         clear_snapshot_cache()
 
 
+@pytest.mark.parametrize("filename", _DASHBOARD_SCRIPTS)
 def test_versioned_static_asset_is_precompressed_immutable_and_revalidates(
     monkeypatch: pytest.MonkeyPatch,
+    filename: str,
 ) -> None:
     monkeypatch.delenv("DASHBOARD_BASIC_USER", raising=False)
     monkeypatch.delenv("DASHBOARD_BASIC_PASSWORD", raising=False)
@@ -180,7 +203,7 @@ def test_versioned_static_asset_is_precompressed_immutable_and_revalidates(
     server, thread = _serve_dashboard_for_test()
     try:
         host, port = server.server_address
-        path = f"/static/dashboard.js?v={_static_version()}"
+        path = f"/static/{filename}?v={_static_version()}"
         conn = HTTPConnection(host, port)
         conn.request("GET", path, headers={"Accept-Encoding": "gzip"})
         response = conn.getresponse()
@@ -190,7 +213,7 @@ def test_versioned_static_asset_is_precompressed_immutable_and_revalidates(
         assert response.getheader("Content-Encoding") == "gzip"
         assert response.getheader("Cache-Control") == "private, max-age=31536000, immutable"
         assert etag
-        assert b"main();" in gzip.decompress(body)
+        assert gzip.decompress(body) == (Path(__file__).parents[1] / "static" / filename).read_bytes()
         conn.close()
 
         conn = HTTPConnection(host, port)
