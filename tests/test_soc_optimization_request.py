@@ -22,7 +22,6 @@ def test_soc_optimization_request_forwards_legacy_arguments(monkeypatch) -> None
         cost_model=cost_model,
         soc_step_percent=2.0,
         max_target_soc_percent=90.0,
-        decision_prior_weight=0.25,
     )
     captured = {}
     sentinel = object()
@@ -39,5 +38,4 @@ def test_soc_optimization_request_forwards_legacy_arguments(monkeypatch) -> None
     assert captured["cost_model"] is cost_model
     assert captured["soc_step_percent"] == 2.0
     assert captured["max_target_soc_percent"] == 90.0
-    assert captured["decision_prior_weight"] == 0.25
     assert set(captured) == set(request.__dataclass_fields__)

@@ -117,7 +117,6 @@ def _summary_for_firestore(plan: dict[str, Any]) -> dict[str, Any]:
             for key in (
                 "cost_model",
                 "forecast_correction",
-                "soc_decision_prior",
                 "source",
                 "target_soc_7_percent",
                 "max_target_soc_percent_after_guards",

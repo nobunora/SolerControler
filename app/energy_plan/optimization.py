@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Any, Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -14,7 +14,6 @@ from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPP
 from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
 from app.energy_plan.energy_model import DaytimeSocOptimizationResult
 from app.energy_plan.energy_model import optimize_target_soc_for_daytime, to_dict
-from app.energy_plan.decision_feedback import load_soc_decision_prior_from_firestore
 from app.energy_plan.financial_contract import apply_financial_contract
 from app.energy_plan.soc_cost import SocCostModel, SocOptimizationRequest, optimize_soc_request, to_plain_dict
 from app.energy_plan.soc_cost import DEFAULT_SIGMA_BUCKETS, TEPCO_NIGHT_GRID_METER_FACTOR, ForecastScenario, PvForecastUncertainty, SigmaBucket
@@ -267,18 +266,8 @@ class _NightCharging:
 
 
 @dataclass(frozen=True)
-class _DecisionPrior:
-    """過去の判断結果から得た補正。payloadは記録用の原本。"""
-
-    payload: dict[str, object] | None
-    regret_yen_by_soc: dict[float | str, float] | None
-    weight: float
-    max_penalty_yen: float
-
-
-@dataclass(frozen=True)
 class _CostInputs:
-    """費用最適化への入力のうち、設定・予測・過去の判断から決めた値。"""
+    """費用最適化への入力のうち、設定と予測から決めた値。"""
 
     uncertainty: PvForecastUncertainty
     cost_model: SocCostModel
@@ -288,7 +277,6 @@ class _CostInputs:
     weather_upside_probability: float
     peak_target_soc_percent: float | None
     peak_penalty_factor: float
-    prior: _DecisionPrior
 
 
 def _prepare_night_charging(
@@ -356,48 +344,9 @@ def _peak_penalty_terms(correction: dict[str, object]) -> tuple[float | None, fl
     )
 
 
-def _load_decision_prior(
-    context: EnergyModelContext, pv_forecast: PvForecastBundle,
-    prior_loader: Callable[..., dict[str, object] | None] | None,
-    target_features_builder: Callable[..., dict[str, object]] | None,
-) -> _DecisionPrior:
-    from app.energy_plan.plan_quality import _soc_decision_target_features, _to_optional_float
-
-    prior_reader = prior_loader or load_soc_decision_prior_from_firestore
-    target_builder = target_features_builder or _soc_decision_target_features
-    prior = prior_reader(
-        target_date=context.target_date,
-        target_features=target_builder(
-            forecast=context.forecast,
-            hourly_load_forecast=pv_forecast.hourly_load_kwh,
-            hourly_pv_forecast=pv_forecast.hourly_pv_kwh,
-            final_pv_forecast_source=pv_forecast.source,
-        ),
-    )
-    if not isinstance(prior, dict):
-        return _DecisionPrior(prior, None, 0.0, 0.0)
-    regret_curve: dict[float | str, float] | None = None
-    raw_curve = prior.get("regret_yen_by_soc")
-    if prior.get("applied") and isinstance(raw_curve, dict):
-        regret_curve = {
-            key: float(value)
-            for key, value in raw_curve.items()
-            if isinstance(key, (str, int, float)) and isinstance(value, (int, float)) and not isinstance(value, bool)
-        }
-    return _DecisionPrior(
-        payload=prior,
-        regret_yen_by_soc=regret_curve,
-        weight=_to_optional_float(prior.get("weight")) or 0.0,
-        max_penalty_yen=_to_optional_float(prior.get("max_penalty_yen")) or 0.0,
-    )
-
-
 def _prepare_cost_inputs(
     context: EnergyModelContext, night_charge: NightChargePreparation, pv_forecast: PvForecastBundle,
-    constraints: SocConstraintSet, *,
-    prior_loader: Callable[..., dict[str, object] | None] | None,
-    target_features_builder: Callable[..., dict[str, object]] | None,
-    as_of: datetime | None,
+    constraints: SocConstraintSet, *, as_of: datetime | None,
 ) -> _CostInputs:
     uncertainty = apply_uncertainty_floor(pv_forecast.uncertainty)
     cost_model = _prepare_cost_model(context, night_charge, as_of)
@@ -412,14 +361,9 @@ def _prepare_cost_inputs(
     paired_scenario_values = paired_scenarios(pv_forecast.correction)
     weather_upside_probability_value = weather_upside_probability(context.forecast)
     peak_target_soc, peak_penalty_factor = _peak_penalty_terms(pv_forecast.correction)
-    prior = _load_decision_prior(context, pv_forecast, prior_loader, target_features_builder)
     if cost_model.financial_objective != "legacy":
         # Monetary objective only: avoid adding heuristic penalties to cash costs.
         peak_penalty_factor = 0.0
-        prior = replace(
-            prior, weight=0.0, max_penalty_yen=0.0,
-            payload={**(prior.payload or {}), "applied": False, "reason": "disabled_net_cost_objective"},
-        )
     return _CostInputs(
         uncertainty=uncertainty,
         cost_model=cost_model,
@@ -429,7 +373,6 @@ def _prepare_cost_inputs(
         weather_upside_probability=weather_upside_probability_value,
         peak_target_soc_percent=peak_target_soc,
         peak_penalty_factor=peak_penalty_factor,
-        prior=prior,
     )
 
 
@@ -460,9 +403,6 @@ def _cost_optimization_request(
             inputs.cost_model.day_buy_rate_yen_per_kwh * max(0.0, inputs.peak_penalty_factor)
         ),
         expected_overnight_discharge_kwh=night_charge.expected_overnight_discharge_kwh,
-        decision_prior_regret_yen_by_soc=inputs.prior.regret_yen_by_soc,
-        decision_prior_weight=inputs.prior.weight,
-        decision_prior_max_penalty_yen=inputs.prior.max_penalty_yen,
         hourly_pv_max_kwh=pv_forecast.hourly_pv_max_kwh,
         battery_response=context.battery_response,
         night_charge_rate_percent_per_hour=charging.rate_percent_per_hour,
@@ -579,7 +519,6 @@ def _cost_optimization_payload(
         "forecast_correction": pv_forecast.correction.get("rationale", {}),
         "pv_physical_forecast": pv_forecast.physical_diagnostics,
         "hourly_weather_pv_shape": pv_forecast.hourly_weather_shape,
-        "soc_decision_feedback_prior": inputs.prior.payload,
         "monthly_day_buy_before_target": night_charge.monthly_day_buy_before_target,
         "expected_rest_of_month_day_buy": night_charge.expected_rest_of_month_day_buy,
         "soc_cost_risk": _cost_risk_payload(context.config, inputs, optimized),
@@ -662,8 +601,6 @@ def run_current_optimizer(
     legacy: LegacyOptimizationDecision,
     *,
     optimize_request: Callable[[SocOptimizationRequest], Any] = optimize_soc_request,
-    prior_loader: Callable[..., dict[str, object] | None] | None = None,
-    target_features_builder: Callable[..., dict[str, object]] | None = None,
     as_of: datetime | None = None,
 ) -> OptimizationDecision:
     charging = _prepare_night_charging(context, night_charge, as_of)
@@ -671,10 +608,7 @@ def run_current_optimizer(
     optimization_payload: dict[str, object] | None = None
     cost_payload: dict[str, object] | None = None
     if context.config.cost_optimization_enabled:
-        inputs = _prepare_cost_inputs(
-            context, night_charge, pv_forecast, constraints,
-            prior_loader=prior_loader, target_features_builder=target_features_builder, as_of=as_of,
-        )
+        inputs = _prepare_cost_inputs(context, night_charge, pv_forecast, constraints, as_of=as_of)
         optimized = optimize_request(_cost_optimization_request(context, night_charge, pv_forecast, inputs, charging))
         if optimized is not None:
             cost_payload = _cost_optimization_payload(

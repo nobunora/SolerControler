@@ -7,7 +7,6 @@ import csv
 
 import pytest
 
-from app.energy_plan.decision_feedback import _cost_model_from_plan, _simulate_actual_day
 from app.energy_plan.financial_contract import apply_financial_contract
 from app.energy_plan.optimization import soc_cost_model_from_env
 from app.energy_plan.monitoring_history import night_grid_calibration_evidence
@@ -22,7 +21,7 @@ from app.energy_plan.soc_cost import (
 )
 
 
-def test_production_meter_factor_and_legacy_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_production_meter_factor_starts_after_the_calibration_date(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SOC_EXPORT_CONTRACT_STATUS", "unknown")
     monkeypatch.setenv("SOC_EXPORT_VALUE_MODE", "neutral")
     model = soc_cost_model_from_env(battery_round_trip_efficiency=1.0, target_date="2026-12-14",
@@ -33,12 +32,6 @@ def test_production_meter_factor_and_legacy_replay(monkeypatch: pytest.MonkeyPat
         battery_round_trip_efficiency=1.0, target_date="2026-12-14",
         as_of=datetime(2026, 12, 13, 14, tzinfo=timezone.utc),
     ).night_grid_meter_factor == 1.0
-    old = _cost_model_from_plan({})
-    assert old.night_grid_meter_factor == 1.0
-    replay = _cost_model_from_plan({"daytime_soc_optimization": {"cost_model": {
-        "night_grid_meter_factor": model.night_grid_meter_factor,
-    }}})
-    assert replay.night_grid_meter_factor == model.night_grid_meter_factor
 
 
 def test_raw_csv_night_grid_produces_auditable_billing_energy(
@@ -116,20 +109,6 @@ def test_meter_factor_changes_only_grid_price_not_physics(capacity_model: bool) 
     assert calibrated.night_charge_cost_yen == pytest.approx(
         baseline.night_charge_cost_yen * TEPCO_NIGHT_GRID_METER_FACTOR
     )
-
-
-def test_feedback_replays_recorded_calibration_without_changing_soc() -> None:
-    baseline = SocCostModel(39.1, 28.85, 1.0, 0.0, export_value_mode="neutral")
-    kwargs = dict(target_soc_percent=40.0, capacity_kwh=10.0, soc_now_percent=0.0,
-                  hourly_pv_kwh={}, hourly_load_kwh={}, peak_target_soc_percent=0.0,
-                  peak_unmet_rate_yen_per_kwh=0.0)
-    old = _simulate_actual_day(cost_model=baseline, **kwargs)
-    calibrated = _simulate_actual_day(
-        cost_model=replace(baseline, night_grid_meter_factor=TEPCO_NIGHT_GRID_METER_FACTOR), **kwargs
-    )
-    assert calibrated["required_night_charge_kwh"] == old["required_night_charge_kwh"]
-    assert calibrated["end_soc_percent"] == old["end_soc_percent"]
-    assert calibrated["objective_yen"] == pytest.approx(old["objective_yen"] * TEPCO_NIGHT_GRID_METER_FACTOR)
 
 
 def test_carried_energy_uses_same_calibrated_night_purchase_basis() -> None:

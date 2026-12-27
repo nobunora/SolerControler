@@ -8,8 +8,10 @@ from typing import Any
 
 import pytest
 
+from app.backup.night_plan_archive import build_night_plan_firestore_document
 from app.dashboard.schedule import _build_latest_schedule_from_events
 from app.dashboard.slice_assembler import _build_plan_decision_summary, extract_pv_forecast_diagnostics, merge_latest_plan_into_schedule
+from app.domain.plan_provenance import build_night_plan_provenance
 from app.runtime import night_soc_time_contract as contract
 
 
@@ -96,6 +98,37 @@ def test_response_source_distinguishes_adopted_retained_and_baseline():
     del document["decision_rationale"]["battery_response"]
     summary = _build_plan_decision_summary(document)
     assert "battery_response_source" not in summary and "charge_soc_per_kwh" not in summary
+
+
+def test_plan_saved_with_the_removed_feedback_fields_still_loads_and_displays():
+    """2026-12-27より前の計画には、廃止したSOC判断フィードバックの記録が残っている。"""
+    current = plan()
+    current["daytime_soc_optimization"].update(
+        selected_candidate={"target_soc_percent": 100.0, "total_expected_cost_yen": 608.4},
+        candidate_summaries=[
+            {"target_soc_percent": 100.0, "total_expected_cost_yen": 608.4, "rejection_reason": "selected"},
+            {"target_soc_percent": 99.0, "total_expected_cost_yen": 609.0, "rejection_reason": "higher_total_cost"},
+        ],
+    )
+    old = json.loads(json.dumps(current))
+    prior = {"enabled": True, "applied": False, "reason": "disabled_net_cost_objective"}
+    optimization = old["daytime_soc_optimization"]
+    optimization.update(soc_decision_feedback_prior=prior, decision_prior_cost_yen=0.0)
+    for candidate in (optimization["selected_candidate"], *optimization["candidate_summaries"]):
+        candidate["decision_prior_cost_yen"] = 0.0
+    old["decision_rationale"]["soc_decision_feedback_prior"] = prior
+    old["decision_rationale"]["cost_breakdown_yen"]["decision_prior_yen"] = 0.0
+
+    assert extract_pv_forecast_diagnostics(old) == extract_pv_forecast_diagnostics(current)
+    schedule = schedule_without_events()
+    old["date"] = current["date"] = PLAN_DATE
+    assert merge_latest_plan_into_schedule(schedule, old) == merge_latest_plan_into_schedule(schedule, current)
+    provenance = build_night_plan_provenance(old, plan_sha256="a" * 64)
+    assert provenance == build_night_plan_provenance(current, plan_sha256="a" * 64)
+    assert provenance["nearest_lower_candidate"]["target_soc_percent"] == 99.0
+    # 保存済みの記録は書き換えず、そのまま持ち運ぶ。
+    stored = build_night_plan_firestore_document(old, source="test", updated_at="2026-12-26T00:00:00Z", force_inline_detail=True)
+    assert json.loads(stored["plan_json"]) == old
 
 
 def test_missing_or_invalid_values_are_omitted_not_invented():

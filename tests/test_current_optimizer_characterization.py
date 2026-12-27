@@ -44,8 +44,6 @@ SEASONS = {
     "later_rate": ("2031-02-10", 9.0, 0.90),
 }
 NO_CAP = {"applied": False, "cap_target_soc_percent": None, "reason": "not_applied"}
-PRIOR = {"applied": True, "regret_yen_by_soc": {"40": 0.0, "60": 12.5, "80": 30, "bad": None, "flag": True},
-         "weight": 0.4, "max_penalty_yen": 25.0, "reason": "recent_feedback"}
 PAIRED = [{"label": f"p{i}", "probability": p, "pv_multiplier": pv, "load_multiplier": load}
           for i, (p, pv, load) in enumerate([(0.3, 0.6, 1.1), (0.5, 1.0, 1.0), (0.2, 1.3, 0.9)])]
 RESPONSE = BatterySocResponse(8.5, 11.5, 0.02, {3: 8.2, 12: 8.8}, {18: 12.0, 23: 11.8})
@@ -58,7 +56,6 @@ class Case:
     env: dict[str, str] = field(default_factory=dict)
     as_of: str | None = "02:00"
     correction: dict[str, Any] = field(default_factory=dict)
-    prior: Any = None
     morning: dict[str, Any] = field(default_factory=lambda: dict(NO_CAP))
     surplus: dict[str, Any] = field(default_factory=lambda: dict(NO_CAP))
     gain: dict[str, Any] = field(default_factory=lambda: dict(NO_CAP))
@@ -87,15 +84,14 @@ CASES: dict[str, Case] = {
     "summer_penalty": Case(env=LEGACY_ENV),
     "summer_active_revenue": Case(env={"SOC_EXPORT_CONTRACT_STATUS": "active", "SOC_EXPORT_VALUE_MODE": "revenue",
                                        "SOC_SELL_REVENUE_YEN_PER_KWH": "15"}),
-    "legacy_prior_and_peak": Case(prior=PRIOR, correction={"peak_penalty": {
+    "legacy_peak_penalty": Case(correction={"peak_penalty": {
         "target_peak_soc_percent": 95, "applied_factor": 0.5}, "rationale": {"note": "補正あり"}}),
-    "legacy_prior_not_applied": Case(prior={**PRIOR, "applied": False}),
-    "legacy_prior_wrong_shape": Case(prior={**PRIOR, "regret_yen_by_soc": [1, 2]}, correction={"peak_penalty": "不正"}),
+    "legacy_peak_penalty_wrong_shape": Case(correction={"peak_penalty": "不正"}),
     "legacy_tier_landing": Case(env={"SOC_MONTHLY_TIER_LANDING_ENABLED": "true", "SOC_TIER1_CROSSING_PENALTY_YEN_PER_KWH": "3",
                                      "SOC_TIER2_EXTRA_PENALTY_YEN_PER_KWH": "2"}, month_buy=85.0, rest_buy=40.0),
     "legacy_flat_tariff": Case(env={"SOC_TIERED_DAY_BUY_COST_ENABLED": "false"}),
     "autumn_contract": Case("autumn"),
-    "autumn_contract_ignores_prior": Case("autumn", prior=PRIOR, correction={"peak_penalty": {
+    "autumn_contract_ignores_peak_penalty": Case("autumn", correction={"peak_penalty": {
         "target_peak_soc_percent": 95, "applied_factor": 0.5}}),
     "autumn_paired": Case("autumn", correction={"paired_scenarios": PAIRED}),
     "autumn_load_scenarios": Case("autumn", correction={"load_scenarios": [
@@ -222,17 +218,13 @@ def observe(name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[
     context, night_charge, pv_forecast, constraints, legacy = _inputs(case)
     calls: list[Any] = []
 
-    def prior_loader(**kwargs: Any) -> Any:
-        calls.append(["prior", plain(kwargs)])
-        return copy.deepcopy(case.prior)
-
     def optimize(request: Any) -> Any:
         calls.append(["request", plain(request)])
         return None if case.optimizer_returns_none else optimize_soc_request(request)
 
     try:
         decision = optimization.run_current_optimizer(
-            context, night_charge, pv_forecast, constraints, legacy, optimize_request=optimize, prior_loader=prior_loader,
+            context, night_charge, pv_forecast, constraints, legacy, optimize_request=optimize,
             as_of=_planning_time(case, context.target_date))
         outcome: list[Any] = [
             "ok", plain(decision), decision.optimization_payload is decision.cost_optimization_payload,
@@ -260,42 +252,41 @@ def summarize(observed: dict[str, Any]) -> tuple[str, float]:
 
 
 EXPECTED: dict[str, tuple[str, float]] = {
-    "summer_neutral": ("40ad62bc535bdb1e", 601699.1837486582),
-    "summer_empty_battery": ("1bb23a0bdd71ea24", 584798.1174352593),
-    "summer_full_battery": ("8c1068f72ae83c6a", 743118.9954592566),
-    "summer_penalty": ("687ca7cf831f3257", 1611212.3565247424),
-    "summer_active_revenue": ("6a804dc989f50820", 189198.68766962577),
-    "legacy_prior_and_peak": ("d742a9571d270a5e", 642297.5626326967),
-    "legacy_prior_not_applied": ("dbed244809319124", 609086.569909774),
-    "legacy_prior_wrong_shape": ("9026015dc5e8cae0", 610996.3227171752),
-    "legacy_tier_landing": ("8e80fb53d71d5612", 609217.2311809141),
-    "legacy_flat_tariff": ("159b2226f7345bc1", 601699.1837486582),
-    "autumn_contract": ("848625ae7851b6f9", 480448.2664207761),
-    "autumn_contract_ignores_prior": ("9a5561a9af6ce7aa", 512175.0409937081),
-    "autumn_paired": ("b926c3c1ff0cf8d7", 380945.7391471359),
-    "autumn_load_scenarios": ("b9911381d94238ec", 448549.1374270519),
-    "autumn_rain": ("22e52bf14bd88eb7", -188024.41084060178),
-    "autumn_sigma_upside": ("658e19bd77f475e8", 540780.5853845761),
-    "winter_tier1": ("4fe6be554c34af94", 1084075.3519401809),
-    "winter_tier3": ("7456c744720ec343", 1195493.1518711585),
-    "winter_battery_response": ("5edc3c540e4f21c5", 1291764.9068776602),
-    "winter_late_start": ("340721a0d378ba47", 1290445.3008711669),
-    "winter_after_cutoff": ("97ab63ebbc903981", 1493287.1811571883),
-    "winter_previous_evening": ("2c974576aafe0bd9", 1168368.616274339),
-    "winter_reserve": ("37b69f9d21e1f027", 1202771.3376492045),
-    "spring_pv_max": ("368794e9ab6fe698", 382899.01924577804),
-    "spring_morning_cap": ("ee3e2e9377bff2f8", 351289.9578156784),
-    "spring_zero_cap": ("079dcb2bac2b7cab", 492127.5752440383),
-    "spring_gain_cap": ("8d8955c0092df2ee", 319669.9998407626),
-    "spring_caps_not_used": ("855fd567fe648ac3", 312516.5988463714),
-    "later_export_rate": ("3357d7464e33744d", 1043650.6112246752),
-    "no_planning_time": ("40ad62bc535bdb1e", 601699.1837486582),
-    "charge_rate_estimated": ("18f025aa49e20f29", 1172483.5633818218),
+    "summer_neutral": ("f225954c3f7ff490", 530627.8328746337),
+    "summer_empty_battery": ("94aff2f74040a297", 518497.48730694235),
+    "summer_full_battery": ("ee48060aa74644e7", 707241.7049387658),
+    "summer_penalty": ("903bacbf8e628bef", 1666571.9663725954),
+    "summer_active_revenue": ("fa8e2969a6f8371a", 99808.54208974978),
+    "legacy_peak_penalty": ("e828048cd78e6a71", 571078.9173886966),
+    "legacy_peak_penalty_wrong_shape": ("d208be4a44f8f460", 530627.8328746337),
+    "legacy_tier_landing": ("e52b530c4812ccba", 537470.9003818335),
+    "legacy_flat_tariff": ("3a34a17db0e5e2e9", 530627.8328746337),
+    "autumn_contract": ("144ebc1b1ebd36b7", 431850.4601706861),
+    "autumn_contract_ignores_peak_penalty": ("beb86bf4c456acb5", 440054.74670333916),
+    "autumn_paired": ("4b4d118eafddd60b", 364704.1086961305),
+    "autumn_load_scenarios": ("01299e33494ab577", 432662.58111259795),
+    "autumn_rain": ("761c6a8852c43922", -317251.73269456154),
+    "autumn_sigma_upside": ("03d2e8a73fd65f6c", 411230.86084881105),
+    "winter_tier1": ("e8d3d70c49a7df65", 1058717.4254650413),
+    "winter_tier3": ("9c0a52d517a0c2fb", 1158168.713448967),
+    "winter_battery_response": ("8842c610fe12f40f", 1320683.4222474594),
+    "winter_late_start": ("d700a92f5372d706", 1309514.1892132056),
+    "winter_after_cutoff": ("4d5f79266319e1cb", 1536624.3342453118),
+    "winter_previous_evening": ("892dbd06362c2c32", 1154527.7950799807),
+    "winter_reserve": ("b9d4394f25c1f0bb", 1189403.7443818068),
+    "spring_pv_max": ("a686b94a585cade3", 319866.17876165267),
+    "spring_morning_cap": ("0acfb70a0eabdbe3", 350533.85835163546),
+    "spring_zero_cap": ("8e365cdb6d658777", 508295.6285450775),
+    "spring_gain_cap": ("d2032ba6b7fca22a", 237008.9329746489),
+    "spring_caps_not_used": ("3b4cafbaeea0330a", 260704.06040634532),
+    "later_export_rate": ("52e7653c48b268ec", 1027483.548129281),
+    "no_planning_time": ("f225954c3f7ff490", 530627.8328746337),
+    "charge_rate_estimated": ("bf10c6e88ad0cfef", 1162256.9952874638),
     "cost_disabled": ("76728b317733b504", 75496.65189516649),
     "cost_disabled_response": ("76728b317733b504", 75595.65829552895),
     "cost_disabled_without_legacy": ("87ba3698d69bdfba", 10033.002894736843),
-    "optimizer_none_uses_legacy": ("acd6c10bbb57885a", 108504.76670408163),
-    "optimizer_none_without_legacy": ("a9c89517eb971c64", 75264.5962),
+    "optimizer_none_uses_legacy": ("d47e83229e0a9be9", 98051.61111836735),
+    "optimizer_none_without_legacy": ("ea95672e37f52928", 69036.5792),
     "error_naive_time": ("71bdf29d93b2d73c", 41286.6497755102),
     "error_zero_rate": ("e21d52d3a8b49e6b", 40400.44202040816),
     "error_contract_status": ("a6ecce1ce431865e", 41286.6497755102),
