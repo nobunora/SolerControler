@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 
 @dataclass(frozen=True)
@@ -48,8 +48,6 @@ from app.forecasting.pv_array_adapters import http_get_with_retry as _http_get_w
 from app.parsing.numbers import parse_csv_float, to_float, to_int
 
 HttpGet = Callable[..., Any]
-if TYPE_CHECKING:
-    from app.forecasting.pv_array import PVArrayConfig
 
 
 def _round(value: float | None, digits: int = 4) -> float | None:
@@ -380,40 +378,6 @@ def calibrate_performance_ratio_for(
         "weather_adjustments": weather_adjustments,
         "weather_regression": weather_regression,
     }
-
-
-def calibrate_performance_ratio(
-    *,
-    arrays: list[PVArrayConfig],
-    rows: list[dict[str, Any]],
-    target_date: str,
-    lat: float,
-    lon: float,
-    timezone: str,
-    lookback_days: int = 45,
-    min_days: int = 3,
-    min_factor: float = 0.2,
-    max_factor: float = 5.0,
-    http_get: HttpGet = requests.get,
-) -> dict[str, Any]:
-    """Backward-compatible adapter for the typed calibration boundary."""
-    return calibrate_performance_ratio_for(
-        PvCalibrationInput(
-            arrays=arrays,
-            rows=rows,
-            target_date=target_date,
-            latitude=lat,
-            longitude=lon,
-            timezone=timezone,
-        ),
-        PvCalibrationPolicy(
-            lookback_days=lookback_days,
-            min_days=min_days,
-            min_factor=min_factor,
-            max_factor=max_factor,
-        ),
-        http_get=http_get,
-    )
 
 
 # readable-code-audit: skip STRUCT-04 — all array estimates use one weather payload and must preserve cross-array diagnostics

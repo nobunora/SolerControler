@@ -1,21 +1,6 @@
 from __future__ import annotations
 
 
-def coerce_hourly_energy(value: object) -> dict[int, float]:
-    if not isinstance(value, dict):
-        return {}
-    result: dict[int, float] = {}
-    for raw_hour, raw_value in value.items():
-        try:
-            hour = int(raw_hour)
-            numeric = float(raw_value)
-        except (TypeError, ValueError):
-            continue
-        if 0 <= hour <= 23:
-            result[hour] = max(0.0, numeric)
-    return result
-
-
 def summarize_hourly_pv(hourly_pv_kwh: dict[int, float]) -> dict[str, float]:
     total = 0.0
     morning = 0.0

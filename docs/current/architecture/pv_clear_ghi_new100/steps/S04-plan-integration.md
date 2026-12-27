@@ -6,7 +6,7 @@ ID: S04 / 前提: S03 / 状態: LOCAL_IMPLEMENTED / ゲート: G06,G09（係数�
 
 [共通契約](../contracts.md)、[型と時間窓](../data-contracts.md)、[ゲート](../gates.json) を読む。
 直接参照: [workflow](../../../../../app/energy_plan/workflow.py)、
-[pv_selection](../../../../../app/energy_plan/pv_selection.py)、[runtime tests](../../../../../tests/test_energy_model_runtime.py)。
+`pv_selection`(2026-12-27退役)、[runtime tests](../../../../../tests/test_energy_model_runtime.py)。
 入力: 既存context/consumption＋S02の固定pack＋取得完了時の固定as_of。
 出力: 同runの最終PV24/load24と一回のNightChargePreparation、既存optimizerのdecision。
 

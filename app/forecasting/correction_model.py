@@ -14,10 +14,8 @@ from app.forecasting.correction_calculations import (
     coerce_hourly_values,
     daily_pairs_for_ratio,
     ewma_ratio_from_daily_pairs,
-    weather_class as _weather_class,
 )
 from app.forecasting.correction_history_io import _load_forecast_hourly_history
-from app.forecasting.correction_result import assemble_forecast_correction_result
 from app.forecasting.correction_weather import fetch_hourly_weather
 from app.configuration.environment import env_bool, env_float
 from app.parsing.numbers import to_float, to_int
@@ -49,49 +47,6 @@ def add_thermal_states(weather: dict[str, dict[int, dict[str, float]]]) -> None:
                 value = latent_input if name.startswith("latent") else thermal_input
                 states[name] = alpha * value + (1.0 - alpha) * states[name]
                 row[name] = states[name]
-def _physical_vector_residual_correction(
-    *, forecast_history: dict[str, dict[int, dict[str, float]]], actual_history: dict[str, dict[int, dict[str, float]]], forecast: dict[str, object], hourly_pv: dict[int, float]
-) -> tuple[dict[int, float], dict[str, object]]:
-    hourly_weather = forecast.get("hourly_weather")
-    if not isinstance(hourly_weather, list) or not env_bool("PHYSICAL_PV_VECTOR_RESIDUAL_ENABLED", default=True):
-        return hourly_pv, {"enabled": False, "reason": "disabled_or_weather_missing"}
-    target = {to_int(item.get("hour")): item for item in hourly_weather if isinstance(item, dict) and to_int(item.get("hour")) is not None}
-    spread = max(0.01, env_float("PHYSICAL_PV_VECTOR_RESIDUAL_SPREAD_KWH", default=0.6))
-    corrected, applied = dict(hourly_pv), []
-    excluded_actual_samples = 0
-    for hour, value in hourly_pv.items():
-        weather = target.get(hour, {})
-        # TIME_INTERVAL_CONTRACT: match the physical model's generation interval.
-        # Only previous-hour-mean radiation comes from hour+1. Saved PV, actuals,
-        # and instantaneous weather codes keep their original generation hour.
-        shortwave = to_float(target.get(hour + 1, {}).get("shortwave_radiation_w_m2")) or 0.0
-        cls = _weather_class(weather.get("weather_code"))
-        residuals = []
-        for day, history in forecast_history.items():
-            prior = history.get(hour, {})
-            actual = actual_history.get(day, {}).get(hour, {})
-            prior_pv = to_float(prior.get("pv")) or 0.0
-            prior_sw = to_float(history.get(hour + 1, {}).get("shortwave")) or 0.0
-            if prior_pv <= 0 or prior_sw <= 0 or shortwave <= 0 or _weather_class(prior.get("weather_code")) != cls:
-                continue
-            if 0.7 * shortwave <= prior_sw <= 1.3 * shortwave:
-                # HISTORICAL_FAILURE_LOCK: Missing telemetry is not measured zero.
-                # Keep real zero and valid negative residuals; never restore an or-0 fallback.
-                actual_pv = to_float(actual.get("pv"))
-                if actual_pv is None or actual_pv < 0:
-                    excluded_actual_samples += 1
-                    continue
-                residuals.append(actual_pv - prior_pv)
-        if not residuals:
-            continue
-        center = sorted(residuals)[len(residuals) // 2]
-        variance = (spread ** 2 if len(residuals) == 1 else sum((item - center) ** 2 for item in residuals) / len(residuals))
-        weight = (len(residuals) / (len(residuals) + 2.0)) * (spread ** 2 / (spread ** 2 + variance))
-        corrected[hour] = max(0.0, value + weight * center)
-        applied.append({"hour": hour, "count": len(residuals), "weight": round(weight, 4), "residual_kwh": round(center, 4)})
-    return corrected, {"enabled": True, "spread_kwh": spread, "applied": applied,
-                       "shortwave_source_hour_offset": 1,
-                       "excluded_actual_samples": excluded_actual_samples}
 
 
 def _temperature_features_for_day(
@@ -246,63 +201,6 @@ def _adaptive_load_scenarios(
         }
         for probability, value in zip(probabilities, blended)
     ]
-
-
-def _paired_forecast_error_scenarios(
-    *,
-    forecast_history: dict[str, dict[int, dict[str, float]]],
-    actual_history: dict[str, dict[int, dict[str, float]]],
-    current_pv_correction: float,
-    current_load_correction: float,
-    max_days: int = 14,
-) -> list[dict[str, float | str]]:
-    """Keep realized PV/load errors paired, with a prior for sparse history."""
-
-    pairs: list[tuple[str, float, float]] = []
-    for day in sorted(set(forecast_history) & set(actual_history))[-max(1, max_days):]:
-        forecast_pv = sum(max(0.0, item.get("pv", 0.0)) for item in forecast_history[day].values())
-        forecast_load = sum(max(0.0, item.get("load", 0.0)) for item in forecast_history[day].values())
-        actual_pv = sum(max(0.0, item.get("pv", 0.0)) for item in actual_history[day].values())
-        actual_load = sum(max(0.0, item.get("load", 0.0)) for item in actual_history[day].values())
-        if forecast_pv <= 0.0 or forecast_load <= 0.0:
-            continue
-        pairs.append((day, actual_pv / forecast_pv, actual_load / forecast_load))
-    if len(pairs) < 2:
-        return []
-
-    confidence = len(pairs) / (len(pairs) + 5.0)
-    base_probability = 1.0 - confidence
-    pair_probability = confidence / len(pairs)
-    scenarios: list[dict[str, float | str]] = [
-        {
-            "label": "paired_prior",
-            "probability": base_probability,
-            "pv_multiplier": 1.0,
-            "load_multiplier": 1.0,
-        }
-    ]
-    pv_baseline = max(0.01, current_pv_correction)
-    load_baseline = max(0.01, current_load_correction)
-    for day, pv_ratio, load_ratio in pairs:
-        relative_pv = max(0.01, pv_ratio / pv_baseline)
-        relative_load = max(0.01, load_ratio / load_baseline)
-        scenarios.append(
-            {
-                "label": f"paired_{day}",
-                "probability": pair_probability,
-                "pv_multiplier": _clip_float(
-                    _bounded_exp(confidence * math.log(relative_pv)),
-                    min_val=0.25,
-                    max_val=3.0,
-                ),
-                "load_multiplier": _clip_float(
-                    _bounded_exp(confidence * math.log(relative_load)),
-                    min_val=0.50,
-                    max_val=2.0,
-                ),
-            }
-        )
-    return scenarios
 
 
 def _temperature_correction_hours() -> range:
@@ -643,33 +541,6 @@ def _target_weather_from_forecast(
     return target_weather
 
 
-def _correct_hourly_pv(
-    *,
-    hourly_pv_forecast: dict[int, float],
-    pv_ratio: float,
-    skip_pv_correction: bool,
-    forecast_history: dict[str, dict[int, dict[str, float]]],
-    actual_history: dict[str, dict[int, dict[str, float]]],
-    forecast: dict[str, object],
-    physical_corrector: Callable[..., tuple[dict[int, float], dict[str, object]]] = _physical_vector_residual_correction,
-) -> tuple[dict[int, float], dict[str, object], float]:
-    """Apply the ratio correction or physical-model residual correction to hourly PV."""
-    pv_multiplier = 1.0 if skip_pv_correction else pv_ratio
-    corrected_pv = {
-        hour: max(0.0, value) * pv_multiplier
-        for hour, value in hourly_pv_forecast.items()
-    }
-    vector_residual: dict[str, object] = {"enabled": False, "reason": "not_physical"}
-    if skip_pv_correction:
-        corrected_pv, vector_residual = physical_corrector(
-            forecast_history=forecast_history,
-            actual_history=actual_history,
-            forecast=forecast,
-            hourly_pv=corrected_pv,
-        )
-    return corrected_pv, vector_residual, pv_multiplier
-
-
 @dataclass(frozen=True)
 class LoadCorrectionPreparation:
     """Run-owned load inputs and diagnostics, without any PV correction."""
@@ -868,89 +739,3 @@ def calculate_load_forecast_correction(
         "enabled": True, "hourly_load_kwh": corrected_load,
         "load_scenarios": load_scenarios, "rationale": rationale,
     }
-
-
-def calculate_forecast_correction(
-    *,
-    rows: list[dict[str, Any]],
-    hourly_load_forecast: dict[int, float],
-    hourly_pv_forecast: dict[int, float],
-    target_date: str,
-    latitude: float,
-    longitude: float,
-    timezone: str,
-    forecast: dict[str, object],
-    skip_pv_correction: bool,
-    pv_ewma_alpha: float,
-    pv_ratio_min: float,
-    pv_ratio_max: float,
-    load_ewma_alpha: float,
-    load_ratio_min: float,
-    load_ratio_max: float,
-    weather_fetch: Callable[..., dict[str, dict[int, dict[str, float]]]],
-    history_loader: Callable[..., tuple[dict[str, dict[int, dict[str, float]]], str]] = _load_forecast_hourly_history,
-    temperature_corrector: Callable[..., dict[str, object]] = _evening_temperature_correction,
-    physical_corrector: Callable[..., tuple[dict[int, float], dict[str, object]]] = _physical_vector_residual_correction,
-    comfort_predictor: Callable[..., dict[str, object]] = predict_hourly_comfort_load,
-    load_training_rows: list[dict[str, Any]] | None = None,
-) -> dict[str, object]:
-    """Calculate one correction snapshot from I/O-free inputs and weather port."""
-    forecast_history, history_source = history_loader(target_date=target_date)
-    actual_history = actual_hourly_totals_by_day(rows, target_date=target_date)
-    pv_summary = ewma_ratio_from_daily_pairs(
-        daily_pairs_for_ratio(forecast_history=forecast_history, actual_history=actual_history, key="pv"),
-        alpha=pv_ewma_alpha,
-    )
-    pv_ratio_raw = to_float(pv_summary.get("raw_ratio")) or 1.0
-    pv_ratio = _clip_float(pv_ratio_raw, min_val=pv_ratio_min, max_val=pv_ratio_max)
-    load_actual_history = actual_hourly_totals_by_day(load_training_rows, target_date=target_date) if load_training_rows is not None else actual_history
-    preparation = _prepare_load_correction(
-        forecast_history=forecast_history, actual_history=load_actual_history, history_source=history_source,
-        target_date=target_date, latitude=latitude, longitude=longitude, timezone=timezone,
-        forecast=forecast, load_ewma_alpha=load_ewma_alpha,
-        load_ratio_min=load_ratio_min, load_ratio_max=load_ratio_max,
-        weather_fetch=weather_fetch, temperature_corrector=temperature_corrector,
-    )
-    forecast_history = preparation.forecast_history
-    corrected_pv, vector_residual, pv_multiplier = _correct_hourly_pv(
-        hourly_pv_forecast=hourly_pv_forecast,
-        pv_ratio=pv_ratio,
-        skip_pv_correction=skip_pv_correction,
-        forecast_history=forecast_history,
-        actual_history=actual_history,
-        forecast=forecast,
-        physical_corrector=physical_corrector,
-    )
-    corrected_load, load_scenarios, load_rationale = _finalize_load_correction(
-        preparation, hourly_load_forecast=hourly_load_forecast, target_date=target_date,
-        load_ewma_alpha=load_ewma_alpha, load_ratio_min=load_ratio_min, load_ratio_max=load_ratio_max,
-        comfort_predictor=comfort_predictor,
-    )
-    raw_pv_total = sum(max(0.0, value) for value in hourly_pv_forecast.values())
-    raw_load_total = sum(max(0.0, value) for value in hourly_load_forecast.values())
-    paired_scenarios = _paired_forecast_error_scenarios(
-        forecast_history=forecast_history,
-        actual_history=actual_history,
-        current_pv_correction=sum(corrected_pv.values()) / raw_pv_total if raw_pv_total > 0.0 else 1.0,
-        current_load_correction=sum(corrected_load.values()) / raw_load_total if raw_load_total > 0.0 else 1.0,
-    )
-    return assemble_forecast_correction_result(
-        corrected_load=corrected_load,
-        corrected_pv=corrected_pv,
-        raw_load=hourly_load_forecast,
-        raw_pv=hourly_pv_forecast,
-        load_scenarios=load_scenarios,
-        paired_scenarios=paired_scenarios,
-        peak_penalty={"enabled": False, "applied_factor": 0.0, "reason": "removed"},
-        rationale_details={
-            **load_rationale,
-            "pv_ratio_ewma_raw": round(pv_ratio_raw, 6), "pv_ratio_ewma_applied": round(pv_multiplier, 6),
-            "pv_ratio_ewma_skipped": bool(skip_pv_correction), "pv_ratio_floor": pv_ratio_min,
-            "pv_ratio_cap": pv_ratio_max, "pv_ewma_alpha": pv_ewma_alpha,
-            "pv_sample_count": pv_summary["sample_count"], "pv_latest_days": pv_summary["latest_days"],
-            "physical_pv_vector_residual": vector_residual, "paired_scenarios": paired_scenarios,
-        },
-    )
-
-
-# readable-code-audit: skip STRUCT-04 — the correction result must include all diagnostics from the same source snapshot, so calculation and provenance stay together

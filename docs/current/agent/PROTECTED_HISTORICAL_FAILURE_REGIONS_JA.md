@@ -81,8 +81,6 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
 | `app/operations/forecast_snapshot.py::_forecast_run_id` | `102b954`の時刻metadata追加を含む`4661fc7`で2026-11-05の正式gateがoriginal:run_mismatchにより停止 | 派生表示時刻の追加で、保存された予測原本を別runと誤認し容量・SOCを未検証にする | 従来の予測値・発行時刻・出典のidentityを保持する。派生interval_start/interval_end/forecast_soc_atだけはID入力から除外する。時刻metadataはデータ層に保持し、`test_derived_time_metadata_preserves_legacy_forecast_identity`の固定IDとnative原本照合を緩めない。 |
 | `app/kpnet/workflow.py::run_kpnet_mode_only_profile(profile="forced")`、`app/runtime/cloud_job.py::_RunnerMonitorDevicePort.apply_profile` | 2026-08-23以降の実機確認を2026-09-18に更新: 強制充電モードは `SocChargeMode` の値に依存せず動作する | `SocChargeMode` 候補取得・設定・read-backを強制開始条件にすると、不要な設定API失敗で強制充電そのものが開始できなくなる | 03時forced mode-onlyは `BatteryOperatingMode` をforced候補へ変更するだけとする。`SocChargeMode` は候補取得せず、設定せず、read-back判定対象にせず、現在値を保持する。充電停止は引き続き03時監視の実SOCと最終計画SOCで判断する。 |
 | `app/runtime/slot_orchestration.py::_run_night_23` / `_run_adjust_03` / `_run_day_07`、`app/runtime/night_soc_time_contract.py` | 2026-08-29 利用者承認による `d1d7792` / `f2cfa51` の cross-slot ownership 置換。2026-09-18、07時点で実機がstandbyのまま残っている事象を確認し、利用者要件として07時の復帰先をeconomy、`SocEconomyMode=0%`へ明示変更。2026-09-22、economyは売電を優先し蓄電池へ充電できないため `fa3ef5c` で復帰先をgreenへ戻した | 03の失敗・再試行や遅い03書込みが07の日中モード復帰を止める、または07後にstandby/forcedで上書きする | 23はstandby一回、07はgreen一回を無条件read-backし、07では `BatteryOperatingMode` だけを変更する。`SocEconomyMode` を含むSOC設定、充放電時間帯、契約電流、停電時設定は現在値を保持する。03は06:45 realtime監視停止・06:50最終standby開始停止・06:55 I/O停止の単独所有とする。時刻は `night_soc_time_contract.py` を唯一の実行根拠とし、23/07へcross-slot依存を戻さない。2026-09-18のstandby残留は、この仕様変更とは別に07 Job実行・SET・read-backログを調査する。|
-| `app/runtime/plan_persistence.py::acquire_night_soc_lease` | `79361c4`, `f910b98`, `0a804f4` | Firestore transaction の呼び出し順・generator互換性・既存リース判定の不整合で、所有権取得を誤って拒否または上書きする | このlegacy persistence契約はslot controlの外側だけに適用する。23/03/07のdevice controlへlease判定を戻さない。transaction は read 前に開始し、plan_id・owner・有効期限を維持する。 |
-
 | `scripts/deploy_production_from_env.ps1::Get-DeploymentStageRecord`、`Invoke-DeploymentStage` | `0bc046b`, `92c32d0`, `5e46ff8` | 実行済みCloud操作が状態ファイルへ保存されず、再実行で不要な再ビルド・再実行や手戻りが発生する | OrderedDictionary と PSCustomObject の両方を明示的に扱う。成功した段階だけを resume でスキップし、stage状態の動的メンバー解決に戻さない |
 | `app/forecasting/pv_physical.py::HOURS`、`OUTPUT_HOURS`、補正スケール | `4af0d59`, `f35a74f` | 05:00の物理PV出力を追加する際に、既存の07:00以降のSOC計画・校正スケールまで変わる | 出力時間窓の拡張と、既存計画時間の校正を分離する。時間窓・EWMA/実績比率の意味を変更する場合は同一入力の前後比較を行う |
 | `static/dashboard.js::estimateHourlyForecastSoc`、`static/dashboard_calculations.js::forecastSocFromLatestActual` | 2026-09-05 ローカル画面で計画SOC欠落時に予想SOC系列が全点null | 保存計画が一時的に欠けただけで時間別予測グラフの予想SOCが消える | 計画SOCが有効なら従来の07:00目標起点を維持する。計画SOCが欠けても時間別実測SOCがあれば、最新実測値を起点に以後を予測して系列を残す。実測SOCもない場合だけ表示不能とする。 |
@@ -110,6 +108,27 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
 `tests/test_dashboard_forecast_soc_contract.py` の保存出典契約で旧障害の保護を継続する。
 時間別表示テストを正式gateから外さない。
 
+## 2026-12-27 利用者承認で退役した保護契約(使われていないコードの削除)
+
+利用者が「使われていないコード判定を個別に確認してから削除する」条件で承認した。次の契約は、守る対象の
+コードがどの実行経路からも呼ばれないことを確認し、コードと同時に退役した。動作中のコードを守るlockは変更していない。
+
+- `app/runtime/plan_persistence.py`の夜間SOC所有権取得(`acquire_night_soc_lease`)。守っていた障害は、
+  Firestore transactionを開始する前に読み取る、またはgeneratorの戻り値を扱えないことで、所有権を誤って
+  拒否・上書きする事故(`79361c4`、`f910b98`、`0a804f4`)。最後の呼出し元は2026-08-30の`badd209`で
+  03時制御から外れた。23/03/07の制御にleaseやDB依存を戻さない契約は、上表と`slot_orchestration.py`、
+  `cloud_job.py`、`separated_runtime/control.py`のlockで引き続き保護する。
+  同じファイルの`persist_previous_day_soc_feedback`は、SOC判断フィードバックの唯一の書込み処理のため残す。
+- `app/energy_plan/pv_selection.py::_build_selected_pv_forecast`のlock。守っていた障害は、SQLiteの校正履歴が
+  選択済みの7日を広げ、旧PV校正に範囲外の日を混ぜる事故(2026-10-08の修正`ebe998b`で追加)。最後の呼出し元は
+  2026-10-12の`c9f5312`で新しい発電モデルへ置き換わった。予測履歴を完全な実測7日に限る契約は、
+  `app/energy_plan/monitoring_history.py`のlockと`test_forecast_monitoring_history.py`で引き続き保護する。
+- `app/forecasting/correction_model.py::_physical_vector_residual_correction`のlock。守っていた障害は、欠損した
+  発電実績を実測0として残差学習し、予想を7.6392 kWhから3.5021 kWhへ下げた事故(2026-10-07、`5bd41fa`)。
+  同じ`c9f5312`で呼出し元がなくなった。欠損を0にしない契約は、消費補正が今も使う
+  `app/forecasting/correction_calculations.py::actual_hourly_totals_by_day`のlockと
+  `test_physical_pv_residual_quality.py`で引き続き保護する。
+
 ## 履歴の扱い
 
 ### 2026-11-03 実績SOCの時点整合
@@ -125,7 +144,7 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
 `app/energy_plan/monitoring_history.py` の `HISTORICAL_FAILURE_LOCK` は、予測に
 直近の観測が揃った7日を使い、最新CSVの月で期間を切らない契約である。
 当日・未来・欠損・非有限・負の発電/消費を含む日を学習せず、有効な実測0は保持する。
-`pv_selection.py` のlockはSQLite校正履歴が選択済み7日を広げることを禁止する。
+SQLite校正履歴が選択済み7日を広げることを禁止していた`pv_selection.py`のlockは、2026-12-27に旧PV経路と同時に退役した。
 料金評価はこの7日に切らず、永続監視実績から現在と直前の請求期間を取得する。
 現在の請求期間に欠けた日がある場合は正常な料金累積を発明しない。2026-12-26の利用者承認により、
 停止はせず、欠損日を記録し、欠けた累積だけで料金段階を決めずに続ける(冒頭の同日の項を参照)。
@@ -143,14 +162,14 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
 
 ### PV残差の欠損と実測0（2026-10-07障害）
 
-`app/forecasting/correction_model.py::_physical_vector_residual_correction` と
 `app/forecasting/correction_calculations.py::actual_hourly_totals_by_day` の
 `HISTORICAL_FAILURE_LOCK` は、欠損・NULL・非有限・負のPVを実測0として学習しない契約である。
 10/6の保存入力では139件中111件が欠損で、物理予想7.6392 kWhが3.5021 kWhへ下方補正された。
 有効な実績との組だけでは8.1773 kWhとなった。この差を天気の誤差として扱わない。
 無効な計測区間を含む時間はPVキーを除外し、後続の有効区間で復活させない。
-日別の比率学習にもこの欠損を0として戻さない。実測0と有効な負残差は保持する。
-`tests/test_physical_pv_residual_quality.py` が欠損、集計順序、実測0、負残差、履歴期間差の回帰を固定する。
+日別の比率学習にもこの欠損を0として戻さない。実測0は保持する。
+`tests/test_physical_pv_residual_quality.py` が欠損、集計順序、実測0の回帰を固定する。
+残差補正`_physical_vector_residual_correction`のlockは、2026-12-27に旧PV経路と同時に退役した。
 保存済みの過去予想は当時の原本として保持し、この修正で後日の計算値へ置き換えない。
 
 ### 予想履歴と表示の共通契約（2026-10-06障害）

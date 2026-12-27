@@ -58,3 +58,39 @@ def test_missing_billing_days_keep_the_cheap_tariff_lock_and_its_record() -> Non
     assert "2026-12-26 user-approved" in lock
     assert "missing_billing_days_projection" in lock
     assert "2026-12-26 利用者承認の修正(請求期間の欠損日)" in protection
+
+
+def test_retired_night_soc_lease_is_recorded_and_not_restored() -> None:
+    source = (ROOT / "app/runtime/plan_persistence.py").read_text(encoding="utf-8")
+    protection = (ROOT / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")
+    retired = protection[protection.index("## 2026-12-27 利用者承認で退役した保護契約"):]
+    assert "acquire_night_soc_lease" in retired
+    for commit in ("79361c4", "f910b98", "0a804f4", "badd209"):
+        assert commit in retired
+    assert "lease" not in source
+    # 唯一の書込み処理なので、復活の判断が終わるまで一緒に消さない。
+    assert "def persist_previous_day_soc_feedback(" in source
+    # leaseをDB非依存の制御へ戻さないlockは、動作中のコード側に残る。
+    for path in ("app/runtime/slot_orchestration.py", "app/runtime/cloud_job.py", "app/separated_runtime/control.py"):
+        live = (ROOT / path).read_text(encoding="utf-8")
+        assert "HISTORICAL_FAILURE_LOCK" in live
+        assert "acquire_night_soc_lease" not in live
+
+
+def test_retired_pv_chain_locks_are_recorded_and_live_locks_remain() -> None:
+    protection = (ROOT / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")
+    start = protection.index("## 2026-12-27 利用者承認で退役した保護契約")
+    retired = protection[start:protection.index("## 履歴の扱い", start)]
+    for item in ("_build_selected_pv_forecast", "_physical_vector_residual_correction", "ebe998b", "5bd41fa", "c9f5312"):
+        assert item in retired
+    # 旧PV経路は、名前だけでも計画作成の経路へ戻さない。
+    assert not (ROOT / "app/energy_plan/pv_selection.py").exists()
+    for path in ("app/energy_plan/workflow.py", "app/forecasting/correction.py", "app/forecasting/correction_model.py"):
+        source = (ROOT / path).read_text(encoding="utf-8")
+        assert "_build_selected_pv_forecast" not in source
+        assert "_physical_vector_residual_correction" not in source
+    # 同じ障害を防ぐlockは、動作中のコードに残る。
+    history = (ROOT / "app/energy_plan/monitoring_history.py").read_text(encoding="utf-8")
+    assert "HISTORICAL_FAILURE_LOCK: forecast history is seven observed complete days" in history
+    totals = (ROOT / "app/forecasting/correction_calculations.py").read_text(encoding="utf-8")
+    assert "HISTORICAL_FAILURE_LOCK: An invalid interval invalidates that hour's PV." in totals

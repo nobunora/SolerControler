@@ -4,7 +4,6 @@ from datetime import datetime
 import pytest
 
 from app.forecasting import pv_physical
-from app.forecasting.correction_model import _correct_hourly_pv
 
 
 @pytest.fixture(autouse=True)
@@ -13,8 +12,6 @@ def isolated_physical_history(monkeypatch):
     monkeypatch.setenv("PHYSICAL_PV_FORECAST_ENABLED", "true")
     monkeypatch.setenv("PHYSICAL_PV_GLOBAL_MIN_DAYS", "0")
     monkeypatch.setenv("PHYSICAL_PV_RADIATION_SCALE", "1")
-    monkeypatch.setenv("PHYSICAL_PV_VECTOR_RESIDUAL_ENABLED", "true")
-    monkeypatch.setenv("PHYSICAL_PV_VECTOR_RESIDUAL_SPREAD_KWH", "0.6")
 
 
 def forecast(pulse_hour):
@@ -67,35 +64,3 @@ def test_past_calibration_uses_the_same_radiation_interval(monkeypatch):
     with_early_radiation = candidate(forecast(9), rows=rows, history=early)
     assert with_early_radiation.hourly_pv_kwh == result.hourly_pv_kwh
     assert with_early_radiation.diagnostics["scales"] == result.diagnostics["scales"]
-
-
-def test_residual_uses_interval_radiation_without_shifting_pv_or_weather_code():
-    weather = forecast(9)
-    weather["hourly_weather"][9]["weather_code"] = 95
-    history = {"2026-06-24": {
-        8: {"pv": 1.0, "shortwave": 0.0, "weather_code": 3},
-        9: {"pv": 9.0, "shortwave": 400.0, "weather_code": 0},
-    }}
-    original = deepcopy(history)
-    corrected, metadata, multiplier = _correct_hourly_pv(
-        hourly_pv_forecast={8: 1.0}, pv_ratio=1.5, skip_pv_correction=True,
-        forecast_history=history, actual_history={"2026-06-24": {8: {"pv": 1.5}}},
-        forecast=weather,
-    )
-
-    assert corrected[8] == pytest.approx(1 + 0.5 / 6)
-    assert multiplier == 1.0
-    assert metadata["applied"][0]["hour"] == 8
-    assert metadata["applied"][0]["count"] == 1
-    assert history == original
-
-
-def test_missing_interval_radiation_does_not_fall_back_to_same_hour():
-    weather = {"hourly_weather": [{"hour": 8, "shortwave_radiation_w_m2": 400.0, "weather_code": 3}]}
-    corrected, metadata, _ = _correct_hourly_pv(
-        hourly_pv_forecast={8: 1.0}, pv_ratio=1.0, skip_pv_correction=True,
-        forecast_history={"2026-06-24": {8: {"pv": 1.0, "shortwave": 400.0, "weather_code": 3}}},
-        actual_history={"2026-06-24": {8: {"pv": 0.0}}}, forecast=weather,
-    )
-    assert corrected == {8: 1.0}
-    assert metadata["applied"] == []

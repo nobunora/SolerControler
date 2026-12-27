@@ -17,18 +17,15 @@ from app.energy_plan.energy_model import (
     optimize_target_soc_for_daytime,
 )
 from app.forecasting.correction import (
-    ForecastCorrectionInput,
     ForecastCorrectionPolicy,
     _actual_hourly_totals_by_day,
     add_thermal_states,
     _evening_temperature_correction,
-    _paired_forecast_error_scenarios,
-    _correct_hourly_pv,
     _target_weather_from_forecast,
     _temperature_training_samples,
     _temperature_features_for_day,
     _temperature_hourly_multipliers,
-    build_forecast_correction,
+    build_load_forecast_correction,
 )
 from app.energy_plan.weather_history import hourly_weather_records_from_open_meteo
 from app.energy_plan.weather_history import hourly_weather_summary as _hourly_weather_summary
@@ -36,53 +33,23 @@ from app.energy_plan.weather_history import archive_weather_history as _archive_
 from app.energy_plan.forecast_inputs import (
     build_hourly_load_forecast,
     historical_hourly_profile,
-    reshape_hourly_pv_by_weather,
+)
+from app.energy_plan.monthly_projection import (
+    expected_rest_of_month_day_buy_kwh as _expected_rest_of_month_day_buy_kwh,
+    monthly_day_buy_kwh_before_target as _monthly_day_buy_kwh_before_target,
 )
 from app.energy_plan.soc_constraints import active_constraint_names
 from app.energy_plan.workflow import (
     _annotate_pv_headroom_guard_policy,
-    _build_forecast_correction,
     _daytime_net_surplus_headroom_guard,
     _decision_cost_breakdown,
     _historical_daytime_soc_gain_guard,
-    _monthly_day_buy_kwh_before_target,
     _load_scenarios_for_cost_optimizer,
     _paired_scenarios_for_cost_optimizer,
-    _expected_rest_of_month_day_buy_kwh,
     _read_rows,
     _selected_pv_uncertainty,
     _soc_cost_model_from_env,
 )
-
-
-def test_paired_forecast_error_scenarios_preserve_same_day_errors_and_shrink_sparse_data() -> None:
-    forecast = {
-        "2026-07-20": {hour: {"pv": 1.0, "load": 2.0} for hour in range(24)},
-        "2026-07-21": {hour: {"pv": 1.0, "load": 2.0} for hour in range(24)},
-    }
-    actual = {
-        "2026-07-20": {hour: {"pv": 1.2, "load": 3.0} for hour in range(24)},
-        "2026-07-21": {hour: {"pv": 0.8, "load": 1.6} for hour in range(24)},
-    }
-
-    scenarios = _paired_forecast_error_scenarios(
-        forecast_history=forecast,
-        actual_history=actual,
-        current_pv_correction=1.0,
-        current_load_correction=1.0,
-    )
-
-    assert [item["label"] for item in scenarios] == [
-        "paired_prior",
-        "paired_2026-07-20",
-        "paired_2026-07-21",
-    ]
-    assert sum(float(item["probability"]) for item in scenarios) == pytest.approx(1.0)
-    assert scenarios[1]["pv_multiplier"] > 1.0
-    assert scenarios[1]["load_multiplier"] > 1.0
-    assert scenarios[2]["pv_multiplier"] < 1.0
-    assert scenarios[2]["load_multiplier"] < 1.0
-    assert scenarios[1]["load_multiplier"] < 1.5
 
 
 def test_paired_scenarios_for_cost_optimizer_requires_two_realized_pairs(monkeypatch) -> None:
@@ -99,29 +66,6 @@ def test_paired_scenarios_for_cost_optimizer_requires_two_realized_pairs(monkeyp
 
     assert scenarios is not None
     assert [scenario.label for scenario in scenarios] == ["paired_prior", "paired_a", "paired_b"]
-
-
-def test_typed_forecast_correction_boundary_preserves_disabled_result(monkeypatch) -> None:
-    monkeypatch.setenv("FORECAST_CORRECTION_ENABLED", "false")
-    correction_input = ForecastCorrectionInput(
-        rows=[],
-        hourly_load_forecast={7: 1.25},
-        hourly_pv_forecast={7: 2.5},
-        target_date="2026-07-18",
-        latitude=35.0,
-        longitude=139.0,
-        timezone="Asia/Tokyo",
-        forecast={"date": "2026-07-18"},
-    )
-
-    result = build_forecast_correction(
-        correction_input,
-        ForecastCorrectionPolicy.from_env(),
-    )
-
-    assert result["hourly_load_kwh"] == {7: 1.25}
-    assert result["hourly_pv_kwh"] == {7: 2.5}
-    assert result["rationale"] == {"enabled": False, "reason": "disabled"}
 
 
 def test_forecast_correction_policy_normalizes_ratio_bounds(monkeypatch) -> None:
@@ -806,29 +750,6 @@ def test_hourly_weather_records_preserve_all_24_hours_for_target_date() -> None:
     assert records[6]["shortwave_radiation_w_m2"] == 6.0
 
 
-def test_reshape_hourly_pv_by_weather_preserves_total_and_moves_shape() -> None:
-    hourly_pv = {hour: 1.0 for hour in range(7, 23)}
-    forecast = {
-        "source": "test",
-        "hourly_weather": [
-            {"hour": hour, "shortwave_radiation_w_m2": 1000.0 if hour == 12 else 0.0}
-            for hour in range(7, 23)
-        ],
-    }
-
-    reshaped, rationale = reshape_hourly_pv_by_weather(
-        hourly_pv,
-        forecast,
-        enabled=True,
-        blend=1.0,
-    )
-
-    assert rationale["enabled"] is True
-    assert sum(reshaped.values()) == pytest.approx(sum(hourly_pv.values()))
-    assert reshaped[12] == pytest.approx(sum(hourly_pv.values()))
-    assert reshaped[11] == pytest.approx(0.0)
-
-
 def test_daytime_net_surplus_headroom_guard_caps_only_clear_surplus_days(monkeypatch) -> None:
     monkeypatch.setenv("DAYTIME_NET_SURPLUS_HEADROOM_GUARD_ENABLED", "true")
     monkeypatch.setenv("DAYTIME_NET_SURPLUS_HEADROOM_MIN_KWH", "1.0")
@@ -977,21 +898,18 @@ def test_build_forecast_correction_keeps_raw_and_corrected_branches(monkeypatch)
             ]
         )
 
-    correction = _build_forecast_correction(
+    correction = build_load_forecast_correction(
         rows=rows,
         hourly_load_forecast={7: 1.0, 17: 1.0},
-        hourly_pv_forecast={7: 1.0, 17: 0.0},
         target_date="2026-05-31",
-        lat=35.0,
-        lon=139.0,
+        latitude=35.0,
+        longitude=139.0,
         timezone="Asia/Tokyo",
         forecast={"date": "2026-05-31", "temp_c": 30.0},
+        policy=ForecastCorrectionPolicy.from_env(),
     )
 
     rationale = correction["rationale"]
-    assert rationale["pv_ratio_ewma_applied"] == pytest.approx(1.35)
-    assert rationale["pv_ratio_ewma_raw"] > rationale["pv_ratio_ewma_applied"]
-    assert rationale["corrected_hourly_pv_forecast_kwh"]["7"] == pytest.approx(1.35)
     assert rationale["corrected_hourly_load_forecast_kwh"]["7"] == pytest.approx(1.2, rel=0.002)
     assert rationale["corrected_hourly_load_forecast_kwh"]["17"] == pytest.approx(1.2, rel=0.002)
     assert rationale["corrected_hourly_load_forecast_kwh"]["17"] > rationale["corrected_hourly_load_forecast_kwh"]["7"]
@@ -1030,26 +948,6 @@ def test_target_weather_from_forecast_prefers_valid_hourly_payload(monkeypatch) 
     }
 
 
-def test_correct_hourly_pv_uses_ratio_without_physical_residual(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "app.forecasting.correction._physical_vector_residual_correction",
-        lambda **_kwargs: pytest.fail("physical residual correction must not run"),
-    )
-
-    corrected, residual, multiplier = _correct_hourly_pv(
-        hourly_pv_forecast={7: 2.0, 8: -1.0},
-        pv_ratio=1.2,
-        skip_pv_correction=False,
-        forecast_history={},
-        actual_history={},
-        forecast={},
-    )
-
-    assert corrected == {7: pytest.approx(2.4), 8: 0.0}
-    assert multiplier == pytest.approx(1.2)
-    assert residual == {"enabled": False, "reason": "not_physical"}
-
-
 def test_build_forecast_correction_uses_comfort_model_when_applied(monkeypatch) -> None:
     monkeypatch.setattr(
         "app.forecasting.correction._load_forecast_hourly_history",
@@ -1082,15 +980,15 @@ def test_build_forecast_correction_uses_comfort_model_when_applied(monkeypatch) 
         },
     )
 
-    correction = _build_forecast_correction(
+    correction = build_load_forecast_correction(
         rows=[],
         hourly_load_forecast={hour: 1.0 for hour in range(24)},
-        hourly_pv_forecast={hour: 0.0 for hour in range(24)},
         target_date="2026-06-01",
-        lat=35.0,
-        lon=139.0,
+        latitude=35.0,
+        longitude=139.0,
         timezone="Asia/Tokyo",
         forecast={},
+        policy=ForecastCorrectionPolicy.from_env(),
     )
 
     assert correction["hourly_load_kwh"][0] == pytest.approx(0.75)
@@ -1321,72 +1219,6 @@ def test_cost_optimizer_uses_adaptive_load_scenarios() -> None:
     assert scenarios is not None
     assert [scenario.label for scenario in scenarios] == ["load_q10", "load_q50", "load_q90"]
     assert scenarios[-1].load_multiplier == pytest.approx(1.3)
-
-
-def test_build_forecast_correction_can_skip_pv_ratio_for_physical_model(monkeypatch) -> None:
-    monkeypatch.setenv("PV_RATIO_EWMA_ALPHA", "0.5")
-    monkeypatch.setenv("PV_RATIO_EWMA_MIN", "0.9")
-    monkeypatch.setenv("PV_RATIO_EWMA_MAX", "1.35")
-
-    def fake_history(*, target_date: str):
-        return {"2026-05-30": {7: {"pv": 1.0, "load": 1.0}}}, "test_history"
-
-    def fake_weather(*, lat: float, lon: float, timezone: str, start_date: str, end_date: str, archive: bool):
-        return {
-            day: {
-                hour: {"temp_c": 20.0, "relative_humidity_percent": 50.0, "dew_point_c": 10.0}
-                for hour in range(24)
-            }
-            for day in ["2026-05-30", "2026-05-31"]
-        }
-
-    monkeypatch.setattr("app.forecasting.correction._load_forecast_hourly_history", fake_history)
-    monkeypatch.setattr("app.forecasting.correction.fetch_hourly_weather", fake_weather)
-
-    correction = _build_forecast_correction(
-        rows=[{"dt": datetime.fromisoformat("2026-05-30T07:00:00"), "pv": 4.0, "load": 1.0}],
-        hourly_load_forecast={7: 1.0},
-        hourly_pv_forecast={7: 2.0},
-        target_date="2026-05-31",
-        lat=35.0,
-        lon=139.0,
-        timezone="Asia/Tokyo",
-        forecast={"date": "2026-05-31", "temp_c": 20.0},
-        skip_pv_correction=True,
-    )
-
-    rationale = correction["rationale"]
-    assert rationale["pv_ratio_ewma_raw"] > 1.0
-    assert rationale["pv_ratio_ewma_skipped"] is True
-    assert rationale["corrected_hourly_pv_forecast_kwh"]["7"] == pytest.approx(2.0)
-
-
-def test_physical_pv_uses_weather_vector_residual_with_confidence_weight(monkeypatch) -> None:
-    monkeypatch.setenv("PHYSICAL_PV_VECTOR_RESIDUAL_ENABLED", "true")
-    monkeypatch.setenv("PHYSICAL_PV_VECTOR_RESIDUAL_SPREAD_KWH", "0.6")
-    monkeypatch.setattr(
-        "app.forecasting.correction._load_forecast_hourly_history",
-        lambda *, target_date: ({"2026-05-30": {
-            7: {"pv": 1.0, "load": 1.0, "weather_code": 3.0},
-            8: {"shortwave": 100.0},
-        }}, "test_history"),
-    )
-    monkeypatch.setattr(
-        "app.forecasting.correction.fetch_hourly_weather",
-        lambda **kwargs: {"2026-05-30": {}, "2026-05-31": {}},
-    )
-    correction = _build_forecast_correction(
-        rows=[{"dt": datetime.fromisoformat("2026-05-30T07:00:00"), "pv": 4.0, "load": 1.0}],
-        hourly_load_forecast={7: 1.0}, hourly_pv_forecast={7: 2.0}, target_date="2026-05-31",
-        lat=35.0, lon=139.0, timezone="Asia/Tokyo",
-        forecast={"date": "2026-05-31", "hourly_weather": [
-            {"hour": 7, "weather_code": 3, "temp_c": 20.0},
-            {"hour": 8, "shortwave_radiation_w_m2": 100.0},
-        ]},
-        skip_pv_correction=True,
-    )
-    assert correction["hourly_pv_kwh"][7] == pytest.approx(2.5)
-    assert correction["rationale"]["physical_pv_vector_residual"]["applied"][0]["count"] == 1
 
 
 def test_selected_pv_uncertainty_uses_physical_neutral_mean(monkeypatch) -> None:

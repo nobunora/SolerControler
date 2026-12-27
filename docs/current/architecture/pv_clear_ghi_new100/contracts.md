@@ -35,7 +35,7 @@
 | 保護 | 明示的に変更しないもの |
 | --- | --- |
 | 蓄電池/金融 | `EnergyModelCoefficients.battery_usable_capacity_kwh`, `battery_temp_coeff_per_deg`, `battery_cycle_capacity_fade_per_cycle`, `battery_round_trip_efficiency` とその計算式。`NightChargeInputs.reserve_soc_percent`, `cycle_count`, `battery_temp_c`, `soc_now_percent`、月次請求入力/料金目的関数 |
-| 旧公開型 | `ForecastCorrectionInput.hourly_pv_forecast` を削除/optional化しない。`ForecastCorrectionPolicy.enabled/skip_pv_correction/allow_load_safety_floor` とfrom_env既定値。`PlanDocumentV1`必須fieldをrenameしない |
+| 旧公開型 | `ForecastCorrectionInput` は2026-12-27の利用者承認で旧PV経路と同時に退役した。`ForecastCorrectionPolicy.enabled/skip_pv_correction/allow_load_safety_floor` とfrom_env既定値。`PlanDocumentV1`必須fieldをrenameしない |
 | 時間/制御 | `night_soc_time_contract.py` の23/03/07所有権・06:45/06:50/06:55締切、`max_consecutive_soc_failures`、API `measureFlg=GW` の完了/要求以後測定検証。HTML/CSV fallbackを復活させない |
 | 原本/復元 | `detail_sha256`, `raw_json`, `generated_at`, `source_revision`、archive receipt `status="verified"` の意味。checksum・復元前全対象検証・旧legacy読取を緩めない |
 | 履歴 | `_complete_hourly_rows`、forecast recovery31日上限・recovery先行、7日monitoring選択/欠損≠0のlock、`forecast_run_id/forecast_issued_at/source`のbackend parity |
