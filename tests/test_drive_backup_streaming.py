@@ -162,11 +162,22 @@ def _broken_archives() -> dict[str, bytes]:
 
 @pytest.mark.parametrize("read_chars", [9, data_archive.READ_CHARS])
 @pytest.mark.parametrize("name", list(_broken_archives()))
-def test_broken_archive_is_rejected_before_anything_is_written(monkeypatch, tmp_path, name, read_chars):
+def test_no_generation_is_taken_from_a_broken_archive(monkeypatch, tmp_path, name, read_chars):
     monkeypatch.setattr(data_archive, "READ_CHARS", read_chars)
-    with pytest.raises(ValueError):
-        _build(tmp_path, _broken_archives()[name], {})
-    assert not (tmp_path / "archive.json.gz").exists()
+    broken = _broken_archives()[name]
+    actual, _, count = _build(tmp_path, broken, {})
+    assert actual == _dumps(_expand_everything(None, {}, _current_entry()))
+    assert count == 1
+    assert (tmp_path / f"data_corrupt-{GENERATION_ID}.json.gz").read_bytes() == broken
+
+
+def test_local_read_failure_is_not_taken_for_a_corrupt_archive(monkeypatch, tmp_path):
+    def fail(_path):
+        raise PermissionError("local disk")
+
+    monkeypatch.setattr(data_archive, "_open_gzip_text_reader", fail)
+    with pytest.raises(PermissionError):
+        data_archive.index_data_archive(tmp_path / "archive.json.gz")
 
 
 def test_damage_does_not_pull_the_rest_of_the_archive_into_memory():

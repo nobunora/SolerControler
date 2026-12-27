@@ -198,7 +198,8 @@ def index_data_archive(path: Path) -> DataArchiveIndex:
             if reader.peek():
                 raise _corrupt()
             return index
-    except (OSError, EOFError, zlib.error, UnicodeDecodeError, json.JSONDecodeError) as error:
+    # 端末側の読取り失敗(ほかのOSError)は、累積ファイルの破損と区別してそのまま伝える。
+    except (gzip.BadGzipFile, EOFError, zlib.error, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise _corrupt() from error
 
 

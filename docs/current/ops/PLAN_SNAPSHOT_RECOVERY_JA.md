@@ -22,7 +22,22 @@ GCS保存後にFirestoreが失敗しても原本は残る。索引の自動修�
 
 同期用TABLE_SPECSは変更しない。バックアップだけにnight_charge_plans、night_plan_decisions、forecast_plans、forecast_hourly_snapshotsと、下の「バックアップ範囲」の追加分を加える。詳細計画はGCS URIだけでなく、ハッシュを照合した原本JSON文字列をplan_jsonとして同梱する。参照切れや破損はバックアップ失敗とし、完全成功として扱わない。
 
-Driveへ書いたデータファイルを再取得しSHA一致を確認してからmanifestを公開する。既存の累積アーカイブが壊れている、形式が不明、manifestに記載のSHAと不一致の場合は、過去データなしとして上書きせず失敗する。容量制約時の累積形式は従来どおり最大14世代。更新前の累積内容をローカルにも退避するが、使い捨てCloud Run内の退避だけで永久保全を保証しない。長期の原本はGCSのimmutable objectに残る。GCSも同時に失われる場合の保持期間は別の運用設計課題。
+Driveへ書いたデータファイルを再取得しSHA一致を確認してからmanifestを公開する。既存の累積アーカイブに問題がある場合の扱いは、下の「累積ファイルの自動復旧」に従う。容量制約時の累積形式は従来どおり最大14世代。更新前の累積内容をローカルにも退避するが、使い捨てCloud Run内の退避だけで永久保全を保証しない。長期の原本はGCSのimmutable objectに残る。GCSも同時に失われる場合の保持期間は別の運用設計課題。
+
+### 累積ファイルの自動復旧
+
+容量制約時は、Driveに置いた固定名のファイルを上書きする。累積ファイルとmanifestは別々に更新するので、間で終了すると両者のSHAが合わなくなる。以前はこの状態になると毎晩失敗し続ける作りだったため、2026-12-27に次の規則へ変えた。どの状態で終わっても、次の実行が続きから動く。
+
+| 状態 | 動作 | 終了 |
+| --- | --- | --- |
+| SHAが合わないが、累積ファイルは終端まで正しい | そのまま引き継ぐ。ログ`drive_backup_manifest_mismatch_recovered`(WARNING)に大きさと世代数を残す | 成功 |
+| 累積ファイルが壊れている、または形式が不明 | Drive上の今の版を固定(`keepForever`)し、今回の1世代だけで作り直す。ログ`drive_backup_archive_corrupt`(ERROR) | 成功 |
+| 手元へ受信した内容が、Driveの検査値(MD5)と違う | Drive上の破損とは扱わず、何も書かない | 失敗。次回やり直す |
+| 書き込んだ内容が、読み戻しと一致しない | 検証済みの更新前の累積ファイルへ戻し、manifestは変えない | 失敗。次回やり直す |
+
+- 壊れたファイルを別名で残さないのは、この経路が、新しいファイルの作成を容量で断られた後にだけ動くためである。代わりに同じファイルの版の履歴へ残す。版の固定は、1ファイルあたり200個まで。
+- 版を固定できない場合(ログの`preservation`が`drive_default_30_days`)も作り直しは続ける。上書き前の版は、Driveが30日間残す。
+- 壊れた累積ファイルから、読める世代だけを自動で拾うことはしない。必要なら、壊れた版か、その1つ前の版をDriveの「版を管理」から取り出し、下の「ローカル復元」を使う。
 
 ## バックアップ範囲
 
@@ -67,7 +82,7 @@ Driveへ書いたデータファイルを再取得しSHA一致を確認してか
 
 定時・手動Driveバックアップのメモリは2Giに固定する。詳細計画と14世代の累積アーカイブを保持する処理が既定512MiでOOM終了した実測に基づく。既存イメージのまま定時Jobのメモリだけを修正して手動バックアップを検証する場合は、公式`run_drive_backup_cloud_from_env.ps1 -UpdateScheduledJobMemory`を使う。制御Job・Scheduler・イメージは変更しない。2Giでの完了は現在のデータ量に対する検証であり、将来の無制限な容量を保証しない。
 
-2026-12-20以降は累積ファイルが14世代・展開後367MBに達し、全体を展開する旧処理が2Giを超えてOOM終了した。このため累積ファイルは展開せず、ファイルへダウンロードしてSHAを照合し、世代を1件ずつ検証してから、引き継ぐ世代を元の文字列のまま新しいgzipへ書き写す（`app/backup/data_archive.py`）。形式・ファイル名・世代数・破損時に上書きしない規則は変わらず、旧処理が書いたファイルも読める。更新前の累積ファイルは再圧縮せず、Driveと同じバイト列で`data_previous-*`へ残す。
+2026-12-20以降は累積ファイルが14世代・展開後367MBに達し、全体を展開する旧処理が2Giを超えてOOM終了した。このため累積ファイルは展開せず、ファイルへダウンロードしてSHAを照合し、世代を1件ずつ検証してから、引き継ぐ世代を元の文字列のまま新しいgzipへ書き写す（`app/backup/data_archive.py`）。形式・ファイル名・世代数は変わらず、旧処理が書いたファイルも読める。更新前の累積ファイルは再圧縮せず、Driveと同じバイト列で`data_previous-*`へ残す。
 
 同じ実データと偽Driveによる処理全体の最大使用メモリ（Windows、ワーキングセット）は、旧処理が2,368MiB、新処理が692MiB、下の「バックアップ範囲」の追加後が699MiB。Linux上のCloud Runでは未測定で、Cloud Runでは`/tmp`のファイル（同条件で約105MB、読戻し照合中は約160MB）もメモリに数える。14世代すべてが最新世代と同じ大きさ（展開後61MB）になった場合でも707MiBで、`/tmp`は読戻し照合中に約350MBになる。使用量は世代数では増えず、1世代の大きさに比例する。
 
@@ -90,6 +105,6 @@ python scripts/restore_plan_snapshot.py <downloaded-data.json.gz> <isolated-outp
 
 ## 検証と本番確認
 
-tests/test_plan_snapshot_recovery.pyは同日複数版・再送・破損・完全バックアップ・オフライン復元・保存失敗・時間不足を検証する。tests/test_drive_backup.pyはDrive読戻し破損時にmanifestを公開しないことを検証する。tests/test_drive_backup_streaming.pyは累積ファイルの旧処理との同一性・破損検出・メモリを、tests/test_backup_recovery_sources.pyは追加分の保存と復元を検証する。既存のnight_soc_protected_contractとデプロイテストも必須。
+tests/test_plan_snapshot_recovery.pyは同日複数版・再送・破損・完全バックアップ・オフライン復元・保存失敗・時間不足を検証する。tests/test_drive_backup.pyはDrive読戻し破損時にmanifestを公開しないことと、累積ファイルの自動復旧を検証する。tests/test_drive_backup_streaming.pyは累積ファイルの旧処理との同一性・破損検出・メモリを、tests/test_backup_recovery_sources.pyは追加分の保存と復元を検証する。既存のnight_soc_protected_contractとデプロイテストも必須。
 
 ローカルのテストは実サービスのIAM、容量、速度、定時起動を証明しない。デプロイは既存のPRODUCTION_DEPLOYMENT_RUNBOOK_JA.mdとラッパーを用い、実際の03時の原本SHAとGCS/Firestore/Drive読戻し、23/07の実機read-backを確認する。確認前は本番復旧完了と報告しない。

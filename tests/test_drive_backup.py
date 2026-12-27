@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import pytest
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 from googleapiclient.errors import HttpError
 from httplib2 import Response
 
-from app.backup.drive import collect_source_files, export_data_backup, hash_source_tree, _row_sort_key
+from app.backup.drive import collect_source_files, export_data_backup, hash_source_tree, read_drive_json, _row_sort_key
 from app.operations.sync import TABLE_SPECS
 
 
@@ -180,11 +181,15 @@ class _ExistingDriveFiles:
         self.snapshot = snapshot
         self.manifest = manifest
         self.updated: list[str] = []
+        self.revision = 1
+        # 固定した版の内容。上書き後も残ることを確かめる。
+        self.pinned: dict[str, bytes] = {}
 
     def list(self, **kwargs: object) -> _Request:
         query = str(kwargs["q"])
         if "data_snapshot.json.gz" in query:
-            files = [{"id": "snapshot", "name": "data_snapshot.json.gz"}]
+            files = [{"id": "snapshot", "name": "data_snapshot.json.gz", "headRevisionId": f"r{self.revision}",
+                      "md5Checksum": hashlib.md5(self.snapshot, usedforsecurity=False).hexdigest()}]
         elif "data_manifest.json" in query:
             files = [{"id": "manifest", "name": "data_manifest.json"}]
         else:
@@ -204,9 +209,20 @@ class _ExistingDriveFiles:
         raw = media.getbytes(0, media.size())
         if fileId == 'snapshot':
             self.snapshot = raw
+            self.revision += 1
         else:
             self.manifest = json.loads(raw)
         return _Request({"id": fileId})
+
+
+class _ExistingDriveRevisions:
+    def __init__(self, files: _ExistingDriveFiles) -> None:
+        self.file_api = files
+
+    def update(self, *, fileId: str, revisionId: str, body: dict[str, object], fields: str) -> _Request:
+        assert (fileId, revisionId, body) == ("snapshot", f"r{self.file_api.revision}", {"keepForever": True})
+        self.file_api.pinned[revisionId] = self.file_api.snapshot
+        return _Request({"id": revisionId, "keepForever": True})
 
 
 class _ExistingDriveService:
@@ -215,6 +231,9 @@ class _ExistingDriveService:
 
     def files(self) -> _ExistingDriveFiles:
         return self.file_api
+
+    def revisions(self) -> _ExistingDriveRevisions:
+        return _ExistingDriveRevisions(self.file_api)
 
 
 def test_data_backup_rejects_corrupt_drive_readback(monkeypatch, tmp_path):
@@ -226,22 +245,140 @@ def test_data_backup_rejects_corrupt_drive_readback(monkeypatch, tmp_path):
     assert len(service.file_api.created) == 1
 
 
+def _run_cumulative(files, out_dir):
+    return export_data_backup(service=_ExistingDriveService(files), folder_id='folder',
+                              client=_EmptyFirestoreClient(), out_dir=out_dir)
+
+
+def _recovery_events(capsys):
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{"event": "drive_backup_')]
+    return [line for line in lines if line['event'] != 'drive_backup_ledger_unavailable']
+
+
+def _assert_archive_matches_manifest(files, generation_count):
+    assert files.manifest['archive_sha256'] == hashlib.sha256(files.snapshot).hexdigest()
+    assert files.manifest['generation_count'] == generation_count
+    assert len(json.loads(gzip.decompress(files.snapshot))['generations']) == generation_count
+
+
+@pytest.mark.parametrize('manifest', [{}, {'archive_sha256': 'wrong'}])
 @pytest.mark.parametrize('previous', [b'broken-gzip', gzip.compress(b'[]'), gzip.compress(b'{"unexpected":true}'), gzip.compress(b'{}')])
-def test_cumulative_backup_never_overwrites_invalid_previous_archive(tmp_path, previous):
-    files = _ExistingDriveFiles(previous, {})
-    with pytest.raises(ValueError):
-        export_data_backup(service=_ExistingDriveService(files), folder_id='folder',
-                           client=_EmptyFirestoreClient(), out_dir=tmp_path)
-    assert files.updated == []
+def test_corrupt_archive_is_pinned_then_replaced_and_next_run_is_clean(tmp_path, capsys, previous, manifest):
+    files = _ExistingDriveFiles(previous, dict(manifest))
+    result = _run_cumulative(files, tmp_path / 'first')
+
+    # 壊れた版は上書き前に固定し、今回の1世代だけで作り直す。
+    assert files.pinned == {'r1': previous}
+    assert files.updated == ['snapshot', 'manifest']
+    assert result['drive_storage'] == {'mode': 'cumulative_existing_file', 'generation_count': 1}
+    assert next((tmp_path / 'first').glob('data_corrupt-*')).read_bytes() == previous
+    assert not list((tmp_path / 'first').glob('data_previous-*'))
+    [event] = _recovery_events(capsys)
+    assert (event['event'], event['severity']) == ('drive_backup_archive_corrupt', 'ERROR')
+    assert event['preservation'] == 'pinned_revision'
+    assert event['archive_size_bytes'] == len(previous)
+    _assert_archive_matches_manifest(files, 1)
+
+    _run_cumulative(files, tmp_path / 'second')
+    assert _recovery_events(capsys) == []
+    assert list(files.pinned) == ['r1']
+    _assert_archive_matches_manifest(files, 2)
 
 
-def test_cumulative_backup_rejects_previous_manifest_mismatch(tmp_path):
-    previous = gzip.compress(json.dumps({'backend': 'firestore', 'collections': {}}).encode())
-    files = _ExistingDriveFiles(previous, {'archive_sha256': 'wrong'})
-    with pytest.raises(ValueError, match='checksum mismatch'):
-        export_data_backup(service=_ExistingDriveService(files), folder_id='folder',
-                           client=_EmptyFirestoreClient(), out_dir=tmp_path)
-    assert files.updated == []
+def test_corrupt_archive_recovers_even_when_the_revision_cannot_be_pinned(monkeypatch, tmp_path, capsys):
+    def refuse(_self, **_kwargs):
+        raise HttpError(Response({'status': '403'}), b'pin refused')
+
+    monkeypatch.setattr(_ExistingDriveRevisions, 'update', refuse)
+    files = _ExistingDriveFiles(b'broken-gzip', {})
+    _run_cumulative(files, tmp_path)
+    [event] = _recovery_events(capsys)
+    assert event['preservation'] == 'drive_default_30_days'
+    _assert_archive_matches_manifest(files, 1)
+
+
+@pytest.mark.parametrize('raw', [b'', b'{', b'[]', b'\xff'])
+def test_unreadable_manifest_is_treated_as_missing(monkeypatch, raw):
+    # 読めないmanifestで毎晩止まらないよう、ない場合と同じに扱う。
+    monkeypatch.setattr('app.backup.drive.download_drive_file_bytes', lambda *_args, **_kwargs: raw)
+    service = _ExistingDriveService(_ExistingDriveFiles(b'', {}))
+    assert read_drive_json(service, folder_id='folder', file_name='data_manifest.json') is None
+
+
+def test_damaged_download_is_not_taken_for_a_corrupt_archive(monkeypatch, tmp_path, capsys):
+    # Drive上の内容は正常なので、手元のコピーが壊れただけで作り直してはいけない。
+    files = _ExistingDriveFiles(b'', {})
+    _run_cumulative(files, tmp_path / 'first')
+    original, media = files.snapshot, files.get_media
+    monkeypatch.setattr(files, 'get_media', lambda *, fileId, **kwargs: _Request(original[:-9]) if fileId == 'snapshot'
+                        else media(fileId=fileId, **kwargs))
+    files.updated.clear()
+    files.pinned.clear()
+    capsys.readouterr()
+    with pytest.raises(ValueError, match='download mismatch'):
+        _run_cumulative(files, tmp_path / 'second')
+    assert (files.snapshot, files.updated, files.pinned) == (original, [], {})
+    assert _recovery_events(capsys) == []
+
+
+def test_interrupted_manifest_update_recovers_on_the_next_run(monkeypatch, tmp_path, capsys):
+    files = _ExistingDriveFiles(b'', {})
+    _run_cumulative(files, tmp_path / 'first')
+    capsys.readouterr()
+    real_update = files.update
+
+    def stop_before_manifest(*, fileId, **kwargs):
+        if fileId == 'manifest':
+            raise ConnectionError('killed between the two updates')
+        return real_update(fileId=fileId, **kwargs)
+
+    monkeypatch.setattr(files, 'update', stop_before_manifest)
+    with pytest.raises(ConnectionError):
+        _run_cumulative(files, tmp_path / 'interrupted')
+    monkeypatch.setattr(files, 'update', real_update)
+    interrupted = files.snapshot
+    old_manifest = dict(files.manifest)
+    assert old_manifest['archive_sha256'] != hashlib.sha256(interrupted).hexdigest()
+
+    _run_cumulative(files, tmp_path / 'recovered')
+    [event] = _recovery_events(capsys)
+    assert event == {
+        'event': 'drive_backup_manifest_mismatch_recovered', 'severity': 'WARNING', 'generation_count': 2,
+        'manifest_size_bytes': old_manifest['archive_size_bytes'], 'archive_size_bytes': len(interrupted),
+        'manifest_generation_count': 1,
+    }
+    assert next((tmp_path / 'recovered').glob('data_previous-*')).read_bytes() == interrupted
+    assert 'r1' in files.pinned and len(files.pinned) == 1
+    _assert_archive_matches_manifest(files, 3)
+
+    _run_cumulative(files, tmp_path / 'clean')
+    assert _recovery_events(capsys) == []
+    _assert_archive_matches_manifest(files, 4)
+
+
+def test_corrupted_upload_is_rolled_back_to_the_previous_archive(monkeypatch, tmp_path, capsys):
+    files = _ExistingDriveFiles(b'', {})
+    _run_cumulative(files, tmp_path / 'first')
+    good, manifest = files.snapshot, dict(files.manifest)
+    real_update, damage = files.update, [True]
+
+    def damage_first_upload(**kwargs):
+        response = real_update(**kwargs)
+        if damage:
+            damage.pop()
+            files.snapshot = b'damaged in transit'
+        return response
+
+    monkeypatch.setattr(files, 'update', damage_first_upload)
+    capsys.readouterr()
+    with pytest.raises(ValueError, match='read-back mismatch'):
+        _run_cumulative(files, tmp_path / 'second')
+    assert (files.snapshot, files.manifest) == (good, manifest)
+    assert [event['event'] for event in _recovery_events(capsys)] == ['drive_backup_upload_rolled_back']
+
+    _run_cumulative(files, tmp_path / 'third')
+    assert _recovery_events(capsys) == []
+    _assert_archive_matches_manifest(files, 2)
 
 
 def test_data_backup_falls_back_to_cumulative_existing_files_for_service_account_quota(tmp_path: Path) -> None:

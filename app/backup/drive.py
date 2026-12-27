@@ -22,7 +22,7 @@ from app.domain.constants import FileConstants
 from app.operations.sync import TABLE_SPECS
 from app.operations.firestore import open_firestore
 from app.backup.data_archive import (
-    copy_archive_text, dump_json, index_data_archive, iter_json_text, open_gzip_text_writer,
+    DataArchiveIndex, copy_archive_text, dump_json, index_data_archive, iter_json_text, open_gzip_text_writer,
 )
 from app.backup.device import build_device_settings_snapshot
 from app.backup.plan_snapshot import embed_plan_detail
@@ -279,7 +279,7 @@ def find_drive_file(service: Any, *, folder_id: str, file_name: str) -> dict[str
         .list(
             q=query,
             spaces="drive",
-            fields="files(id, name, modifiedTime, size, md5Checksum)",
+            fields="files(id, name, modifiedTime, size, md5Checksum, headRevisionId)",
             orderBy="modifiedTime desc",
             pageSize=10,
             supportsAllDrives=True,
@@ -323,13 +323,10 @@ def read_drive_json(service: Any, *, folder_id: str, file_name: str) -> dict[str
     existing = find_drive_file(service, folder_id=folder_id, file_name=file_name)
     if not existing:
         return None
-    text = download_drive_file_text(service, file_id=existing["id"])
-    if not text.strip():
-        return None
     try:
-        payload = json.loads(text)
+        payload = json.loads(download_drive_file_text(service, file_id=existing["id"]))
         return payload if isinstance(payload, dict) else None
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return None
 
 
@@ -396,15 +393,83 @@ def _is_drive_storage_quota_error(error: Exception) -> bool:
     return isinstance(error, HttpError) and error.resp.status == 403 and "storage quota" in str(error).lower()
 
 
-def _download_previous_archive(service: Any, *, folder_id: str, target: Path, expected_sha256: str | None) -> bool:
+def _log_event(event: str, severity: str, **details: Any) -> None:
+    print(json.dumps({"event": event, "severity": severity, **details}, ensure_ascii=False), flush=True)
+
+
+def _previous_archive_path(out_path: Path, generation_id: str) -> Path:
+    return out_path.with_name(f"data_previous-{generation_id}.json.gz")
+
+
+def _require_complete_download(existing: dict[str, Any], path: Path) -> None:
+    """手元のコピーがDrive上の内容と同じことを確かめ、受信の失敗をDrive側の破損と取り違えない。"""
+    digest = hashlib.md5(usedforsecurity=False)
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(FileConstants.DEFAULT_CHUNK_SIZE_BYTES), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != existing.get("md5Checksum"):
+        raise ValueError("Drive data archive download mismatch")
+
+
+def _preserve_corrupt_archive(service: Any, existing: dict[str, Any]) -> str:
+    """破損した累積ファイルの今の版を、上書き後も残るように固定する。
+
+    ここへ来るのは新規ファイルの作成が容量で断られた後だけなので、別名のコピーは作れない。
+    固定できない場合も、Driveは上書き前の版を30日間残す。
+    """
+    revision_id = existing.get("headRevisionId")
+    if revision_id:
+        try:
+            response = service.revisions().update(
+                fileId=existing["id"], revisionId=revision_id, body={"keepForever": True}, fields="id, keepForever",
+            ).execute()
+            if response.get("keepForever") is True:
+                return "pinned_revision"
+        except HttpError:
+            pass
+    return "drive_default_30_days"
+
+
+def _load_previous_archive(
+    service: Any, *, folder_id: str, manifest: dict[str, Any], path: Path,
+) -> DataArchiveIndex | None:
+    """更新前の累積ファイルをpathへ取得し、最後まで検証する。引き継げる世代がなければNoneを返す。
+
+    累積ファイルとmanifestは別々に更新するため、間で終了するとSHAが食い違う。どの状態からでも
+    次の実行が続けられるよう、食い違いだけなら引き継ぎ、壊れていれば版を残して作り直す。
+    """
     existing = find_drive_file(service, folder_id=folder_id, file_name=DATA_BACKUP_NAME)
     if not existing:
-        return False
-    with target.open("wb") as sink:
+        return None
+    downloaded_path = path.with_name(f"{path.name}.part")
+    with downloaded_path.open("wb") as sink:
         _download_drive_file(service, file_id=existing["id"], sink=sink)
-    if expected_sha256 and hash_file(target) != expected_sha256:
-        raise ValueError("existing Drive data archive checksum mismatch")
-    return True
+    sizes = {
+        "manifest_size_bytes": manifest.get("archive_size_bytes"),
+        "archive_size_bytes": downloaded_path.stat().st_size,
+        "manifest_generation_count": manifest.get("generation_count"),
+    }
+    try:
+        index = index_data_archive(downloaded_path)
+        if index.fields.get("backup_type") == "data_generations":
+            if index.generations is None:
+                raise ValueError("invalid existing backup generations")
+        elif index.fields.get("backend") != "firestore" or not index.has_collections:
+            raise ValueError("unrecognized existing data backup format")
+    except ValueError as error:
+        _require_complete_download(existing, downloaded_path)
+        preservation = _preserve_corrupt_archive(service, existing)
+        downloaded_path.replace(path.with_name(path.name.replace("data_previous-", "data_corrupt-", 1)))
+        _log_event("drive_backup_archive_corrupt", "ERROR", action="start_fresh_archive",
+                   preservation=preservation, error_type=type(error).__name__, **sizes)
+        return None
+    expected_sha256 = manifest.get("archive_sha256")
+    if expected_sha256 and hash_file(downloaded_path) != expected_sha256:
+        _require_complete_download(existing, downloaded_path)
+        _log_event("drive_backup_manifest_mismatch_recovered", "WARNING",
+                   generation_count=1 if index.generations is None else len(index.generations), **sizes)
+    downloaded_path.replace(path)
+    return index
 
 
 def _build_cumulative_data_archive(
@@ -419,21 +484,16 @@ def _build_cumulative_data_archive(
     max_generations: int = 14,
 ) -> tuple[BackupArtifact, BackupArtifact, int]:
     previous_manifest = read_drive_json(service, folder_id=folder_id, file_name=DATA_MANIFEST_NAME)
-    downloaded_path = out_path.with_name(f"data_previous-{current_generation_id}.json.gz.part")
     # Keep the previous archive locally before updating the quota fallback.
-    previous_path = out_path.with_name(f"data_previous-{current_generation_id}.json.gz")
+    previous_path = _previous_archive_path(out_path, current_generation_id)
     generations: list[dict[str, Any]] = []
     # 引き継ぐ世代の、展開後の文字範囲。連続しているので1区間で足りる。
     copy_range: tuple[int, int] | None = None
     text_before, text_after = "", ""
-    if _download_previous_archive(service, folder_id=folder_id, target=downloaded_path,
-                                  expected_sha256=(previous_manifest or {}).get("archive_sha256")):
-        # 書き始める前に最後まで検証する。壊れた累積ファイルは1世代も引き継がない。
-        index = index_data_archive(downloaded_path)
-        downloaded_path.replace(previous_path)
-        if index.fields.get("backup_type") == "data_generations":
-            if index.generations is None:
-                raise ValueError("invalid existing backup generations")
+    # 書き始める前に最後まで検証する。壊れた累積ファイルは1世代も引き継がない。
+    index = _load_previous_archive(service, folder_id=folder_id, manifest=previous_manifest or {}, path=previous_path)
+    if index is not None:
+        if index.generations is not None:
             # 今回の1世代を加えて上限に収まるよう、古い方から落とす。
             kept = index.generations[max(0, len(index.generations) + 1 - max_generations):]
             generations = [
@@ -442,20 +502,17 @@ def _build_cumulative_data_archive(
             ]
             if kept:
                 copy_range = (kept[0].start, kept[-1].end)
-        elif index.fields.get("backend") == "firestore" and index.has_collections:
-            if max_generations > 1:
-                # 旧形式は全体が1世代分のsnapshot。前後に見出しを足して包む。
-                captured_at = str(index.fields.get("captured_at_utc", "unknown"))
-                generations = [{
-                    "generation_id": f"legacy-{captured_at.replace(':', '').replace('-', '')}",
-                    "captured_at_utc": captured_at,
-                    "counts": index.fields.get("counts", {}),
-                }]
-                copy_range = (index.start, index.end)
-                text_before = dump_json(generations[0])[:-1] + ',"snapshot":'
-                text_after = "," + dump_json({"source_manifest": previous_manifest or {}, "device_settings": None})[1:]
-        else:
-            raise ValueError("unrecognized existing data backup format")
+        elif max_generations > 1:
+            # 旧形式は全体が1世代分のsnapshot。前後に見出しを足して包む。
+            captured_at = str(index.fields.get("captured_at_utc", "unknown"))
+            generations = [{
+                "generation_id": f"legacy-{captured_at.replace(':', '').replace('-', '')}",
+                "captured_at_utc": captured_at,
+                "counts": index.fields.get("counts", {}),
+            }]
+            copy_range = (index.start, index.end)
+            text_before = dump_json(generations[0])[:-1] + ',"snapshot":'
+            text_after = "," + dump_json({"source_manifest": previous_manifest or {}, "device_settings": None})[1:]
     current_heading = {
         "generation_id": current_generation_id,
         "captured_at_utc": current_snapshot["captured_at_utc"],
@@ -539,7 +596,19 @@ def _upload_data_generation(
             local_path=archive_artifact.path,
             mime_type="application/gzip",
         )
-        _verify_uploaded_data(service, uploaded, archive_path)
+        try:
+            _verify_uploaded_data(service, uploaded, archive_path)
+        except ValueError:
+            # 読み戻しが一致しなければ、検証済みの更新前の内容へ戻してから失敗を伝える。
+            previous_path = _previous_archive_path(archive_path, current_generation_id)
+            if previous_path.exists():
+                restored = upload_or_update_file(
+                    service, folder_id=folder_id, file_name=DATA_BACKUP_NAME,
+                    local_path=previous_path, mime_type="application/gzip",
+                )
+                _verify_uploaded_data(service, restored, previous_path)
+                _log_event("drive_backup_upload_rolled_back", "WARNING")
+            raise
         upload_or_update_file(
             service,
             folder_id=folder_id,
