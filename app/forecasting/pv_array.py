@@ -13,9 +13,6 @@ from app.forecasting.pv_array_adapters import (
     aggregate_hourly as _aggregate,
     fetch_open_meteo_hourly,
     forecast_pv_arrays_forecast_solar,
-    http_get_with_retry,
-    parse_provider_time,
-    response_json_object,
     round_finite as _round,
 )
 from app.forecasting.pv_array_calibration import (
@@ -27,7 +24,6 @@ from app.forecasting.pv_array_calibration import (
 )
 from app.forecasting.pv_array_selection import (
     ensemble_pv_forecasts as _ensemble_pv_forecasts,
-    provider_order_from_env,
     select_provider_forecasts,
 )
 from app.parsing.numbers import parse_csv_float
@@ -49,22 +45,6 @@ __all__ = [
 ]
 
 
-def _response_json_object(response: Any, *, provider: str) -> dict[str, Any]:
-    """Compatibility wrapper for the provider adapter's JSON boundary."""
-    return response_json_object(response, provider=provider)
-
-
-def _http_get_with_retry(
-    http_get: HttpGet,
-    url: str,
-    *,
-    provider: str,
-    **kwargs: Any,
-) -> Any:
-    """Compatibility wrapper for the provider adapter retry boundary."""
-    return http_get_with_retry(http_get, url, provider=provider, **kwargs)
-
-
 @dataclass(frozen=True)
 class PVArrayConfig:
     name: str
@@ -75,14 +55,6 @@ class PVArrayConfig:
     performance_ratio: float = 0.82
     shading_factor: float = 1.0
     temp_coeff_per_deg: float = -0.0035
-
-
-def _parse_time(raw: Any) -> datetime | None:
-    return parse_provider_time(raw)
-
-
-def _parse_forecast_solar_time(raw: Any) -> datetime | None:
-    return parse_provider_time(raw, forecast_solar=True)
 
 
 def load_pv_array_configs(path: Path | None = None) -> list[PVArrayConfig]:
@@ -218,11 +190,6 @@ def forecast_pv_arrays(
         "arrays": array_summaries,
         "hourly": hourly,
     }
-
-
-def _provider_order_from_env() -> list[str]:
-    """Compatibility wrapper for configured provider precedence."""
-    return provider_order_from_env()
 
 
 # readable-code-audit: skip STRUCT-04 — provider candidates, calibration, and selected provenance belong to one auditable PV forecast snapshot

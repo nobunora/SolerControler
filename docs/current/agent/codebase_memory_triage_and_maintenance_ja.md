@@ -268,14 +268,9 @@ root の [`.cbmignore`](../../../.cbmignore) で `docs/completed/reports/` を i
 
 対象: [`app/forecasting/pv_array.py`](../../../app/forecasting/pv_array.py)
 
-少なくとも `_response_json_object`、`_http_get_with_retry`、`_provider_order_from_env` はソース上で compatibility wrapper と明示されている。`_parse_time` / `_parse_forecast_solar_time` も provider adapter 分離前の seam である可能性がある。
+2026-12-27 利用者承認で退役した。`_response_json_object`、`_http_get_with_retry`、`_provider_order_from_env`、`_parse_time`、`_parse_forecast_solar_time` は、2026-08-02 の責務分割(`3042923`、`bd73d68`)で実体が adapter / selection へ移った後、import・属性参照・monkeypatch・文字列参照のいずれもないことを個別に確認し、専用 patch で削除した。
 
-対応:
-
-- 現時点では「直接参照がない」という理由だけで一括削除しない。
-- 廃止する場合は compatibility-retirement 専用 patch とする。
-- legacy module identity を固定する [`tests/test_forecasting_pv_array_compatibility.py`](../../../tests/test_forecasting_pv_array_compatibility.py) を読み、公開 surface と private test monkeypatch を先に確認する。
-- wrapper を残す場合は compatibility 理由を docstring/comment で統一する。
+ほかの互換 wrapper を廃止するときも、同じ確認と専用 patch を使う。legacy module の公開 surface は [`tests/test_forecasting_pv_array_compatibility.py`](../../../tests/test_forecasting_pv_array_compatibility.py) で固定する。
 
 ---
 
