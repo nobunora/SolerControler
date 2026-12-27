@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from pwsh_support import PWSH_HANG_GUARD_SECONDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,7 +73,7 @@ runpy.run_path(sys.argv[0],run_name="__main__")
     result = subprocess.run([sys.executable, str(launcher), str(tmp_path), str(ROOT / 'tests/g07/adapter_proof.py'),
                              '--fixture', str(fixture_path), '--stage', 'all', '--receipt', str(receipt),
                              '--image-digest', 'sha256:' + 'a' * 64], capture_output=True, text=True,
-                            encoding='utf-8', timeout=10)
+                            encoding='utf-8', timeout=PWSH_HANG_GUARD_SECONDS)
     assert result.returncode == 1, result.stderr
     summary = json.loads(result.stdout)
     body = json.loads(receipt.read_text(encoding='utf-8'))

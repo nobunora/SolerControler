@@ -455,8 +455,6 @@ def test_cost_optimization_request_preserves_zero_percent_cap(
         historical_soc_gain={"applied": False, "cap_target_soc_percent": None},
     )
     captured = {}
-    monkeypatch.setattr("app.energy_plan.workflow.load_soc_decision_prior_from_firestore", lambda **_: None)
-    monkeypatch.setattr("app.energy_plan.workflow._soc_decision_target_features", lambda **_: {})
     monkeypatch.setattr(
         "app.energy_plan.workflow.optimize_soc_request",
         lambda request: captured.setdefault("request", request) and None,

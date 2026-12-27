@@ -26,7 +26,7 @@
 - SOC目標値 `target_soc_7_percent`
 - 必要夜間充電量 `required_night_charge_kwh`
 - 太陽光蓄電余力、買電、売電を考慮した7時SOC最適化
-- 予報データ取得、CSV取得、Firestore/SQLite/PostgreSQLへの保存
+- 予報データ取得、CSV取得、Firestore/SQLiteへの保存
 
 ## 2. 実装上の読み取り順
 

@@ -1,5 +1,7 @@
 # ADR 0001: 複数バックエンドの保存を維持する
 
+> 状態: [ADR 0004](0004-remove-alternate-sql-backend.md) により置き換え（2026-12-27）。以下は当時の記録です。
+
 ## 決定
 
 SQLite、PostgreSQL、Firestore を保存先として維持し、共通のドメイン処理と表示用スナップショットを共有する。

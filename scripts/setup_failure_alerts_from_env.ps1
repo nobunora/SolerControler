@@ -5,6 +5,7 @@ param(
 # Cloud Run ジョブと Cloud Scheduler の失敗をメールで知らせる設定を作る。
 # 通知だけを行う。ジョブや予定の停止・再実行・条件判定は一切しない。
 # 再実行しても同じ名前の設定を更新するだけで、増えない。
+# 実績取込みだけは、01:30の予測ジョブでも取り直せなかった場合に限って知らせる。
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -22,7 +23,7 @@ $gcloud = Join-Path $PSScriptRoot 'gcloud.ps1'
 
 $jobNames = @(
     'solar-forecast-daily', 'solar-battery-23', 'solar-battery-03', 'solar-battery-07',
-    'solar-actual-import', 'solar-drive-backup'
+    'solar-drive-backup'
 )
 $schedulerNames = @(
     'solar-forecast-daily-0230', 'solar-battery-run-23', 'solar-battery-run-03', 'solar-battery-run-07',
@@ -33,6 +34,20 @@ $channelName = 'solar-controller-failure-email'
 $notificationPeriod = '300s'
 # 次の夜の失敗が新しい通知になるよう、インシデントは最短の30分で閉じる。
 $autoClose = '1800s'
+
+# 実績取込みの「未回復」の判定。Cloud Run標準の実行数の指標を使うので、ログ指標もアプリの変更も要らない。
+# 回復とみなすのは、毎日01:30の予測ジョブ(直近4日のCSVを取り直して保存する)の成功だけ。
+# 取込みジョブは「実績がまだない」場合も正常終了するので、その成功は取り直せた証拠にならない。
+# 01:30より前の失敗は当日の02:00 JST(17:00 UTC)に、それより後の失敗は翌日の02:00に判定する。
+$executionCount = 'run_googleapis_com:job_completed_execution_count{monitored_resource="cloud_run_job",'
+$importFailed = 'sum(increase(' + $executionCount + 'job_name="solar-actual-import",result="failed"}[5m])) > 0'
+$recovered = 'sum(increase(' + $executionCount +
+    'job_name="solar-forecast-daily",result="succeeded"}[5m])) > 0'
+# PromQLの通知条件が遡れるのは25時間まで(1490分 + 内側の5分)。
+$lastFailure = "max_over_time(timestamp($importFailed)[1490m:5m])"
+$lastRecovery = "max_over_time(timestamp($recovered)[1490m:5m])"
+$judgedUntil = 'floor((vector(time()) - 61200) / 86400) * 86400 + 59400'
+$importUnrecoveredQuery = "($lastFailure <= $judgedUntil) unless ($lastRecovery >= $lastFailure)"
 
 $jobList = ($jobNames | ForEach-Object { '"' + $_ + '"' }) -join ' OR '
 $schedulerList = ($schedulerNames | ForEach-Object { '"' + $_ + '"' }) -join ' OR '
@@ -54,8 +69,14 @@ $alerts = @(
             "AND resource.labels.job_id=($schedulerList)"
         labels = @{ scheduler = 'EXTRACT(resource.labels.job_id)' }
         text = 'Cloud Scheduler がジョブを起動できませんでした。権限は scripts/check_scheduler_job_access_from_env.ps1 で確認してください。'
+    },
+    [ordered]@{
+        name = 'solar-controller-actual-import-unrecovered'
+        query = $importUnrecoveredQuery
+        text = '実績取込みが失敗し、01:30の予測ジョブでも取り直せていません。対処は docs/current/ops/TROUBLE_RESPONSE_JA.md の8章を参照してください。'
     }
 )
+$evaluationInterval = '300s'
 
 function Read-CloudJson([string[]]$CloudArguments) {
     $output = & $gcloud @CloudArguments '--project' $projectId '--format' 'json' 2>$null
@@ -85,19 +106,58 @@ function Find-ByDisplayName($Items, [string]$DisplayName) {
     return $null
 }
 
+function New-AlertPolicy($Alert, [string]$ChannelResource) {
+    if ($Alert.Contains('query')) {
+        $condition = @{
+            displayName = $Alert.name
+            conditionPrometheusQueryLanguage = @{
+                query = $Alert.query; duration = '0s'; evaluationInterval = $evaluationInterval
+            }
+        }
+        # 回復して閉じたときのメールは送らない。
+        $strategy = @{ notificationPrompts = @('OPENED'); autoClose = $autoClose }
+    } else {
+        $condition = @{
+            displayName = $Alert.name
+            conditionMatchedLog = @{ filter = $Alert.filter; labelExtractors = $Alert.labels }
+        }
+        # 通知の間隔制限は、ログ型のポリシーだけで指定できる。
+        $strategy = @{ notificationRateLimit = @{ period = $notificationPeriod }; autoClose = $autoClose }
+    }
+    return [ordered]@{
+        displayName = $Alert.name
+        combiner = 'OR'
+        enabled = $true
+        documentation = @{ content = $Alert.text; mimeType = 'text/markdown' }
+        conditions = @($condition)
+        alertStrategy = $strategy
+        notificationChannels = @($ChannelResource)
+    }
+}
+
 function Test-AlertPolicyCurrent($Current, $Desired) {
     $condition = @($Current['conditions'])[0]
-    if (-not $condition.ContainsKey('conditionMatchedLog')) { return $false }
-    $log = $condition['conditionMatchedLog']
+    $wanted = $Desired.conditions[0]
     $strategy = $Current['alertStrategy']
-    $extractors = $log['labelExtractors']
-    $want = $Desired.conditions[0].conditionMatchedLog
-    foreach ($key in $want.labelExtractors.Keys) {
-        if (-not $extractors -or $extractors[$key] -ne $want.labelExtractors[$key]) { return $false }
+    if ($wanted.ContainsKey('conditionMatchedLog')) {
+        if (-not $condition.ContainsKey('conditionMatchedLog')) { return $false }
+        $log = $condition['conditionMatchedLog']
+        $want = $wanted.conditionMatchedLog
+        $extractors = $log['labelExtractors']
+        foreach ($key in $want.labelExtractors.Keys) {
+            if (-not $extractors -or $extractors[$key] -ne $want.labelExtractors[$key]) { return $false }
+        }
+        if ($log['filter'] -ne $want.filter -or
+            $strategy['notificationRateLimit']['period'] -ne $notificationPeriod) { return $false }
+    } else {
+        if (-not $condition.ContainsKey('conditionPrometheusQueryLanguage')) { return $false }
+        $promql = $condition['conditionPrometheusQueryLanguage']
+        $want = $wanted.conditionPrometheusQueryLanguage
+        if ($promql['query'] -ne $want.query -or
+            $promql['evaluationInterval'] -ne $want.evaluationInterval -or
+            (@($strategy['notificationPrompts']) -join ',') -ne 'OPENED') { return $false }
     }
-    return $log['filter'] -eq $want.filter -and
-        $Current['enabled'] -ne $false -and
-        $strategy['notificationRateLimit']['period'] -eq $notificationPeriod -and
+    return $Current['enabled'] -ne $false -and
         $strategy['autoClose'] -eq $autoClose -and
         $Current['documentation']['content'] -eq $Desired.documentation.content -and
         (@($Current['notificationChannels']) -join ',') -eq (@($Desired.notificationChannels) -join ',')
@@ -137,6 +197,19 @@ if ($granted) {
 # 条件式の文法と、過去30日に該当した件数を確かめる(ログの読み取りのみ)。
 $since = [DateTime]::UtcNow.AddDays(-30).ToString('yyyy-MM-ddTHH:mm:ssZ')
 foreach ($alert in $alerts) {
+    if ($alert.Contains('query')) {
+        # 通知条件を作る前に、同じ式を読み取り専用の照会で確かめる。
+        try {
+            $response = Invoke-RestMethod -Method Post -Headers $headers -ContentType 'application/x-www-form-urlencoded' `
+                -Uri "https://monitoring.googleapis.com/v1/projects/$projectId/location/global/prometheus/api/v1/query" `
+                -Body @{ query = $alert.query }
+        } catch {
+            throw "Alert query could not be evaluated: $($alert.name)"
+        }
+        if ($response.status -ne 'success') { throw "Alert query could not be evaluated: $($alert.name)" }
+        Write-Host "Query check: $($alert.name) returned $(@($response.data.result).Count) series now (0 means no alert)."
+        continue
+    }
     $request = @{
         resourceNames = @("projects/$projectId")
         filter = "$($alert.filter) AND timestamp>=`"$since`""
@@ -178,7 +251,8 @@ if ($ValidateOnly) {
     foreach ($alert in $alerts) {
         $current = Find-ByDisplayName $policies $alert.name
         $action = if (-not $current) { 'create' } else { 'update if different' }
-        Write-Host "Alert policy $($alert.name): $action (at most one mail per $notificationPeriod)"
+        $limit = if ($alert.Contains('query')) { 'one mail per incident, none on recovery' } else { "at most one mail per $notificationPeriod" }
+        Write-Host "Alert policy $($alert.name): $action ($limit)"
     }
     Write-Host 'Failure alert validation passed. No mutation was performed.'
     return
@@ -204,21 +278,7 @@ try {
     }
 
     foreach ($alert in $alerts) {
-        $desired = [ordered]@{
-            displayName = $alert.name
-            combiner = 'OR'
-            enabled = $true
-            documentation = @{ content = $alert.text; mimeType = 'text/markdown' }
-            conditions = @(@{
-                    displayName = $alert.name
-                    conditionMatchedLog = @{ filter = $alert.filter; labelExtractors = $alert.labels }
-                })
-            alertStrategy = @{
-                notificationRateLimit = @{ period = $notificationPeriod }
-                autoClose = $autoClose
-            }
-            notificationChannels = @($channel['name'])
-        }
+        $desired = New-AlertPolicy $alert $channel['name']
         $current = Find-ByDisplayName $policies $alert.name
         if ($current -and (Test-AlertPolicyCurrent $current $desired)) {
             Write-Host "Alert policy $($alert.name): unchanged"

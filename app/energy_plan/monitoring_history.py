@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.configuration.data_backend import reject_removed_backend
 from app.configuration.billing_period import billing_period_for_target
 from app.energy_plan.env_values import _env_float
 from app.energy_plan.monthly_projection import (
@@ -132,6 +133,7 @@ def load_monitoring_history(*, target_date: str, minimum_complete_days: int = FO
     """Read billing periods and bounded older pages for the requested training window."""
     if not FORECAST_HISTORY_DAYS <= minimum_complete_days <= MAX_HISTORY_SAMPLES // 48:
         raise ValueError("monitoring history requires between 7 and 180 complete days")
+    reject_removed_backend(os.getenv("DATA_BACKEND", ""))
     target = date.fromisoformat(target_date)
     previous_start, _, _ = previous_billing_period_for_target(target)
     start_ts, end_ts = f"{previous_start}T00:00:00", f"{target_date}T00:00:00"

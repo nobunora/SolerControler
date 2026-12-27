@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 import subprocess
@@ -44,12 +45,14 @@ def _proof() -> dict:
             "settings_roundtrip_evidence": evidence}
 
 
-@pytest.mark.parametrize("fault", [None, "missing", "unknown", "restore", "mismatch", "candidate", "missing_zero"])
-def test_device_evidence_gate(fault: str | None) -> None:
+FAULTS = [None, "missing", "unknown", "restore", "mismatch", "candidate", "missing_zero"]
+
+
+def _faulted_proof(fault: str | None) -> dict | None:
     proof = _proof()
     evidence = proof["settings_roundtrip_evidence"]
     if fault == "missing":
-        proof = None
+        return None
     elif fault == "unknown":
         evidence["mutation_outcome"] = "unknown"
     elif fault == "restore":
@@ -60,10 +63,29 @@ def test_device_evidence_gate(fault: str | None) -> None:
         evidence["forced_candidate_maps_fetched"].append("SocChargeMode")
     elif fault == "missing_zero":
         del evidence["green_observed"]["batteryOperatingMode"]
+    return proof
+
+
+@functools.cache
+def _gate_outcomes() -> list[dict]:
+    """全ケースを1回のpwsh起動で判定する。gateは受け取った証拠を読むだけで状態を持たない。"""
     result = subprocess.run(
         ["pwsh", "-NoProfile", "-Command",
-         "$proof = [Console]::In.ReadToEnd() | ConvertFrom-Json -AsHashtable; "
-         "& ./scripts/assert_control_probe_evidence.ps1 -Proof $proof"],
-        input=json.dumps(proof), text=True, capture_output=True, cwd=ROOT, check=False,
+         "$proofs = [Console]::In.ReadToEnd() | ConvertFrom-Json -AsHashtable -NoEnumerate; "
+         "$outcomes = @(foreach ($proof in $proofs) { "
+         "try { & ./scripts/assert_control_probe_evidence.ps1 -Proof $proof | Out-Null; @{accepted=$true;error=''} } "
+         "catch { @{accepted=$false;error=[string]$_} } }); "
+         "ConvertTo-Json -InputObject $outcomes -Compress"],
+        input=json.dumps([_faulted_proof(fault) for fault in FAULTS]),
+        text=True, capture_output=True, cwd=ROOT, check=False,
     )
-    assert (result.returncode == 0) == (fault is None), result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    outcomes = json.loads(result.stdout.splitlines()[-1])
+    assert len(outcomes) == len(FAULTS)
+    return outcomes
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_device_evidence_gate(fault: str | None) -> None:
+    outcome = _gate_outcomes()[FAULTS.index(fault)]
+    assert outcome["accepted"] is (fault is None), outcome["error"]

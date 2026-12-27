@@ -61,17 +61,15 @@ def create_weekly_diff_backup(
 
     since = (now_utc - timedelta(days=7)).replace(microsecond=0).isoformat() + "Z"
     tables = {
-        "monitoring_samples": ("SELECT * FROM monitoring_samples WHERE ingested_at >= {p}", (since,)),
-        "sunshine_daily": ("SELECT * FROM sunshine_daily WHERE updated_at >= {p}", (since,)),
-        "settings_events": ("SELECT * FROM settings_events WHERE recorded_at >= {p}", (since,)),
-        "cost_daily": ("SELECT * FROM cost_daily WHERE updated_at >= {p}", (since,)),
-        "battery_daily_metrics": ("SELECT * FROM battery_daily_metrics WHERE updated_at >= {p}", (since,)),
-        "forecast_hourly": ("SELECT * FROM forecast_hourly WHERE updated_at >= {p}", (since,)),
-        "model_parameters": ("SELECT * FROM model_parameters WHERE updated_at >= {p}", (since,)),
-        "pipeline_runs": ("SELECT * FROM pipeline_runs WHERE recorded_at >= {p}", (since,)),
+        "monitoring_samples": ("SELECT * FROM monitoring_samples WHERE ingested_at >= ?", (since,)),
+        "sunshine_daily": ("SELECT * FROM sunshine_daily WHERE updated_at >= ?", (since,)),
+        "settings_events": ("SELECT * FROM settings_events WHERE recorded_at >= ?", (since,)),
+        "cost_daily": ("SELECT * FROM cost_daily WHERE updated_at >= ?", (since,)),
+        "battery_daily_metrics": ("SELECT * FROM battery_daily_metrics WHERE updated_at >= ?", (since,)),
+        "forecast_hourly": ("SELECT * FROM forecast_hourly WHERE updated_at >= ?", (since,)),
+        "model_parameters": ("SELECT * FROM model_parameters WHERE updated_at >= ?", (since,)),
+        "pipeline_runs": ("SELECT * FROM pipeline_runs WHERE recorded_at >= ?", (since,)),
     }
-    placeholder = "?" if backend == "sqlite" else "%s"
-
     payload: dict[str, Any] = {
         "schema_version": 1,
         "backend": backend,
@@ -82,8 +80,7 @@ def create_weekly_diff_backup(
     }
     cur = conn.cursor()
     try:
-        for table, (sql_tmpl, params) in tables.items():
-            sql = sql_tmpl.format(p=placeholder)
+        for table, (sql, params) in tables.items():
             payload["tables"][table] = _fetch_rows(cur, sql, params)
     finally:
         try:

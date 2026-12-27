@@ -331,7 +331,6 @@ def test_real_optimizer_to_plan_persistence_keeps_single_trace_and_hourly_source
     consumption = ConsumptionForecast(target_date=day, morning_load_kwh=0.6, daytime_load_kwh=3.2, source="synthetic", sample_count=7, features=[])
     monkeypatch.setattr("app.energy_plan.workflow._load_execution_context", lambda config: context)
     monkeypatch.setattr("app.energy_plan.workflow._build_consumption_forecasts", lambda context: ConsumptionForecastBundle(consumption, consumption, {}, None))
-    monkeypatch.setattr("app.energy_plan.workflow.load_soc_decision_prior_from_firestore", lambda **kwargs: {"applied": False})
     output = build_energy_plan(config, calibration=pack(), as_of=NOW)
     output.persist()
     document = json.loads(output.output_path.read_text(encoding="utf-8"))

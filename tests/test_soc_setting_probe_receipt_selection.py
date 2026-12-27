@@ -6,6 +6,7 @@ import shutil
 import subprocess
 
 import pytest
+from pwsh_support import PWSH_HANG_GUARD_SECONDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +63,7 @@ if($guards.Count -ne 1){throw 'Expected existing exact receipt count guard'}
 ''', encoding="utf-8")
     result = subprocess.run([pwsh, "-NoProfile", "-File", str(driver),
                              str(ROOT / "scripts/run_kpnet_soc_setting_probe_from_env.ps1"), str(fixture)],
-                            capture_output=True, text=True, encoding="utf-8", timeout=20)
+                            capture_output=True, text=True, encoding="utf-8", timeout=PWSH_HANG_GUARD_SECONDS)
     if exact_count == 1:
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == {"reads": 1, "proof": payload}

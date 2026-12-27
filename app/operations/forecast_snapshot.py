@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.configuration.data_backend import reject_removed_backend
 from app.operations.domain import extract_final_pv_source_from_plan, extract_hourly_forecast_from_plan
 from app.parsing.numbers import to_float, to_int
 
@@ -386,79 +387,6 @@ def _persist_sqlite(conn: Any, rows: list[dict[str, Any]]) -> int:
     return int(conn.total_changes - before)
 
 
-def _ensure_postgres_schema(conn: Any) -> None:
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS forecast_hourly_snapshots (
-                snapshot_id TEXT PRIMARY KEY,
-                forecast_run_id TEXT NOT NULL,
-                issued_at TEXT NOT NULL,
-                issued_at_source TEXT NOT NULL,
-                target_at TEXT NOT NULL,
-                lead_minutes INTEGER NOT NULL,
-                date TEXT NOT NULL,
-                hour INTEGER NOT NULL,
-                forecast_pv_kwh DOUBLE PRECISION,
-                forecast_load_kwh DOUBLE PRECISION,
-                forecast_charge_kwh DOUBLE PRECISION,
-                forecast_weather_code INTEGER,
-                forecast_precipitation_mm DOUBLE PRECISION,
-                forecast_precipitation_probability DOUBLE PRECISION,
-                forecast_cloud_cover DOUBLE PRECISION,
-                forecast_shortwave_radiation_w_m2 DOUBLE PRECISION,
-                forecast_temp_c DOUBLE PRECISION,
-                forecast_relative_humidity_percent DOUBLE PRECISION,
-                forecast_dew_point_c DOUBLE PRECISION,
-                forecast_wind_speed_10m DOUBLE PRECISION,
-                forecast_provider TEXT,
-                pv_input_source TEXT,
-                pv_provider TEXT,
-                physical_pv_kwh DOUBLE PRECISION,
-                pv_forecast_detail_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-                pv_model_source TEXT,
-                pv_model_version TEXT,
-                weather_model_version TEXT,
-                forecast_pv_calibration_factor DOUBLE PRECISION,
-                quality_flags_json JSONB NOT NULL,
-                source TEXT NOT NULL,
-                recorded_at TEXT NOT NULL
-            )
-            """
-        )
-        cur.execute("ALTER TABLE forecast_hourly_snapshots ADD COLUMN IF NOT EXISTS pv_provider TEXT")
-        cur.execute("ALTER TABLE forecast_hourly_snapshots ADD COLUMN IF NOT EXISTS forecast_soc_percent DOUBLE PRECISION")
-        cur.execute("ALTER TABLE forecast_hourly_snapshots ADD COLUMN IF NOT EXISTS forecast_grid_charge_kwh DOUBLE PRECISION")
-        cur.execute("ALTER TABLE forecast_hourly_snapshots ADD COLUMN IF NOT EXISTS physical_pv_kwh DOUBLE PRECISION")
-        cur.execute(
-            "ALTER TABLE forecast_hourly_snapshots ADD COLUMN IF NOT EXISTS "
-            "pv_forecast_detail_json JSONB NOT NULL DEFAULT '{}'::jsonb"
-        )
-        cur.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_forecast_hourly_snapshots_target_issue
-            ON forecast_hourly_snapshots(date, hour, issued_at)
-            """
-        )
-
-
-def _persist_postgres(conn: Any, rows: list[dict[str, Any]]) -> int:
-    _ensure_postgres_schema(conn)
-    placeholders = ", ".join(
-        f"%({column})s::jsonb" if column in _JSON_COLUMNS else f"%({column})s"
-        for column in _SNAPSHOT_COLUMNS
-    )
-    with conn.cursor() as cur:
-        cur.executemany(
-            f"INSERT INTO forecast_hourly_snapshots ({', '.join(_SNAPSHOT_COLUMNS)}) VALUES ({placeholders}) "
-            "ON CONFLICT(snapshot_id) DO NOTHING",
-            [{column: row.get(column) for column in _SNAPSHOT_COLUMNS} for row in rows],
-        )
-        inserted = max(0, int(cur.rowcount or 0))
-    conn.commit()
-    return inserted
-
-
 def _snapshot_timeout(deadline: float) -> float:
     remaining = deadline - time.monotonic()
     if not math.isfinite(deadline) or remaining <= 0:
@@ -524,6 +452,7 @@ def persist_forecast_snapshots(
     deadline: float | None = None,
 ) -> int:
     """Persist one forecast vintage without modifying the latest forecast store."""
+    reject_removed_backend(backend)
     if not night_plan_path.exists():
         return 0
     raw = json.loads(night_plan_path.read_text(encoding="utf-8"))
@@ -539,8 +468,6 @@ def persist_forecast_snapshots(
     normalized = backend.strip().lower()
     if normalized == "sqlite":
         return _persist_sqlite(storage, rows)
-    if normalized == "postgres":
-        return _persist_postgres(storage, rows)
     if normalized == "firestore":
         return _persist_firestore(storage, rows, deadline=deadline)
     raise ValueError(f"unsupported forecast snapshot backend: {backend}")

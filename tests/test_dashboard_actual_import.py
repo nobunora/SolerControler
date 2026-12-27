@@ -213,10 +213,13 @@ def test_worker_only_imports_actuals_and_publishes_after_success(monkeypatch, tm
     assert not any(name in {"forecast_hourly", "forecast_plans", "control_plan_current"} for name, _, _ in writes)
 
 
-@pytest.mark.parametrize("failure", ["missing_csv", "missing_date", "write_timeout"])
-def test_worker_distinguishes_no_data_from_an_unknown_write(monkeypatch, tmp_path, failure):
+_CSV_HEADER = "年月日,時刻,発電電力量[kWh],売電電力量[kWh],買電電力量[kWh]\n"
+
+
+def _no_data_worker(monkeypatch, tmp_path, target_date, download):
+    """保存先を偽物にしてワーカーを組み立て、受領票・書込み・公開の記録を返す。"""
     monkeypatch.setenv("CLOUD_RUN_EXECUTION", "solar-actual-import-abc12")
-    monkeypatch.setenv("ACTUAL_IMPORT_TARGET_DATE", "2026-11-03")
+    monkeypatch.setenv("ACTUAL_IMPORT_TARGET_DATE", target_date)
     monkeypatch.setenv("ARTIFACTS_DIR", str(tmp_path))
     receipts = {}
     write_attempts = []
@@ -240,17 +243,32 @@ def test_worker_distinguishes_no_data_from_an_unknown_write(monkeypatch, tmp_pat
     monkeypatch.setattr(worker, "review_missing_actuals", lambda *_: {"status": "not_run"})
     publications = []
     monkeypatch.setattr(worker, "publish_date_refresh", lambda *_: publications.append(1))
+    monkeypatch.setattr(worker, "_run", download)
+    return receipts, write_attempts, publications
 
+
+def _download_csv_text(text):
     def download(_command, overrides, **_kwargs):
-        if failure == "missing_csv":
-            return
         csv_dir = worker.Path(overrides["ARTIFACTS_DIR"]) / "20261103-120000" / "csv"
         csv_dir.mkdir(parents=True)
-        day = "2026/11/02" if failure == "missing_date" else "2026/11/03"
-        (csv_dir / "sample.csv").write_text(
-            f"年月日,時刻,発電電力量[kWh],売電電力量[kWh],買電電力量[kWh]\n{day},06:00,1,0,0\n", encoding="utf-8-sig")
+        (csv_dir / "sample.csv").write_text(text, encoding="utf-8-sig")
 
-    monkeypatch.setattr(worker, "_run", download)
+    return download
+
+
+@pytest.mark.parametrize("failure", ["missing_csv", "past_date", "missing_columns", "unreadable_dates",
+                                     "conflicting_rows", "write_timeout"])
+def test_worker_distinguishes_no_data_from_an_unknown_write(monkeypatch, tmp_path, failure):
+    target = "2026-11-02" if failure == "past_date" else "2026-11-03"
+    texts = {
+        "past_date": _CSV_HEADER + "2026/11/01,06:00,1,0,0\n",
+        "missing_columns": "年月日,時刻,発電電力量[kWh]\n2026/11/02,06:00,1\n",
+        "unreadable_dates": _CSV_HEADER + "2026-11-02,06:00,1,0,0\n",
+        "conflicting_rows": _CSV_HEADER + "2026/11/03,06:00,1,0,0\n2026/11/03,06:00,2,0,0\n",
+        "write_timeout": _CSV_HEADER + "2026/11/03,06:00,1,0,0\n",
+    }
+    download = (lambda *_, **__: None) if failure == "missing_csv" else _download_csv_text(texts[failure])
+    receipts, write_attempts, publications = _no_data_worker(monkeypatch, tmp_path, target, download)
     expected_error = TimeoutError if failure == "write_timeout" else ValueError
     with pytest.raises(expected_error):
         worker.main()
@@ -260,6 +278,66 @@ def test_worker_distinguishes_no_data_from_an_unknown_write(monkeypatch, tmp_pat
     assert result["actuals_saved"] is (None if failure == "write_timeout" else False)
     assert bool(write_attempts) == (failure == "write_timeout")
     assert publications == []
+
+
+@pytest.mark.parametrize("now,rows", [
+    ((2026, 11, 3, 0, 4), "2026/11/02,23:30,1,0,0\n"),
+    # 月初日は当月のCSVが見出しだけでもよい。
+    ((2027, 1, 1, 0, 24), ""),
+])
+def test_worker_records_no_data_for_today_without_actuals(monkeypatch, tmp_path, now, rows):
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(*now, tzinfo=ZoneInfo("Asia/Tokyo")).astimezone(tz)
+
+    monkeypatch.setattr(worker, "datetime", Now)
+    target = f"{now[0]:04d}-{now[1]:02d}-{now[2]:02d}"
+    receipts, write_attempts, publications = _no_data_worker(
+        monkeypatch, tmp_path, target, _download_csv_text(_CSV_HEADER + rows))
+    checkpoints = []
+    monkeypatch.setattr(worker.IncrementalRevisionClient, "save_checkpoint", lambda _: checkpoints.append(1))
+    assert worker.main() == 0
+    for key in ("solar-actual-import-abc12", "active"):
+        result = receipts[("dashboard_actual_import_runs", key)]
+        assert result["status"] == "no_data"
+        assert result["actuals_saved"] is False
+        assert result["completed_at"]
+    assert write_attempts == publications == checkpoints == []
+
+
+@pytest.mark.parametrize("now,reason,no_data", [
+    ((2027, 1, 1, 0, 24), "target_month_not_listed_yet", True),
+    ((2027, 1, 2, 0, 24), "target_month_not_listed_yet", False),
+    ((2027, 1, 1, 0, 24), None, False),
+])
+def test_worker_treats_an_unlisted_month_as_no_data_only_on_its_first_day(
+        monkeypatch, tmp_path, now, reason, no_data):
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(*now, tzinfo=ZoneInfo("Asia/Tokyo")).astimezone(tz)
+
+    monkeypatch.setattr(worker, "datetime", Now)
+
+    def download(_command, overrides, **_kwargs):
+        # やり直しの前の試行は別の理由で失敗し、最後の試行の理由で判断する。
+        for name, summary in (("20270101-002400", {}), ("20270101-002410", {"reason_code": reason})):
+            run_dir = worker.Path(overrides["ARTIFACTS_DIR"]) / name
+            run_dir.mkdir(parents=True)
+            (run_dir / "kpnet_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+        raise RuntimeError("Command failed (rc=1)")
+
+    receipts, write_attempts, publications = _no_data_worker(monkeypatch, tmp_path, f"2027-01-{now[2]:02d}", download)
+    if no_data:
+        assert worker.main() == 0
+    else:
+        with pytest.raises(RuntimeError):
+            worker.main()
+    result = receipts[("dashboard_actual_import_runs", "solar-actual-import-abc12")]
+    assert result["status"] == ("no_data" if no_data else "failed")
+    assert result["actuals_saved"] is False
+    assert write_attempts == publications == []
 
 
 def test_missing_month_review_separates_recoverable_zero_and_provider_gap(tmp_path):

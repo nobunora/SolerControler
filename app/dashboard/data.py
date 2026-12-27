@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app.configuration.data_backend import reject_removed_backend
 from app.dashboard.models import DashboardData, DashboardRawData as DashboardRawData, DashboardSlice
 from app.dashboard.repositories import DashboardLoadRequest, DashboardQuerySnapshot
 from app.dashboard.slice_assembler import (
@@ -15,7 +16,6 @@ from app.dashboard.slice_assembler import (
     read_latest_pv_forecast_diagnostics as _read_latest_pv_forecast_diagnostics,
 )
 from app.dashboard.sqlite_repository import SQLiteDashboardRepository, load_sqlite_query_snapshot
-from app.dashboard.postgres_repository import PostgresDashboardRepository
 from app.dashboard.firestore_repository import FirestoreDashboardRepository
 from app.dashboard.history_reconstruction import (
     firestore_forecast_hourly_with_reconstruction as _firestore_forecast_hourly_between,
@@ -43,7 +43,6 @@ __all__ = [
     "DashboardData",
     "DashboardSlice",
     "FirestoreDashboardRepository",
-    "PostgresDashboardRepository",
     "SQLiteDashboardRepository",
     "clear_dashboard_cache",
     "load_dashboard_data",
@@ -92,23 +91,6 @@ def _load_sqlite_slice(
     )
 
 
-# readable-code-audit: skip STRUCT-04 — this adapter delegates PostgreSQL-specific queries without changing the shared slice assembler
-
-def _load_postgres_slice(
-    *,
-    end_date: str | None,
-    window_days: int,
-    include_static: bool,
-) -> DashboardSlice:
-    from app.dashboard.postgres_repository import load_postgres_slice
-
-    return load_postgres_slice(
-        end_date=end_date,
-        window_days=window_days,
-        include_static=include_static,
-    )
-
-
 def _load_firestore_slice(
     *,
     end_date: str | None,
@@ -141,8 +123,7 @@ def load_dashboard_slice(
 ) -> DashboardSlice:
     backend = os.getenv("DATA_BACKEND", "sqlite").strip().lower()
     days = min(max(1, int(window_days)), 365)
-    if backend == "postgres":
-        return _load_postgres_slice(end_date=end_date, window_days=days, include_static=include_static)
+    reject_removed_backend(backend)
     if backend == "firestore":
         project_id, database_id = _dashboard_firestore_config()
         key = (project_id, database_id, end_date, days, include_static)

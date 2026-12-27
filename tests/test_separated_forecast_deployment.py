@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 import pytest
+from pwsh_support import MEMOIZE_PYTHON_PS, PWSH_HANG_GUARD_SECONDS
 
 ROOT = Path(__file__).resolve().parents[1]
 PWSH = shutil.which("pwsh")
@@ -104,6 +105,7 @@ def _setup(tmp_path: Path) -> tuple[Path, Path]:
     runner = tmp_path / "run.ps1"
     runner.write_text(r"""
 $ErrorActionPreference = 'Stop'
+""" + MEMOIZE_PYTHON_PS + r"""
 function global:git {
     $global:LASTEXITCODE = 0
     if ($args[0] -eq 'rev-parse') { 'a' * 40 }
@@ -115,7 +117,7 @@ function global:git {
 
 def _run(tmp_path: Path, runner: Path, failure: str = "", resume: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run([PWSH or "pwsh", "-NoProfile", "-File", str(runner)],
-        capture_output=True, text=True, encoding="utf-8", check=False, timeout=30,
+        capture_output=True, text=True, encoding="utf-8", check=False, timeout=PWSH_HANG_GUARD_SECONDS,
         env={**os.environ, "TEST_FAILURE": failure, "TEST_RESUME": str(resume),
              "TEST_CALLS": str(tmp_path / "calls.jsonl"), "TEST_UPDATED": str(tmp_path / "updated.txt")})
 

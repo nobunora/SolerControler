@@ -281,8 +281,7 @@ def test_decision_cost_breakdown_contains_complete_objective() -> None:
         "expected_sell_opportunity_cost_yen": 3.0,
         "expected_peak_unmet_cost_yen": 4.0,
         "expected_monthly_tier_landing_penalty_yen": 5.0,
-        "decision_prior_cost_yen": 6.0,
-        "total_expected_cost_yen": 48.0,
+        "total_expected_cost_yen": 42.0,
     }
 
     breakdown = _decision_cost_breakdown(payload)

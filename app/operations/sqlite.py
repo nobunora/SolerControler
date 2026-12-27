@@ -28,6 +28,7 @@ from app.operations.monitoring_sync import (
     prepare_monitoring_csvs,
     window_from_ingested_at,
 )
+from app.configuration.data_backend import reject_removed_backend
 from app.configuration.environment import env, env_float, load_dotenv_if_present
 from app.parsing.numbers import to_float, to_int
 from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH
@@ -58,6 +59,8 @@ class PipelineConfig:
     @staticmethod
     def from_env() -> "PipelineConfig":
         load_dotenv_if_present()
+        data_backend = env("DATA_BACKEND", default="sqlite").strip().lower()
+        reject_removed_backend(data_backend)
         slot_raw = env("CLOUD_JOB_SLOT", default="").strip().lower()
         if slot_raw in {"23", "night", "night23"}:
             slot = "23"
@@ -80,7 +83,7 @@ class PipelineConfig:
             cost_tariff_mode = "night8_tiered"
         day_rate = env_float("DAY_RATE_YEN_PER_KWH", default=31.0)
         return PipelineConfig(
-            data_backend=env("DATA_BACKEND", default="sqlite").strip().lower(),
+            data_backend=data_backend,
             site_id=env("SITE_ID", default="fuchu-home").strip() or "fuchu-home",
             db_path=Path(env("DATA_DB_PATH", default="artifacts/solar_monitor.db")),
             artifacts_dir=Path(env("ARTIFACTS_DIR", default="artifacts")),

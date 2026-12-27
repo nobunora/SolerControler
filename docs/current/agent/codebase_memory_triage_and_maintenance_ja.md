@@ -294,7 +294,7 @@ CodebaseMemory の `SIMILAR_TO` / `SEMANTICALLY_RELATED` は「レビュー候�
 # do not genericize this reader based on similarity alone.
 ```
 
-### 3.2 Firestore / SQLite / Postgres の persistence helper
+### 3.2 Firestore / SQLite の persistence helper
 
 同名・同形なのは adapter parity の結果であり、backend-specific transaction、query、error、typing の境界を守るための意図的な重複である。
 

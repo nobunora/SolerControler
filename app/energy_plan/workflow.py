@@ -50,7 +50,6 @@ from app.energy_plan.soc_cost import (
     PvForecastUncertainty,
     optimize_soc_request,
 )
-from app.energy_plan.decision_feedback import load_soc_decision_prior_from_firestore
 from app.configuration.environment import load_dotenv_if_present
 from app.kpnet.monitoring_history import find_latest_kpnet_csv_paths
 from app.energy_plan.monitoring_history import (
@@ -80,7 +79,6 @@ from app.energy_plan.plan_quality import (
     _selected_pv_uncertainty as _selected_pv_uncertainty,
     _soc_cap_or_unbounded as _soc_cap_or_unbounded,
     _soc_cost_model_from_env as _soc_cost_model_from_env,
-    _soc_decision_target_features,
     _to_optional_float,
     _to_optional_int,
     _uses_physical_pv_forecast,
@@ -1030,8 +1028,6 @@ def _run_soc_optimization(
         constraints,
         legacy,
         optimize_request=optimize_soc_request,
-        prior_loader=load_soc_decision_prior_from_firestore,
-        target_features_builder=_soc_decision_target_features,
         as_of=as_of,
     )
 

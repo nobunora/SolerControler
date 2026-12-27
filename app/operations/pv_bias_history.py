@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from app.configuration.data_backend import reject_removed_backend
 from app.energy_plan.hourly_pv_bias import LOOKBACK_DAYS, _stamp, collect_pv_bias_days
 from app.energy_plan.monitoring_history import _monitoring_row, merge_monitoring_rows
 from app.energy_plan.pv_bias_training import PvTrainingDay, collect_training_days
@@ -53,6 +54,7 @@ def _earlier_actuals(target: str, existing: list[dict[str, Any]]) -> list[dict[s
     end = min(stamps) if stamps else target + "T00:00:00"
     if end <= start:
         return existing
+    reject_removed_backend(os.getenv("DATA_BACKEND", ""))
     if os.getenv("DATA_BACKEND", "").lower() == "firestore":
         from app.operations.firestore import open_firestore
         from google.cloud.firestore_v1.base_query import FieldFilter

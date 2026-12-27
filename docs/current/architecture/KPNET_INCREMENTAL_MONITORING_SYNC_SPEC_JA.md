@@ -29,7 +29,7 @@ monitoring_samples/{ts}
 
 `ts` 自体が document ID であるため、同一文字列の timestamp が複数documentとして保存される構造ではない。
 
-SQLite / PostgreSQL も `ts` を一意キーとして扱う。
+SQLite も `ts` を一意キーとして扱う。
 
 したがって主問題は「同一timestampの複数保存」ではなく、以下である。
 
@@ -64,7 +64,7 @@ KP-NET はメンテナンス等により、半日程度の監視データが欠�
 - CSV行の正規化
 - CSV内部の重複排除
 - 直近4日の差分照合
-- Firestore / SQLite / PostgreSQL の不要write抑止
+- Firestore / SQLite の不要write抑止
 - 変更timestamp / 影響日付の追跡
 - 変更日のみの日次集計
 - PV充電終了SOCの部分再計算
@@ -485,7 +485,6 @@ invalid_timestamp
 本番最適化の主対象は Firestore だが、以下を維持する。
 
 - SQLite: `ts PRIMARY KEY`
-- PostgreSQL: `ts` UNIQUE/PRIMARY契約
 - Firestore: document ID = `ts`
 
 CSVの正規化、一致判定、changed timestamps / affected datesの計算は可能な限り共通ロジックとする。
@@ -578,7 +577,7 @@ daily materialization writes: 0
 12. cost_dailyは請求期間開始日baseline方式で有界再計算する。
 13. 変更0件ではmonitoring由来の再集計を行わない。
 14. bootstrap/historyの既存更新契約を維持する。
-15. SQLite/PostgreSQL/Firestoreの一意性契約を維持する。
+15. SQLite/Firestoreの一意性契約を維持する。
 16. dry-run重複監査手段を用意する。
 17. 本番削除は自動実行しない。
 18. 詳細テスト仕様の必須ケースがすべて通る。

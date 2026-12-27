@@ -9,10 +9,8 @@ flowchart LR
     artifact --> runtime[runtime / kpnet]
     runtime --> operations[operations]
     operations --> sqlite[(SQLite)]
-    operations --> postgres[(PostgreSQL)]
     operations --> firestore[(Firestore)]
     sqlite --> dashboard[dashboard]
-    postgres --> dashboard
     firestore --> dashboard
 ```
 
@@ -22,9 +20,10 @@ flowchart LR
 | --- | --- | --- |
 | `artifacts/` | 実行ごとのCSV、計画、サマリーなどの生成物 | ローカルまたは一時領域 |
 | SQLite | ローカル検証・簡易運用 | `DATA_BACKEND=sqlite` |
-| PostgreSQL | 代替の永続化（本番のコンテナイメージにはドライバーがなく、`requirements.txt` のローカル環境だけで動く） | `DATA_BACKEND=postgres` |
 | Firestore | 推奨する本番永続化 | `DATA_BACKEND=firestore` |
 | Google Drive | 復旧用のバックアップ | Drive関連設定 |
+
+代替の保存先は廃止しました（[ADR 0004](adr/0004-remove-alternate-sql-backend.md)）。
 
 ## 共通契約
 

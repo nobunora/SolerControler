@@ -1162,7 +1162,7 @@ def test_build_dashboard_slice_preserves_raw_fields() -> None:
 
 @pytest.mark.parametrize(
     ("backend", "expected"),
-    [("sqlite", "sqlite"), ("postgres", "postgres"), ("firestore", "firestore")],
+    [("sqlite", "sqlite"), ("firestore", "firestore"), ("unknown", "sqlite")],
 )
 def test_load_dashboard_slice_dispatches_to_backend_adapter(monkeypatch, tmp_path, backend, expected) -> None:
     calls: list[str] = []
@@ -1171,10 +1171,6 @@ def test_load_dashboard_slice_dispatches_to_backend_adapter(monkeypatch, tmp_pat
     monkeypatch.setattr(
         "app.dashboard.data._load_sqlite_slice",
         lambda *args, **kwargs: calls.append("sqlite") or "sqlite-slice",
-    )
-    monkeypatch.setattr(
-        "app.dashboard.data._load_postgres_slice",
-        lambda *args, **kwargs: calls.append("postgres") or "postgres-slice",
     )
     monkeypatch.setattr(
         "app.dashboard.data._load_firestore_slice",

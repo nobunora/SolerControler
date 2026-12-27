@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -145,6 +146,21 @@ def test_csv_workflow_does_not_retry_when_too_little_time_remains(monkeypatch: p
     assert csv_direct.run_csv_workflow() == 1
     assert harness.deadlines == [None]
     assert harness.sleeps == []
+
+
+@pytest.mark.parametrize("requested,listed_yet", [("2027-01", True), ("2020-01", False)])
+def test_unlisted_month_is_marked_only_when_newer_than_every_listed_month(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, requested: str, listed_yet: bool) -> None:
+    client = SimpleNamespace(login=lambda: None, logout=lambda: None)
+    cfg = SimpleNamespace(artifacts_dir=tmp_path, csv_target_months=[requested], download_latest_month=False)
+    monkeypatch.setattr(csv_direct.KpNetConfig, "from_env", classmethod(lambda cls: cfg))
+    monkeypatch.setattr(csv_direct, "KpNetClient", lambda *_, **__: client)
+    monkeypatch.setattr(csv_direct, "_open_measure_page", lambda _: (["2026-11", "2026-12"], "5"))
+
+    # 終了コードはどちらも失敗のままで、予測ジョブ側の扱いは変わらない。
+    assert csv_direct._run_csv_attempt() == 1
+    summary = json.loads(next(tmp_path.glob("*/kpnet_summary.json")).read_text(encoding="utf-8"))
+    assert summary.get("reason_code") == (csv_direct.MONTH_NOT_LISTED_YET if listed_yet else None)
 
 
 def test_csv_retry_budget_stays_inside_the_callers_step_timeout() -> None:
