@@ -1,0 +1,234 @@
+{
+  "schema_version": 1,
+  "layout": "separated",
+  "jobs": [
+    {
+      "name": "solar-battery-23",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 1800,
+      "max_retries": 1,
+      "task_count": 1,
+      "defined_by": "deploy_gcp_jobs.ps1 (limits), deploy_control_jobs_image_only.ps1 (image/entrypoint)"
+    },
+    {
+      "name": "solar-battery-03",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 17700,
+      "max_retries": 3,
+      "task_count": 1,
+      "defined_by": "deploy_gcp_jobs.ps1 (limits), deploy_separated_runtime.ps1 (timeout), night_soc_time_contract.py",
+      "protected_values": {
+        "max_retries": "HISTORICAL_FAILURE_LOCK 2026-09-09: 02:00 charge job keeps 3 Cloud Run retries"
+      }
+    },
+    {
+      "name": "solar-battery-07",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 1800,
+      "max_retries": 1,
+      "task_count": 1,
+      "defined_by": "deploy_gcp_jobs.ps1 (limits), deploy_control_jobs_image_only.ps1 (image/entrypoint)"
+    },
+    {
+      "name": "solar-battery-settings-roundtrip",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 900,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "run_control_postdeploy_live_probe.ps1"
+    },
+    {
+      "name": "solar-forecast-daily",
+      "image_role": "planner",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "planner_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 600,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "deploy_separated_runtime.ps1 (image/entrypoint), deploy_gcp_jobs.ps1 (limits)"
+    },
+    {
+      "name": "solar-drive-backup",
+      "image_role": "planner",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "scripts/backup_drive.py",
+        "--mode",
+        "data"
+      ],
+      "memory": "2Gi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 1800,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "deploy_gcp_jobs.ps1 (limits/args), deploy_separated_runtime.ps1 (image)"
+    },
+    {
+      "name": "solar-actual-import",
+      "image_role": "planner",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "-m",
+        "app.operations.actual_import"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 600,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "configure_dashboard_actual_import.ps1"
+    }
+  ],
+  "schedulers": [
+    {
+      "name": "solar-battery-run-23",
+      "schedule": "0 23 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-23",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "deploy_gcp_jobs.ps1"
+    },
+    {
+      "name": "solar-drive-backup-daily",
+      "schedule": "10 1 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-drive-backup",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "deploy_gcp_jobs.ps1"
+    },
+    {
+      "name": "solar-forecast-daily-0230",
+      "schedule": "30 1 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-forecast-daily",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "night_soc_time_contract.py, deploy_separated_runtime.ps1"
+    },
+    {
+      "name": "solar-battery-run-03",
+      "schedule": "0 2 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-03",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "night_soc_time_contract.py, deploy_separated_runtime.ps1"
+    },
+    {
+      "name": "solar-charge-deadline",
+      "schedule": "45 6 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-03",
+      "http_method": "POST",
+      "has_body": true,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "configure_charge_resume_from_env.ps1"
+    },
+    {
+      "name": "solar-battery-run-07",
+      "schedule": "0 7 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-07",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "deploy_gcp_jobs.ps1"
+    }
+  ]
+}

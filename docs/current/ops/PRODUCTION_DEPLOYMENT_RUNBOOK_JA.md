@@ -93,6 +93,21 @@ pwsh -NoProfile -File scripts/production_deployment_gate.ps1 -RunPreRelease
 (`.env`を作り直してキーが抜けても旧単一imageで本番を上書きしないため)。`-ValidateOnly`は解決した構成を`Runtime layout:`として表示し、拒否する設定では失敗する。
 `deploy_gcp_jobs.ps1`・`deploy_control_jobs_image_only.ps1`(`-SeparatedRuntime`なし)・手動Driveバックアップも同じ扱いにする。解除は`.env`の修正か明示の引数だけで、残る状態はない。
 この移行経路は`auto/full`を受け付ける。明示`dashboard`は画面限定、明示`forecast`は下記の計算限定経路へ進む。それ以外の非制御scopeを指定したときは制御操作へ拡大せず、明示的に拒否する。
+#### Job/Scheduler定義の一覧と読み取り比較
+
+分離構成の全Cloud Run Job・Schedulerの定義(image role、command/args、memory、cpu、task timeout、最大再試行、cron、time zone、起動先、再試行設定)は
+`scripts/separated_job_manifest.json`にまとめる。project・region・service accountなどの識別子は書かず`.env`に置く。
+本番との比較は読み取り専用の次の命令で行う。差分は短い名前と設定値だけを表示し、差分があれば終了コード1になる。
+
+```powershell
+pwsh -NoProfile -File scripts/check_job_manifest_from_env.ps1
+```
+
+- 02:00充電Job(`solar-battery-03`)の最大再試行3回は保護値(`HISTORICAL_FAILURE_LOCK`)。差分が出ても一覧側を合わせて下げない。
+- Jobやスケジュールを変える変更では、スクリプトと一覧を同じ変更で直す。反映前は差分が出るのが正しい。
+- この一覧からJobを作成・更新する命令はまだない。反映は既存の正式入口だけを使う。
+- 本番を直接変える検証(probe)の実行中は、`solar-battery-settings-roundtrip`が一時的に差分になる。
+
 `SOLAR_RECOVERY_BACKUP_PATH`には保存済み完全バックアップのローカルパスを指定する。
 保存済み原本との比較が読むのは、2026-10-04〜07の計画原本4件とその目録（`storage/bucket-*-objects.json`）だけである。
 2026-12-26に10月の完全バックアップを削除した際、この4件と目録を内容を変えずに

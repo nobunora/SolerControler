@@ -769,3 +769,105 @@ def test_every_legacy_capable_entry_requires_the_explicit_layout_resolution() ->
     for path in scripts.glob("*.ps1"):
         assert "'SOLAR_RUNTIME_LAYOUT' 'legacy'" not in path.read_text(encoding="utf-8-sig"), path.name
     assert _env_example_values()["SOLAR_RUNTIME_LAYOUT"] == "separated"
+
+
+def _job_manifest() -> dict:
+    return json.loads((ROOT / "scripts" / "separated_job_manifest.json").read_text(encoding="utf-8"))
+
+
+def test_job_manifest_is_well_formed_and_keeps_protected_values() -> None:
+    from app.runtime.night_soc_time_contract import deployment_schedule
+
+    manifest = _job_manifest()
+    jobs = {job["name"]: job for job in manifest["jobs"]}
+    schedulers = {item["name"]: item for item in manifest["schedulers"]}
+    assert len(jobs) == len(manifest["jobs"])
+    assert len(schedulers) == len(manifest["schedulers"])
+    for job in jobs.values():
+        assert job["image_role"] in {"planner", "control"}
+        assert job["command"] and job["args"] and job["memory"] and job["cpu"]
+        assert job["task_timeout_seconds"] > 0 and job["max_retries"] >= 0
+    for scheduler in schedulers.values():
+        assert scheduler["target_job"] in jobs
+        assert scheduler["time_zone"] == "Asia/Tokyo"
+        assert len(scheduler["schedule"].split()) == 5
+    # 02:00の充電Jobの再試行3回は保護値。
+    assert jobs["solar-battery-03"]["max_retries"] == 3
+    assert "max_retries" in jobs["solar-battery-03"]["protected_values"]
+    night = deployment_schedule()
+    assert jobs["solar-battery-03"]["task_timeout_seconds"] == night["control_timeout_seconds"]
+    assert schedulers["solar-battery-run-03"]["schedule"] == night["control_cron"]
+    assert schedulers["solar-forecast-daily-0230"]["schedule"] == night["forecast_cron"]
+    # 識別子は.envに置き、追跡するmanifestへは書かない。
+    text = json.dumps(manifest)
+    for forbidden in ("gs://", "pkg.dev", "iam.gserviceaccount.com", "projects/"):
+        assert forbidden not in text
+
+
+def _manifest_snapshot() -> dict:
+    manifest = _job_manifest()
+    jobs = []
+    for job in manifest["jobs"]:
+        container = {
+            "image": f"example/repo/runner-{job['image_role']}@sha256:{'a' * 64}",
+            "command": job["command"],
+            "args": job["args"],
+            "resources": {"limits": {"memory": job["memory"], "cpu": job["cpu"]}},
+        }
+        task = {"containers": [container], "timeoutSeconds": str(job["task_timeout_seconds"]),
+                "maxRetries": job["max_retries"]}
+        jobs.append({"metadata": {"name": job["name"]},
+                     "spec": {"template": {"spec": {"taskCount": job["task_count"],
+                                                    "template": {"spec": task}}}}})
+    schedulers = []
+    for item in manifest["schedulers"]:
+        retry = item["retry"]
+        target = {"uri": f"https://example.invalid/jobs/{item['target_job']}:run", "httpMethod": item["http_method"]}
+        if item["has_body"]:
+            target["body"] = "e30="
+        schedulers.append({
+            "name": f"parent/jobs/{item['name']}", "schedule": item["schedule"], "timeZone": item["time_zone"],
+            "state": item["state"], "attemptDeadline": item["attempt_deadline"], "httpTarget": target,
+            "retryConfig": {"maxRetryDuration": retry["max_retry_duration"], "minBackoffDuration": retry["min_backoff"],
+                            "maxBackoffDuration": retry["max_backoff"], "maxDoublings": retry["max_doublings"]},
+        })
+    return {"jobs": jobs, "schedulers": schedulers}
+
+
+def _check_manifest(tmp_path: Path, snapshot: dict) -> subprocess.CompletedProcess[str]:
+    pwsh = shutil.which("pwsh")
+    assert pwsh is not None
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+    return subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(ROOT / "scripts" / "check_job_manifest_from_env.ps1"),
+         "-SnapshotPath", str(path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
+def test_job_manifest_check_reports_only_differences(tmp_path: Path) -> None:
+    snapshot = _manifest_snapshot()
+    matched = _check_manifest(tmp_path, snapshot)
+    assert matched.returncode == 0, matched.stdout + matched.stderr
+
+    charge = next(job for job in snapshot["jobs"] if job["metadata"]["name"] == "solar-battery-03")
+    charge["spec"]["template"]["spec"]["template"]["spec"]["maxRetries"] = 0
+    probe = next(job for job in snapshot["jobs"] if job["metadata"]["name"] == "solar-battery-settings-roundtrip")
+    probe["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]["args"] = ["gs://private-bucket/x"]
+    snapshot["schedulers"].pop()
+
+    changed = _check_manifest(tmp_path, snapshot)
+
+    assert changed.returncode == 1
+    assert "DIFF job solar-battery-03 max_retries expected=3 actual=0" in changed.stdout
+    assert "missing in production" in changed.stdout
+    assert "private-bucket" not in changed.stdout + changed.stderr
+
+
+def test_job_manifest_check_is_read_only() -> None:
+    script = (ROOT / "scripts" / "check_job_manifest_from_env.ps1").read_text(encoding="utf-8")
+
+    for mutation in ("'update'", "'deploy'", "'create'", "'delete'", "'execute'", "'replace'"):
+        assert mutation not in script
