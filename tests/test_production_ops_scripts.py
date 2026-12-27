@@ -57,3 +57,32 @@ def test_failure_alerts_validate_only_returns_before_any_change() -> None:
     assert stop < script.index("Invoke-CloudChange \"create_")
     # 再実行で増やさないため、表示名で既存の設定を探す。
     assert "Find-ByDisplayName" in script
+
+
+def test_scheduler_access_check_covers_six_schedulers_and_roles() -> None:
+    script = _read("scripts/check_scheduler_job_access_from_env.ps1")
+
+    for name in SCHEDULERS:
+        assert f"scheduler = '{name}'" in script
+    # 06:45 の予定は上書き指定で起動するため、別の権限が要る。
+    deadline = next(line for line in script.splitlines() if "scheduler = 'solar-charge-deadline'" in line)
+    assert "job = 'solar-battery-03'" in deadline
+    assert "role = 'roles/run.jobsExecutorWithOverrides'" in deadline
+    assert script.count("role = 'roles/run.invoker'") == 5
+
+
+def test_scheduler_access_repair_is_opt_in_scoped_and_verified() -> None:
+    script = _read("scripts/check_scheduler_job_access_from_env.ps1")
+
+    assert "$apply = $Repair -and -not $ValidateOnly" in script
+    assert script.count("add-iam-policy-binding") == 1
+    grant = script.index("add-iam-policy-binding")
+    assert "if ($apply -and $check.reason -eq 'binding_missing')" in script[:grant]
+    # 想定外の呼び出し先と身元は、権限を付ける前に外す。
+    assert script.index("unexpected_target") < grant
+    assert script.index("unexpected_service_account") < grant
+    # 付与後に読み直し、記録には識別子を残さない。
+    assert "$check = Test-SchedulerAccess $target" in script[grant:]
+    record = script[script.index("$results += [ordered]@{") : script.index("$failed = @(")]
+    assert "member" not in record and "$projectId" not in record
+    assert "artifacts/deployment_state" in record

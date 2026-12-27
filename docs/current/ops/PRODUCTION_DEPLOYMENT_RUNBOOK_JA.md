@@ -353,6 +353,22 @@ pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
 
 ## 4. 本番反映の合格条件
 
+### 6本のSchedulerの起動権限の確認と修復
+
+6本の予定について、呼び出し先のジョブ、呼び出しに使うサービスアカウント、ジョブ単位の権限をまとめて確認する。
+既定と `-ValidateOnly` は読み取りだけである。`-Repair` は欠けている権限をそのジョブにだけ付け、読み直して確かめ、
+結果を `artifacts/deployment_state/scheduler-access-<時刻>.json` に残す(本番の変更なので利用者の承認を得てから行う)。
+呼び出し先やサービスアカウントが想定と違う予定には、権限を付けない。
+
+```powershell
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -Repair
+```
+
+06:45の予定 `solar-charge-deadline` は上書き指定を付けて03ジョブを起動するため、必要な権限は
+`roles/run.jobsExecutorWithOverrides` である。ほかの5本は `roles/run.invoker` を確認する。
+予測とDriveバックアップには下記の個別スクリプトもある。
+
 ### 予測Schedulerの認可修復
 
 02:30 forecast SchedulerがHTTP 403で失敗し、予測Job本体の手動実行が成功する場合は、

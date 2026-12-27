@@ -233,7 +233,8 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | DB更新・計算をやり直したか知りたい | `solar-forecast-daily` のログ `forecast_step_retry` の `status` | `recovered` は対応不要。`failed` と `skipped_time_budget` は予測ジョブを再実行 |
 | 計画原本や詳細の復元 | - | [PLAN_SNAPSHOT_RECOVERY_JA.md](PLAN_SNAPSHOT_RECOVERY_JA.md) |
 | KP-NET障害の検証 | - | [KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md](KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md) |
-| Driveのバックアップが新しくならない | 予定 `solar-drive-backup-daily` の最終結果と、`solar-drive-backup` の実行一覧。結果が権限エラー(状態コード7)で実行が1件もなければ、起動権限の欠落 | [repair_drive_backup_scheduler_access_from_env.ps1](../../../scripts/repair_drive_backup_scheduler_access_from_env.ps1) を `-ValidateOnly` で実行して確認し、欠落していれば同じスクリプトで修復する(本番の変更なので承認が必要)。急ぐ場合は [run_drive_backup_cloud_from_env.ps1](../../../scripts/run_drive_backup_cloud_from_env.ps1) |
+| 予定がジョブを起動できない(権限エラー) | `solar-controller-scheduler-attempt-failed` の通知、または予定の最終結果 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) で6本を確認し、欠落していれば `-Repair`(承認が必要) |
+| Driveのバックアップが新しくならない | 予定 `solar-drive-backup-daily` の最終結果と、`solar-drive-backup` の実行一覧。結果が権限エラー(状態コード7)で実行が1件もなければ、起動権限の欠落 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) を `-ValidateOnly` で実行して確認し、欠落していれば `-Repair` で修復する(本番の変更なので承認が必要)。急ぐ場合は [run_drive_backup_cloud_from_env.ps1](../../../scripts/run_drive_backup_cloud_from_env.ps1) |
 
 `stop_reason` の意味: `target_reached` 目標到達、`monitor_cutoff` 06:45の期限、`soc_unavailable` 3回連続で取得不可、
 `initial_soc_unavailable` 開始前に取得不可、`forced_failure` 充電開始の失敗、`standby_failure` 待機への変更失敗、
