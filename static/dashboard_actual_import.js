@@ -228,6 +228,8 @@
             importStorage.removeItem(storageKey);
             return { status: "completed", execution };
           }
+          // 実績がまだないだけ。何も保存していないので再読込みせず、自動取込みは通常の周期で続ける。
+          if (result.status === "no_data") return releasePending(`実績はまだありません。${missingReviewNotice(result.missing_review)}`);
           // 断られた実行は何も保存していないため、この実行の待ちだけを解除する。
           if (result.status === "busy") return releasePending("別の取込みが実行中または結果未確認です。");
           // 受付から20分後にはジョブの制限600秒を過ぎている。二重実行はサーバー側のロックが防ぐ。
