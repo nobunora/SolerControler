@@ -134,3 +134,10 @@ def test_scheduler_access_repair_is_opt_in_scoped_and_verified() -> None:
     record = script[script.index("$results += [ordered]@{") : script.index("$failed = @(")]
     assert "member" not in record and "$projectId" not in record
     assert "artifacts/deployment_state" in record
+
+
+def test_failure_alerts_accept_an_empty_read_response() -> None:
+    # 該当ログ0件の応答は項目を持たない。項目名の一覧を引く書き方はStrictModeで止まる。
+    script = _read("scripts/setup_failure_alerts_from_env.ps1")
+    assert "PSObject.Properties.Name" not in script
+    assert "$response.PSObject.Properties['entries']" in script
