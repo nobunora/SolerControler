@@ -266,11 +266,15 @@ def test_planner_publishes_exact_same_original_to_control_and_existing_dashboard
     assert snapshots == [published[0].raw_json]
 
 
-def test_drive_scheduler_is_independent_and_not_deleted_when_enabled():
-    source = (Path(__file__).resolve().parents[1]/'scripts/deploy_gcp_jobs.ps1').read_text(encoding='utf-8')
-    assert 'Upsert-SchedulerRunJob -SchedulerName $DriveBackupSchedulerName' in source
-    assert 'if (-not $driveBackupFolderResolved) { Delete-RunJobIfExists -Name $DriveBackupJobName }' in source
-    assert '--args "scripts/backup_drive.py,--mode,data"' in source
+def test_drive_scheduler_is_independent_and_enabled():
+    from job_manifest_fixture import job_manifest
+
+    manifest = job_manifest()
+    job = next(item for item in manifest['jobs'] if item['name'] == 'solar-drive-backup')
+    schedules = [item for item in manifest['schedulers'] if item['target_job'] == 'solar-drive-backup']
+    assert [item['name'] for item in schedules] == ['solar-drive-backup-daily']
+    assert schedules[0]['state'] == 'ENABLED'
+    assert job['args'] == ['scripts/backup_drive.py', '--mode', 'data']
 
 
 def test_retry_keeps_first_provenance_and_latest_does_not_roll_back(monkeypatch, tmp_path):
@@ -318,10 +322,14 @@ def test_invalid_or_empty_restore_is_not_success(tmp_path, payload):
     assert not list((tmp_path/'invalid').glob('*.json'))
 
 
-def test_deploy_does_not_claim_checkout_revision_for_reused_image():
-    source = (Path(__file__).resolve().parents[1]/'scripts/deploy_gcp_jobs.ps1').read_text(encoding='utf-8')
-    assert 'if ($SkipBuild -or $sourceChanges.Count -gt 0) { $planSourceRevision = "" }' in source
-    assert '"PLAN_IMAGE_DIGEST=$imageDigest"' in source
+def test_deploy_records_the_source_revision_only_with_its_own_image():
+    scripts = Path(__file__).resolve().parents[1]/'scripts'
+    # 発行元commitは、clean worktreeからbuildしたimageのdigestと同じ更新でだけ記録する。
+    for name, digest in (('deploy_separated_runtime.ps1', '$($state.image_digests.planner)'),
+                         ('deploy_separated_forecast_from_env.ps1', '$($state.image_digest)')):
+        source = (scripts/name).read_text(encoding='utf-8')
+        assert f'PLAN_SOURCE_REVISION=$commit,PLAN_IMAGE_DIGEST={digest}' in source
+        assert 'git status --porcelain' in source
 
 
 def test_transaction_abort_does_not_overwrite_read_models(monkeypatch, tmp_path):

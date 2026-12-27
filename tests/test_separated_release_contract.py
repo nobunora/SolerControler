@@ -36,29 +36,29 @@ if (Test-Path -LiteralPath "$StatePath.part") { throw 'Atomic state write was no
 
 
 def test_role_context_excludes_recovery_and_secret_files():
-    ignored = (ROOT / ".gcloudignore-separated").read_text().splitlines()
+    ignored = (ROOT / ".gcloudignore-separated").read_text(encoding="utf-8").splitlines()
     for required in (".env", ".env.*", "artifacts/", ".git", "tests/", "docs/", "__pycache__/"):
         assert required in ignored
-    planner = (ROOT / "Dockerfile.planner").read_text()
+    planner = (ROOT / "Dockerfile.planner").read_text(encoding="utf-8")
     assert "drive.v3.json" in planner and "sheets.v4.json" in planner
     assert "RUN pip install" in planner and "&& python" in planner
 
 
 def test_separated_release_retains_live_probe_gate_before_control_changes():
-    wrapper = (ROOT / "scripts/deploy_separated_runtime.ps1").read_text()
+    wrapper = (ROOT / "scripts/deploy_separated_runtime.ps1").read_text(encoding="utf-8")
     assert wrapper.index("Invoke-Stage 'calculation'") < wrapper.index("Invoke-Stage 'control'")
     assert "-ExpectedCommit $commit -SkipBuild -SeparatedRuntime" in wrapper
     assert "if ($state.stages.control.status -eq 'running')" in wrapper
     assert "run_cloud_job_from_env.ps1') -Slot 07 -DryRun" in wrapper
-    control = (ROOT / "scripts/deploy_control_jobs_image_only.ps1").read_text()
+    control = (ROOT / "scripts/deploy_control_jobs_image_only.ps1").read_text(encoding="utf-8")
     assert control.index("run_control_postdeploy_live_probe.ps1") < control.index("run jobs update $jobName")
     assert "@roleProbeArgs" in control and "@restoreEntryArgs" in control
 
 
 def test_separated_backup_reuses_the_deployed_immutable_planner():
-    backup = (ROOT / "scripts/run_drive_backup_cloud_from_env.ps1").read_text()
+    backup = (ROOT / "scripts/run_drive_backup_cloud_from_env.ps1").read_text(encoding="utf-8")
     assert "run jobs describe $ScheduledJobName" in backup
     assert "Scheduled backup does not reference a verified immutable planner image" in backup
     assert backup.index("$expectedPackage") < backup.index("'run', 'jobs', 'deploy'")
-    release = (ROOT / "scripts/deploy_production_from_env.ps1").read_text()
+    release = (ROOT / "scripts/deploy_production_from_env.ps1").read_text(encoding="utf-8")
     assert "if ($DeploymentScope -notin @('auto', 'full'))" in release

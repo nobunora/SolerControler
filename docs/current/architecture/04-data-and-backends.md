@@ -22,7 +22,7 @@ flowchart LR
 | --- | --- | --- |
 | `artifacts/` | 実行ごとのCSV、計画、サマリーなどの生成物 | ローカルまたは一時領域 |
 | SQLite | ローカル検証・簡易運用 | `DATA_BACKEND=sqlite` |
-| PostgreSQL | 代替の本番永続化 | `DATA_BACKEND=postgres` |
+| PostgreSQL | 代替の永続化（本番のコンテナイメージにはドライバーがなく、`requirements.txt` のローカル環境だけで動く） | `DATA_BACKEND=postgres` |
 | Firestore | 推奨する本番永続化 | `DATA_BACKEND=firestore` |
 | Google Drive | 復旧用のバックアップ | Drive関連設定 |
 

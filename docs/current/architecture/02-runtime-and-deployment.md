@@ -7,13 +7,15 @@ flowchart TB
     scheduler[Cloud Scheduler / JST] --> job23[Cloud Run Job: 23]
     scheduler --> job03[Cloud Run Job: 03]
     scheduler --> job07[Cloud Run Job: 07]
-    job23 --> runner[cloud_job_runner.py]
+    scheduler --> forecast[Cloud Run Job: forecast]
+    forecast --> planner[planner_job_main.py]
+    job23 --> runner[control_job_main.py]
     job03 --> runner
     job07 --> runner
     dashboard[Cloud Run Service] --> server[dashboard_server.py]
 ```
 
-夜間の時刻の正本は `app/runtime/night_soc_time_contract.py` です。`scripts/deploy_gcp_jobs.ps1` はその値を読み、Scheduler を Asia/Tokyo で設定します。現在は予測が `30 1 * * *`、03スロットが `0 2 * * *`、日中復帰が `0 7 * * *`、待機切替が `0 23 * * *` です。「03」はスロットの名前で、起動時刻ではありません。
+夜間の時刻の正本は `app/runtime/night_soc_time_contract.py` です。Job と Scheduler の定義は `scripts/separated_job_manifest.json` にまとめ、時刻がこの正本と一致することをテストで確認します。現在は予測が `30 1 * * *`、03スロットが `0 2 * * *`、日中復帰が `0 7 * * *`、待機切替が `0 23 * * *` です。「03」はスロットの名前で、起動時刻ではありません。
 
 | スロット | 責務 | 外部取得・保存 |
 | --- | --- | --- |
@@ -23,9 +25,11 @@ flowchart TB
 
 ## デプロイ境界
 
-- Jobコンテナ: `Dockerfile`
-- Dashboardコンテナ: `Dockerfile.dashboard`
-- Dashboardビルド: `cloudbuild.dashboard.yaml`
+- 計算コンテナ(予測・実績取込み・Driveバックアップ): `Dockerfile.planner`
+- 制御コンテナ(23/03/07・設定往復): `Dockerfile.control`
+- 画面コンテナ: `Dockerfile.web`
+- ビルド: 全体は `cloudbuild.separated.yaml`、計算限定は `cloudbuild.planner.yaml`、画面限定は `cloudbuild.web.yaml`
+- Job/Scheduler定義: `scripts/separated_job_manifest.json`
 - 本番操作の正本: `docs/current/ops/PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md`
 
 本番の変更・データ取込・バックアップは、個別のクラウドCLIではなくリポジトリのラッパースクリプトで実行します。

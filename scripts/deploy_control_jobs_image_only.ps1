@@ -29,7 +29,8 @@ $projectId = Get-RequiredProductionEnv 'GCP_PROJECT_ID'
 $region = Get-RequiredProductionEnv 'GCP_REGION'
 $repository = Get-RequiredProductionEnv 'GCP_RUNNER_REPOSITORY'
 $imageName = Get-RequiredProductionEnv 'GCP_RUNNER_IMAGE_NAME'
-if ($SeparatedRuntime) { $imageName += '-control' }
+[void](Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime)
+$imageName += '-control'
 $gcloud = Join-Path $PSScriptRoot 'gcloud.ps1'
 
 $actualCommit = (git rev-parse HEAD).Trim()
@@ -71,25 +72,13 @@ if ($LASTEXITCODE -ne 0) {
 
 $imageTag = "$region-docker.pkg.dev/$projectId/$repository/${imageName}:git-$actualCommit"
 if (-not $SkipBuild) {
-    if ($SeparatedRuntime) { throw 'Separated runtime images must be built together by the production wrapper.' }
-    $ignoreFile = Join-Path $repoRoot '.gcloudignore-runner'
-    & $gcloud builds submit `
-        --config (Join-Path $repoRoot 'cloudbuild.runner.yaml') `
-        --ignore-file $ignoreFile `
-        --region $region `
-        --project $projectId `
-        --substitutions "_RUNNER_IMAGE=$imageTag" `
-        $repoRoot
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Runner image build failed.'
-    }
-} else {
-    Write-Host "Skip build (reusing exact commit image): $imageTag"
+    throw 'Separated runtime images must be built together by the production wrapper.'
 }
+Write-Host "Skip build (reusing exact commit image): $imageTag"
 
 $digest = ((& $gcloud artifacts docker images describe $imageTag --project $projectId --format 'value(image_summary.digest)') -join '').Trim()
 if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[0-9a-f]{64}$') {
-    throw "Runner image digest could not be established for $imageTag."
+    throw "Control image digest could not be established for $imageTag."
 }
 $immutableImage = "$($imageTag -replace ':git-[0-9a-f]{40}$','')@$digest"
 
@@ -117,11 +106,9 @@ foreach ($jobName in $jobs) {
         throw "Production control Job does not already exist: $jobName"
     }
     $previousImages[$jobName] = Get-ControlJobImage -JobName $jobName
-    if ($SeparatedRuntime) {
-        $jobJson = ((& $gcloud run jobs describe $jobName --region $region --project $projectId --format json) -join "`n") | ConvertFrom-Json -AsHashtable
-        if ($LASTEXITCODE -ne 0) { throw 'Could not preserve the previous control entrypoint.' }
-        $previousEntrypoints[$jobName] = $jobJson.spec.template.spec.template.spec.containers[0]
-    }
+    $jobJson = ((& $gcloud run jobs describe $jobName --region $region --project $projectId --format json) -join "`n") | ConvertFrom-Json -AsHashtable
+    if ($LASTEXITCODE -ne 0) { throw 'Could not preserve the previous control entrypoint.' }
+    $previousEntrypoints[$jobName] = $jobJson.spec.template.spec.template.spec.containers[0]
 }
 
 # Prove the exact candidate image on the dedicated live-probe Job BEFORE any
@@ -168,8 +155,7 @@ $updatedJobs = @()
 $updateError = $null
 try {
     foreach ($jobName in $jobs) {
-        $entryArgs = @()
-        if ($SeparatedRuntime) { $entryArgs = @('--command', 'python', '--args', 'control_job_main.py') }
+        $entryArgs = @('--command', 'python', '--args', 'control_job_main.py')
         & $gcloud run jobs update $jobName --region $region --project $projectId --image $immutableImage @entryArgs | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to update production control Job image: $jobName"
@@ -181,12 +167,10 @@ try {
         if ($observedImage -ne $immutableImage) {
             throw "Production control Job image verification failed for ${jobName}: observed=$observedImage expected=$immutableImage"
         }
-        if ($SeparatedRuntime) {
-            $observedJob = ((& $gcloud run jobs describe $jobName --region $region --project $projectId --format json) -join "`n") | ConvertFrom-Json -AsHashtable
-            $container = $observedJob.spec.template.spec.template.spec.containers[0]
-            if ($LASTEXITCODE -ne 0 -or ($container.command -join ',') -ne 'python' -or
-                ($container.args -join ',') -ne 'control_job_main.py') { throw 'Control role entrypoint verification failed.' }
-        }
+        $observedJob = ((& $gcloud run jobs describe $jobName --region $region --project $projectId --format json) -join "`n") | ConvertFrom-Json -AsHashtable
+        $container = $observedJob.spec.template.spec.template.spec.containers[0]
+        if ($LASTEXITCODE -ne 0 -or ($container.command -join ',') -ne 'python' -or
+            ($container.args -join ',') -ne 'control_job_main.py') { throw 'Control role entrypoint verification failed.' }
     }
 } catch {
     $updateError = $_
@@ -196,11 +180,8 @@ if ($null -ne $updateError) {
     $rollbackFailures = @()
     foreach ($jobName in $updatedJobs) {
         $previousImage = [string]$previousImages[$jobName]
-        $restoreEntryArgs = @()
-        if ($SeparatedRuntime) {
-            $previous = $previousEntrypoints[$jobName]
-            $restoreEntryArgs = @("--command=$($previous.command -join ',')", "--args=$($previous.args -join ',')")
-        }
+        $previous = $previousEntrypoints[$jobName]
+        $restoreEntryArgs = @("--command=$($previous.command -join ',')", "--args=$($previous.args -join ',')")
         & $gcloud run jobs update $jobName --region $region --project $projectId --image $previousImage @restoreEntryArgs | Out-Null
         if ($LASTEXITCODE -ne 0) {
             $rollbackFailures += $jobName

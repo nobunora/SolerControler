@@ -483,21 +483,26 @@ def test_slot07_has_no_cross_slot_import_or_call() -> None:
 
 
 def test_deploy_job03_time_ownership_semantics() -> None:
-    source = Path("scripts/deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-    line = next(value for value in source.splitlines() if "run jobs deploy $Job03Name" in value)
-    assert "--task-timeout $nightSchedule.control_timeout_seconds" in line and "--max-retries 3" in line
-    assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in line
+    from app.runtime.night_soc_time_contract import deployment_schedule
+
+    manifest = json.loads(Path("scripts/separated_job_manifest.json").read_text(encoding="utf-8"))
+    job = next(item for item in manifest["jobs"] if item["name"] == "solar-battery-03")
+    assert job["task_timeout_seconds"] == deployment_schedule()["control_timeout_seconds"] and job["max_retries"] == 3
+    assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in {**manifest["common_environment"], **job["environment"]}
+    # 反映側は、一覧の誤編集で保護値が変わった場合に本番を読む前に拒否する。
+    source = Path("scripts/apply_job_manifest_from_env.ps1").read_text(encoding="utf-8")
+    lock = source[source.index("HISTORICAL_FAILURE_LOCK (2026-09-09"):source.index("protected 03 job contract")]
+    assert "$job03.max_retries -ne 3" in lock
+    assert "$job03.task_timeout_seconds -ne $NightSchedule.control_timeout_seconds" in lock
 
 
-def test_control_jobs_use_resolved_immutable_runner_digest() -> None:
-    source = Path("scripts/deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
+def test_control_jobs_use_resolved_immutable_control_digest() -> None:
+    source = Path("scripts/deploy_control_jobs_image_only.ps1").read_text(encoding="utf-8")
 
-    assert "artifacts docker images describe $image" in source
+    assert "artifacts docker images describe $imageTag" in source
     assert "^sha256:[0-9a-f]{64}$" in source
-    assert "$image -replace ':latest$',''" in source
-    for job in ("$Job23Name", "$Job03Name", "$Job07Name"):
-        line = next(value for value in source.splitlines() if f"run jobs deploy {job}" in value)
-        assert "--image $image" in line
+    assert "$jobs = @($Job23Name, $Job03Name, $Job07Name)" in source
+    assert "--image $immutableImage" in source and ":latest" not in source
 
 
 def test_03_platform_retry_waits_five_minutes_and_logs_before_controller(

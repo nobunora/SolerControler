@@ -24,13 +24,13 @@
 | 分離構成の全体反映 | 同wrapperの`-SeparatedRuntime`又は環境設定による分離経路。`auto/full`の既存工程を順に実行 | 同commit/digestのSDK証拠、原本・派生一致、実機read-back/60秒保持/復元、backup、最終verification。個別stage成功を全体成功へ読み替えない |
 | 中断からの再開 | 実行・復元をread-only照合 → 元のcommit/layout/scope/StatePathを保持 → 正式wrapperの`-Resume` | `success`工程と一致するidentity/receiptだけを再利用。未成功工程は完了確認後に正規の再開判定へ渡す |
 
-固定の根拠は2026-10-14の全12工程成功と、その後の画面限定成功である。これらは特定commitの実証であり、将来の変更のgateを免除しない。legacy構成の互換経路は2.0節と各scopeの条件に従い、分離構成の成功証拠を流用しない。
+固定の根拠は2026-10-14の全12工程成功と、その後の画面限定成功である。これらは特定commitの実証であり、将来の変更のgateを免除しない。旧単一image(legacy)構成は2026-12-27に廃止し、反映経路はこの表の分離構成だけである。
 
 ### コマンド生成時点で禁止する操作
 
 | 失敗・誤判定しやすい操作 | 禁止手順 | 使用する代替手順 |
 | --- | --- | --- |
-| layout/buildの混同 | 分離webへ`Dockerfile.dashboard`やlegacy依存を使う、画面限定要求を`full`へ拡大する、既存env/IAMを作り直す | 上記の明示dashboard経路。scope拒否は停止し、承認範囲内の経路を調査する |
+| layout/buildの混同 | 廃止した単一imageのDockerfile・build設定を過去のcommitから戻して使う、画面限定要求を`full`へ拡大する、既存env/IAMを作り直す | 上記の明示dashboard経路。scope拒否は停止し、承認範囲内の経路を調査する |
 | 手組みbuildと引数の崩れ | credential-bearingな`gcloud`の再構築、複雑なfilter/JSON/CLI flagの文字列連結、Windows cmdの引用符へ依存する再実装 | repository wrapperの検証済み引数渡し・build YAMLをそのまま使う。引数/quote変更は関連回帰と全体gateを通す |
 | ログ選択・JSON解析の失敗 | `labels=null`をmapとして参照する、UTC日時の暗黙cast、欠落したfieldを0/false/成功とみなす、filter不一致を通信遅延と決めつけてretryする | 既存のbounded exact-execution receipt選択・safe summaryを使い、schema/任意fieldを確認する。build、SDK、receipt取得/解析を別判定する |
 | 外側timeout後の重複実行 | `running/unknown`のまま新build・新D・新実機往復を起動する | exact executionの終端と復元をread-only確認してから、同StatePathのResume。待機終了だけではCloud失敗と判定しない |
@@ -86,10 +86,44 @@ pwsh -NoProfile -File scripts/production_deployment_gate.ps1 -RunPreRelease
 ### 役割分離版への移行と継続運用
 
 2026-10-07に承認された役割分離版は、計算・制御・画面を用途別にbuildする。
-既存wrapperでは単一runnerを再配布してしまうため、正式入口に`-SeparatedRuntime`を追加した。
-`scripts/deploy_production_from_env.ps1 -SeparatedRuntime -StatePath artifacts/deployment_state/production-<開始時刻>.json`を使う。
-移行後はGit管理外`.env`の`SOLAR_RUNTIME_LAYOUT=separated`で通常入口もこの経路に固定する。
-この移行経路は`auto/full`を受け付ける。明示`dashboard`は画面限定、明示`forecast`は下記の計算限定経路へ進む。それ以外の非制御scopeを指定したときは制御操作へ拡大せず、明示的に拒否する。
+正式入口は`scripts/deploy_production_from_env.ps1 -StatePath artifacts/deployment_state/production-<開始時刻>.json`で、
+Git管理外`.env`の`SOLAR_RUNTIME_LAYOUT=separated`を必須とする。
+旧単一image(legacy)構成と`-AllowLegacyLayout`は2026-12-27に廃止した。`SOLAR_RUNTIME_LAYOUT`が`legacy`・不明な値なら、
+`-SeparatedRuntime`の有無にかかわらず入口は更新前に拒否する。未指定は、`-SeparatedRuntime`を明示したときだけ受け付ける。
+制御Jobの反映・実機probe・手動Driveバックアップも同じ判定を使う。解除は`.env`の修正だけで、残る状態はない。
+`-ValidateOnly`は解決した構成を`Runtime layout:`として表示し、拒否する設定では失敗する。廃止した引数は無視せずエラーにする。
+この経路は`auto/full`を受け付ける。明示`dashboard`は画面限定、明示`forecast`は下記の計算限定経路へ進む。`runner`と`control-readonly`は制御操作へ拡大せず、明示的に拒否する。
+#### Job/Scheduler定義の一覧と読み取り比較
+
+分離構成の全Cloud Run Job・Schedulerの定義(image role、command/args、環境変数、secret参照、memory、cpu、task timeout、最大再試行、cron、time zone、起動先、再試行設定)は
+`scripts/separated_job_manifest.json`にまとめる。project・region・service accountなどの識別子は書かず`.env`に置き、一覧では`${キー名}`で参照する。
+本番との比較は読み取り専用の次の命令で行う。差分は短い名前と設定値だけを表示し、差分があれば終了コード1になる。
+
+```powershell
+pwsh -NoProfile -File scripts/check_job_manifest_from_env.ps1
+```
+
+- 02:00充電Job(`solar-battery-03`)の最大再試行3回は保護値(`HISTORICAL_FAILURE_LOCK`)。差分が出ても一覧側を合わせて下げない。
+- Jobやスケジュールを変える変更では、スクリプトと一覧を同じ変更で直す。反映前は差分が出るのが正しい。
+- 料金単価など環境変数の値を変える場合も、一覧を直してから下の手順で反映する。本番だけを直すと差分として表示される。
+- 本番を直接変える検証(probe)の実行中は、`solar-battery-settings-roundtrip`が一時的に差分になる。
+
+一覧の内容を本番へ反映する命令は次の1つだけにする。imageの切替、Jobの実行、削除は行わない(imageは2節の正式入口が担当する)。
+
+```powershell
+# 1. 差分と計画SHAの表示(本番は変更しない)
+pwsh -NoProfile -File scripts/apply_job_manifest_from_env.ps1 -ValidateOnly
+# 2. 利用者の承認後、同じcommitで実行する
+pwsh -NoProfile -File scripts/apply_job_manifest_from_env.ps1 -ReviewedPlanSha256 <計画SHA>
+```
+
+- 反映するのは`PLAN`と表示した差分だけ。`MANUAL`は理由を表示して触らない(image roleの違い、一覧にない資源、余分な環境変数、
+  `solar-actual-import`と`solar-charge-deadline`の新規作成)。新規作成の後2つは専用の設定スクリプトが担当する。
+- 計画SHAが違う、作業ツリーがcleanでない、07:15〜22:29 JSTの外、対象Jobが実行中のいずれかなら、変更前に終了する。条件が満たされれば再実行できる。
+- 結果は`artifacts/deployment_state/job-manifest-*.json`へ記録し、読み戻した値が一覧と一致したときだけ`success`になる。
+  失敗時は自動で繰り返さない。`-ValidateOnly`で残った差分を確認してから次を判断する。
+- Jobを新規作成した場合は、Schedulerの起動権限(`roles/run.invoker`)も付けて確認する。
+
 `SOLAR_RECOVERY_BACKUP_PATH`には保存済み完全バックアップのローカルパスを指定する。
 保存済み原本との比較が読むのは、2026-10-04〜07の計画原本4件とその目録（`storage/bucket-*-objects.json`）だけである。
 2026-12-26に10月の完全バックアップを削除した際、この4件と目録を内容を変えずに
@@ -178,7 +212,7 @@ bootstrapとhistoryの近日日付は生成時刻が異なり得る。画面の�
 
 `-DeploymentScope dashboard` は dashboard Cloud Run service だけを更新する正式な非制御経路です。このscopeではrunner、23/03/07、02:30 forecast job、Scheduler、KP-NET import、Drive backup、機器settingsを変更しません。
 
-`SOLAR_RUNTIME_LAYOUT=separated` または `-SeparatedRuntime` の場合も、明示`dashboard`は画面限定で受け付けます。`cloudbuild.web.yaml`で既存の`Dockerfile.web`・web依存関係を使用し、現在の画面imageをcacheにしてcommit固定のimageを一度buildします。digestへ解決してserviceのimageだけを更新し、同imageのcreated/ready revision一致とReady=Trueを確認します。既存service account、IAM、env、secretは保持し、従来のdashboard環境変数再構築を通しません。分離構成の`auto/full`は従来の完全経路を維持し、`runner/control-readonly`は引き続き拒否します。通常の事前gate、状態記録、browser/API受入、非制御scopeの機器試験非該当条件は省略しません。
+`cloudbuild.web.yaml`で`Dockerfile.web`・web依存関係を使用し、現在の画面imageをcacheにしてcommit固定のimageを一度buildします。digestへ解決してserviceのimageだけを更新し、同imageのcreated/ready revision一致とReady=Trueを確認します。既存service account、IAM、env、secretは保持し、環境変数を再構築しません。通常の事前gate、状態記録、browser/API受入、非制御scopeの機器試験非該当条件は省略しません。
 
 ```powershell
 pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
@@ -187,54 +221,45 @@ pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
   -StatePath artifacts/deployment_state/production-<開始時刻>.json
 ```
 
-`-DeploymentScope forecast` は共有runner imageを1回buildし、`solar-forecast-daily`だけを新しいimageへ更新する正式な非制御経路です。23/03/07 Job revision、settings-roundtrip Job revision、dashboard、forecast Scheduler、KP-NET import、Drive backup、機器settingsを更新しません。下位のcanonical deploy scriptが既存23/03/07 Scheduler定義を再assertする場合があるため、forecast-onlyの合格判定ではdeploy前後のschedule/time-zone/targetをread-only比較し、**実効変更が0**であることを必須とします。
+`-DeploymentScope forecast` は計算用imageを1回buildし、`solar-forecast-daily`だけを新しいimageへ更新する正式な非制御経路です。23/03/07 Job revision、dashboard、Scheduler、KP-NET import、Drive backup、機器settingsを更新しません。合格判定ではdeploy前後の23/03/07 Schedulerのschedule/time-zone/targetをread-only比較し、**実効変更が0**であることを必須とします。
 
 ```powershell
 pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
   -DeploymentScope forecast `
   -SkipPreRelease `
+  -AdapterProofFixturePath <固定commitのfixture> `
   -StatePath artifacts/deployment_state/production-<開始時刻>.json
 ```
 
-この`forecast` scopeは明示指定専用です。`auto`が`app/`差分をrunner/fullと判定した場合でも、レビューで変更がforecast-only ownerに限定され、23/03/07を更新しないことが証明できる場合にのみ使用します。
+この`forecast` scopeは明示指定専用です。`auto`は全体反映なので、レビューで変更がforecast-only ownerに限定され、23/03/07を更新しないことが証明できる場合にのみ使用します。
 
-分離構成では同じ正式入口の明示`forecast`を`deploy_separated_forecast_from_env.ps1`へ渡す。最終merged commitの全必須preflight成功と、そのcommitに固定した`AdapterProofFixturePath`、明示`StatePath`を要求する。`cloudbuild.planner.yaml`で`Dockerfile.planner`だけを一度buildし、固定digestの既存SDK proofを成功・cleanup・専用検証Job復元まで確認してから、`solar-forecast-daily`のimageと既存の`PLAN_SOURCE_REVISION`/`PLAN_IMAGE_DIGEST`だけを更新する。23/03/07、backup、Scheduler、web、IAM、secret、計算条件は変更しない。SDK proofは専用settings-roundtrip Jobのテストcommandを一時更新・復元するため、そのJobのrevisionは変わり得るが設定specの前後一致を必須とする。機器SETは実行しない。通常制御Jobのrevisionは維持する。画像buildとSDK proofを別stageで記録し、SDK失敗を理由に成功済みimageを再buildしない。running/unknownからのblind Resumeは禁止する。
+正式入口は明示`forecast`を`deploy_separated_forecast_from_env.ps1`へ渡す。最終merged commitの全必須preflight成功と、そのcommitに固定した`AdapterProofFixturePath`、明示`StatePath`を要求する。`cloudbuild.planner.yaml`で`Dockerfile.planner`だけを一度buildし、固定digestの既存SDK proofを成功・cleanup・専用検証Job復元まで確認してから、`solar-forecast-daily`のimageと既存の`PLAN_SOURCE_REVISION`/`PLAN_IMAGE_DIGEST`だけを更新する。23/03/07、backup、Scheduler、web、IAM、secret、計算条件は変更しない。SDK proofは専用settings-roundtrip Jobのテストcommandを一時更新・復元するため、そのJobのrevisionは変わり得るが設定specの前後一致を必須とする。機器SETは実行しない。通常制御Jobのrevisionは維持する。画像buildとSDK proofを別stageで記録し、SDK失敗を理由に成功済みimageを再buildしない。running/unknownからのblind Resumeは禁止する。
 
 計算側と画面の共通表示ロジックを修正した場合は、同じcommitで明示`forecast`と明示`dashboard`を別StatePathで実行する。計算Job実行・表示データ再生成は既存`run_cloud_job_from_env.ps1 -Slot forecast -ExecutionReceiptPath ...`で終端と失敗task 0まで確認する。bootstrapに加え、既存のbounded `/api/dashboard?end_date=...&window_days=...`で請求境界を検証する。機器試験や通常制御Jobの手動実行を追加しない。
 
 `dashboard`と`forecast`はいずれもdeployed control ownerを変更しないため、実機settings round-tripは実行せず、stateの `settings_roundtrip.status` を `skipped_not_applicable` として記録します。これは手動skipではなく、非制御scopeで制御系を触らないための標準契約です。`skipped_manual`、`running`、`failed` をこれと同一視しません。
 
-この例外は`dashboard`と`forecast`に限ります。`runner`または`full` scopeでは、以下のsettings round-tripを従来どおり必須とし、省略・warning化・任意化しません。
+この例外は`dashboard`と`forecast`に限ります。制御imageを更新する`runner`または`full` scopeでは(`runner`は現在の入口が拒否します)、以下のsettings round-tripを従来どおり必須とし、省略・warning化・任意化しません。
 
 runner/full本番デプロイ後は、設定テストを必ず実行します。この工程はSchedulerを持たない専用Cloud Run Jobで、実機が受け付ける最大`SocChargeMode`である**50%**と強制充電モードを設定し、read-backで強制充電の設定を確認します。保持時間は**60秒固定**で、その後デプロイ直前のcontrolled settings全項目へ復元してread-backします。計画SOCが50%を超えても、これは機器設定の離散値であり、03時ジョブが連続値の計画SOC到達で待機へ切り替えます。強制充電設定、変更、または復元のいずれかが失敗した場合は、復元後に工程を失敗として停止します。
 
-`-DeploymentScope auto`（既定）は、最後に成功した本番コミットとの差分からrunnerだけ、dashboardだけ、両方、または対象なしを判定します。forecast-onlyは安全性のため自動推定せず明示指定します。runner/control Cloud Runを更新する`runner`/`full`ではsettings round-tripを必須とし、`dashboard`/`forecast`では上記の非制御契約に従って`skipped_not_applicable`とします。
+`-DeploymentScope auto`（既定）は`full`と同じ全体反映です。変更ファイルからのscopeの自動推定は廃止しました。画面限定・計算限定は明示指定します。全体反映ではcontrol工程の必須live probeがsettings round-tripを行い、`dashboard`/`forecast`では上記の非制御契約に従って`skipped_not_applicable`とします。
 
 実測から、事前ゲートの待機上限は**5分**、完全デプロイの待機上限は**25分**とします。外側の短い対話タイムアウトで本番工程を終了させず、状態ファイルを監視して完了または失敗を確認します。
 
-### 2.1 短縮経路（検証を維持する場合）
+### 2.1 buildの再利用とDryRun
 
-通常のrunner/full経路ではジョブ更新中にも07時ジョブのDryRunを実行します。デプロイ後の公式DryRunを別途実施する場合は、次のオプションで重複実行を避けられます。
+全体反映のwrapperは`smoke`工程で公式07時DryRunを1回だけ実行し、Cloud Run executionの4条件を確認します。DryRunを省略する引数はありません。dashboard/forecastの非制御scopeでは07 DryRunを新規実行しません。
 
-```powershell
-pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
-  -SkipInlineSmokeTest `
-  -StatePath artifacts/deployment_state/production-<開始時刻>.json
-pwsh -NoProfile -File scripts/run_cloud_job_from_env.ps1 -Slot 07 -DryRun
-```
-
-`-SkipInlineSmokeTest` は検証を省略する指定ではなく、runner/fullのデプロイ工程内の重複待機を省略する指定です。runner/fullの合格判定には、必ず後段の公式DryRunとCloud Run executionの4条件確認を使用します。dashboard/forecastの非制御scopeでは07 DryRunを新規実行しません。
-
-runner／dashboardのCloud Buildは直前のArtifact Registryイメージをキャッシュ候補として再利用し、用途別のignoreファイルで不要なテスト・文書・生成物を送信しません。依存関係を変更した場合はキャッシュ効果が下がるため、通常より長くなることがあります。
+3役割のCloud Buildは稼働中のimageをキャッシュ候補として再利用し、`.gcloudignore-separated`で不要なテスト・文書・生成物を送信しません。依存関係を変更した場合はキャッシュ効果が下がるため、通常より長くなることがあります。
 
 ### 2.2 失敗・手戻りを減らす実行規約
 
 - 本番へ送る内容は、ゲート実行前に一つのcommitへ固定する。未commit差分のままビルドしない。
 - 同一commitでrunnerを複数回ビルドしない。公式ラッパーのキャッシュ利用ビルドを一度だけ行い、外側の待機が切れた場合はCloud Buildの終端状態を確認してから、同じ状態ファイルで再開する。
-- `-SkipInlineSmokeTest` は、runner/fullで直後に公式07時DryRunを実行する場合だけ使う。設定往復テストと07時DryRunの双方のCloud Run終端条件を確認するまで合格にしない。
 - 設定往復テストはrunner/fullで専用Jobだけから明示実行する。Schedulerを追加せず、Cloud Runの再試行は0回とし、失敗時に同じ設定変更を自動で重ねない。
 - dashboard-onlyではsettings round-tripを起動せず、`skipped_not_applicable`をstateに残し、23/03/07・02:30・Scheduler・機器settingsが変更されていないことをread-onlyで確認する。
-- forecast-onlyではsettings round-tripを起動せず、23/03/07 Job revisionが不変、23/03/07 Schedulerの実効設定が前後一致することをread-onlyで確認する。legacyでは専用検証Job revisionも不変。分離構成の必須SDK proofでは専用検証Jobの設定spec復元を確認する。
+- forecast-onlyではsettings round-tripを起動せず、23/03/07 Job revisionが不変、23/03/07 Schedulerの実効設定が前後一致することをread-onlyで確認する。必須SDK proofでは専用検証Jobの設定spec復元を確認する。
 - `failed`または`running`の工程を手動で成功へ書き換えない。実機設定が復元済みであることをログから確認した後にのみ、同じ状態ファイルの`-Resume`で未成功工程を再実行する。
 
 ### 明示承認された充電・停止・復元の追加受入試験
@@ -349,9 +374,25 @@ pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
 
 `WORKING/QUEUED`又は非終端のexecutionがある間は再開せず、監視を続けます。Cloud側だけで成功を確認した未記録工程も、stateを手動成功化したりblindに再実行したりしません。既存の正規復旧・照合手順で解消できない場合はその境界で停止し、最小修正をレビュー・検証します。
 
-`-SkipJobBuild`、`-SkipDashboardBuild`、`-SkipJobDeploy`、`-SkipJob23Deploy`、`-SkipJob03Deploy`、`-SkipJob07Deploy`、`-SkipKpNetImport`、`-SkipDriveBackup`を手動で組み合わせる旧例は使用禁止です。これらの既存flagを通常再開の入口にしません。wrapper内部のscope選択・success判定は維持します。
+build・Job・取込み・バックアップの工程を手動で省く引数は2026-12-27に廃止しました。工程の再利用は`-Resume`のsuccess判定だけで行います。
 
 ## 4. 本番反映の合格条件
+
+### 6本のSchedulerの起動権限の確認と修復
+
+6本の予定について、呼び出し先のジョブ、呼び出しに使うサービスアカウント、ジョブ単位の権限をまとめて確認する。
+既定と `-ValidateOnly` は読み取りだけである。`-Repair` は欠けている権限をそのジョブにだけ付け、読み直して確かめ、
+結果を `artifacts/deployment_state/scheduler-access-<時刻>.json` に残す(本番の変更なので利用者の承認を得てから行う)。
+呼び出し先やサービスアカウントが想定と違う予定には、権限を付けない。
+
+```powershell
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -Repair
+```
+
+06:45の予定 `solar-charge-deadline` は上書き指定を付けて03ジョブを起動するため、必要な権限は
+`roles/run.jobsExecutorWithOverrides` である。ほかの5本は `roles/run.invoker` を確認する。
+予測には下記の個別スクリプトもある。
 
 ### 予測Schedulerの認可修復
 
@@ -371,17 +412,31 @@ failed task 0を確認する。この修復は23/03/07 Job、機器settings、co
 ### DriveバックアップSchedulerの認可修復
 
 01:10のDriveバックアップSchedulerが権限エラー(状態コード7)で失敗し、Jobの実行が1件も作られない場合は、
-Scheduler用service accountの`roles/run.invoker`欠損を疑う。本番ラッパーは権限設定を行わない(`SkipIamSetup`)ため、
-Jobを作り直した後は権限が付かない。2026-12-26にこの状態(定時実行が権限エラーで失敗し、Jobの実行が1件も残っていない)を確認し、権限を付与した。
-検証と修復には次の専用ラッパーだけを使用する。
+Scheduler用service accountの`roles/run.invoker`欠損を疑う。本番ラッパーは権限設定を行わないため、
+別の方法でJobを作り直した後は権限が付かない(2節の一覧の反映で新規作成した場合は付く)。2026-12-26にこの状態(定時実行が権限エラーで失敗し、Jobの実行が1件も残っていない)を確認し、権限を付与した。
+検証と修復には、上記の6本まとめての確認スクリプトを使用する。
 
 ```powershell
-pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1 -ValidateOnly
-pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -Repair
 ```
 
-Schedulerの呼び出し先がDriveバックアップJobでない場合は、権限を付けずに終了する。
-この修復は23/03/07 Job、予測Job、機器settings、control collectionを変更しない。
+Schedulerの呼び出し先がDriveバックアップJobでない場合は、権限を付けない。
+`-Repair`は6本のうち欠けている権限をすべて付けるため、先に`-ValidateOnly`の結果で対象を確認する。
+ジョブの定義、機器settings、control collectionは変更しない。
+
+### 失敗のメール通知の設定
+
+Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
+宛先は `.env` の `ALERT_NOTIFICATION_EMAIL` で指定する。設定は本番の変更なので、利用者の承認を得てから行う。
+
+```powershell
+pwsh -NoProfile -File scripts/setup_failure_alerts_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/setup_failure_alerts_from_env.ps1
+```
+
+再実行すると同じ名前の通知先とポリシーを更新する(増えない)。ジョブや予定の名前を増やした場合は、
+スクリプトの一覧に足して再実行する。反応の内容は[トラブル別の反応一覧](TROUBLE_RESPONSE_JA.md)の8章を参照する。
 
 ### runner / full
 
@@ -410,8 +465,8 @@ pwsh -NoProfile -File scripts/run_cloud_job_from_env.ps1 -Slot 07 -DryRun
 
 - stateの `jobs.status=success`
 - stateの `settings_roundtrip.status=skipped_not_applicable`
-- `solar-forecast-daily`だけが今回buildしたrunner imageへ更新されている
-- 23/03/07 Job revisionがdeploy前後で不変。settings-roundtrip Jobはlegacyではrevision不変、分離構成のSDK proofでは設定specの復元一致
+- `solar-forecast-daily`だけが今回buildした計算用imageへ更新されている
+- 23/03/07 Job revisionがdeploy前後で不変。settings-roundtrip JobはSDK proof後の設定specの復元一致
 - forecast Schedulerを明示skipした場合、そのschedule/time-zone/targetが不変
 - 23/03/07 Schedulerはdeploy前後のschedule/time-zone/targetが一致し、実効変更0
 - 機器settings/device stateを変更していない

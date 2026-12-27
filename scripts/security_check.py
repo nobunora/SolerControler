@@ -104,6 +104,25 @@ def _check_sensitive_env_values(
                 )
 
 
+def _check_deploy_credentials(root: Path, failures: list[str]) -> None:
+    """認証情報がSecret Managerの参照だけで渡り、平文の環境変数に入らないことを確認する。"""
+    monitor_keys = ("KP_MONITOR_USERNAME", "KP_MONITOR_PASSWORD")
+    credential_keys = (*monitor_keys, "KP_SOC_API_CREDENTIALS_JSON", "PGPASSWORD")
+    manifest = json.loads((root / "scripts" / "separated_job_manifest.json").read_text(encoding="utf-8"))
+    plain_environments = [manifest["common_environment"], *(job.get("environment", {}) for job in manifest["jobs"])]
+    for key in credential_keys:
+        if any(key in environment for environment in plain_environments):
+            failures.append(f"job manifest passes {key} as a plain environment variable")
+    for key in monitor_keys:
+        if key not in manifest["secret_environment"]:
+            failures.append(f"job manifest must take {key} from Secret Manager (secret_environment)")
+    for path in sorted((root / "scripts").glob("*.ps1")):
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            if ("--set-env-vars" in line or "--update-env-vars" in line) and any(f"{key}=" in line for key in credential_keys):
+                failures.append(f"{path.name} appears to pass credentials via env vars")
+                break
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     failures: list[str] = []
@@ -124,15 +143,7 @@ def main() -> int:
     if use_har in {"1", "true", "yes", "on"}:
         warnings.append("KP_USE_HAR_CREDENTIALS=true (disable for production if possible)")
 
-    deploy_script = (root / "scripts" / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8")
-    for line in deploy_script.splitlines():
-        if "--set-env-vars" in line and (
-            "KP_MONITOR_PASSWORD=" in line or "KP_MONITOR_USERNAME=" in line
-        ):
-            failures.append("deploy script appears to pass monitor credentials via env vars")
-            break
-    if "--set-secrets" not in deploy_script:
-        failures.append("deploy script must use Secret Manager via --set-secrets")
+    _check_deploy_credentials(root, failures)
 
     if warnings:
         for line in warnings:

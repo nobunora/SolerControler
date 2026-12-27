@@ -53,7 +53,7 @@ FAIL_SAFE_STANDBY_UNCONFIRMED_STATE: Final[str] = "STANDBY_UNCONFIRMED"
 # minutes before it can enter the existing 03 controller.  Do not add retries
 # inside the controller: its 06:45/06:50/06:55 ownership fences remain the
 # sole authority for device I/O, and a late retry must fail before a new write.
-# scripts/deploy_gcp_jobs.ps1 must remain equal to this value.  Guarded by
+# scripts/separated_job_manifest.json must remain equal to this value.  Guarded by
 # test_night_soc_protected_contract.py and test_production_deploy_scripts.py.
 SLOT03_CLOUD_RUN_MAX_RETRIES: Final[int] = 3
 SLOT03_PLATFORM_RETRY_DELAY_SECONDS: Final[int] = 300

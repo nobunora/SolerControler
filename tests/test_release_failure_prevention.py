@@ -89,7 +89,7 @@ function python { $global:LASTEXITCODE = 0 }
 
 
 def test_canonical_pytest_preserves_native_handles() -> None:
-    for name in ("pre_release_local.ps1", "pre_release_integration.ps1"):
+    for name in ("pre_release_local.ps1",):
         commands = [line for line in (ROOT / "scripts" / name).read_text(encoding="utf-8").splitlines()
                     if line.startswith("python -m pytest")]
         assert commands

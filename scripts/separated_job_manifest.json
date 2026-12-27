@@ -1,0 +1,440 @@
+{
+  "schema_version": 2,
+  "layout": "separated",
+  "common_environment": {
+    "TIMEZONE": "Asia/Tokyo",
+    "DRY_RUN": "false",
+    "ARTIFACTS_DIR": "artifacts",
+    "KP_BASE_URL": "https://ctrl.kp-net.com/settingcontrol",
+    "KP_USE_HAR_CREDENTIALS": "false",
+    "KP_WORKFLOW_MODE": "settings",
+    "KP_SETTINGS_SEQUENCE": "forced-only",
+    "KP_FORCE_SETTINGS_PROFILE": "auto",
+    "KP_DYNAMIC_FORCED_PROFILE": "true",
+    "KP_DYNAMIC_MODE_SWITCH_BY_TIME": "true",
+    "KP_OPERATION_CONDITIONS_PATH": "config/operation_conditions.json",
+    "KP_NIGHT_PLAN_PATH": "artifacts/night_charge_plan.json",
+    "KP_DEFAULT_CHARGE_POWER_KW": "4.0",
+    "KP_GREEN_MODE_MAX_CHARGE_PERCENT": "50",
+    "KP_NIGHT_CHARGE_WINDOW_START": "23:00",
+    "KP_NIGHT_CHARGE_WINDOW_END": "07:00",
+    "KP_DAY_DISCHARGE_WINDOW_START": "07:00",
+    "KP_DAY_DISCHARGE_WINDOW_END": "23:00",
+    "KP_DOWNLOAD_LATEST_MONTH": "true",
+    "KP_TIMEOUT_SEC": "60",
+    "FORECAST_LATITUDE": "35.67452",
+    "FORECAST_LONGITUDE": "139.48216",
+    "PV_ARRAY_FORECAST_ENABLED": "true",
+    "PV_ARRAY_CONFIG_PATH": "config/pv_arrays.json",
+    "PV_ARRAY_CALIBRATION_LOOKBACK_DAYS": "45",
+    "PV_ARRAY_CALIBRATION_MIN_DAYS": "3",
+    "PV_ARRAY_CALIBRATION_MIN_FACTOR": "0.2",
+    "PV_ARRAY_CALIBRATION_MAX_FACTOR": "5.0",
+    "PV_ARRAY_WEATHER_CALIBRATION_ENABLED": "true",
+    "PV_ARRAY_WEATHER_CALIBRATION_MIN_DAYS": "2",
+    "PV_ARRAY_WEATHER_ADJUSTMENT_MIN_RATIO": "0.7",
+    "PV_ARRAY_WEATHER_ADJUSTMENT_MAX_RATIO": "1.3",
+    "PV_ARRAY_WEATHER_REGRESSION_ENABLED": "true",
+    "PV_ARRAY_WEATHER_REGRESSION_MIN_DAYS": "7",
+    "PV_ARRAY_WEATHER_REGRESSION_BLEND": "0.1",
+    "PV_ARRAY_WEATHER_REGRESSION_RIDGE": "0.01",
+    "HOURLY_WEATHER_PV_SHAPE_ENABLED": "true",
+    "HOURLY_WEATHER_PV_SHAPE_BLEND": "0.75",
+    "HOURLY_WEATHER_RAIN_PROBABILITY_THRESHOLD": "70",
+    "HOURLY_WEATHER_RAIN_MM_THRESHOLD": "0.1",
+    "HOURLY_WEATHER_LOW_SHORTWAVE_W_M2": "120",
+    "PHYSICAL_PV_FORECAST_ENABLED": "true",
+    "PHYSICAL_PV_ROOF_PITCH_DEG": "21.8014",
+    "PHYSICAL_PV_RADIATION_SCALE": "0",
+    "PHYSICAL_PV_PANEL_WEIGHT_EAST": "1.0",
+    "PHYSICAL_PV_PANEL_WEIGHT_SOUTH": "1.0",
+    "PHYSICAL_PV_PANEL_WEIGHT_WEST": "1.0",
+    "PHYSICAL_PV_MIN_SHORTWAVE_HOURS": "4",
+    "PHYSICAL_PV_GLOBAL_MIN_DAYS": "5",
+    "PHYSICAL_PV_DAYPART_MIN_SAMPLES": "20",
+    "PHYSICAL_PV_BIN_MIN_SAMPLES": "30",
+    "PHYSICAL_PV_SCALE_MIN": "0.5",
+    "PHYSICAL_PV_SCALE_MAX": "1.8",
+    "PHYSICAL_PV_MAX_SHORTWAVE_RATIO": "1.2",
+    "PHYSICAL_PV_RETIRE_EXISTING_MIN_DAYS": "21",
+    "DAYTIME_SOC_COST_OPTIMIZATION_ENABLED": "true",
+    "SOC_COST_SELL_VALUE_RATIO": "0.75",
+    "SOC_COST_DAY_BUY_PENALTY_FACTOR": "1.0",
+    "SOC_COST_OPT_STEP_PERCENT": "1.0",
+    "SOC_COST_RESPECT_MORNING_HEADROOM_CAP": "true",
+    "SOC_OBJECTIVE_MODE": "tiered_expected_net_cost",
+    "SOC_TIERED_DAY_BUY_COST_ENABLED": "true",
+    "SOC_EXPORT_CONTRACT_STATUS": "inactive",
+    "SOC_EXPORT_VALUE_MODE": "neutral",
+    "SOC_EXPORT_PENALTY_YEN_PER_KWH": "",
+    "SOC_SELL_REVENUE_YEN_PER_KWH": "0",
+    "SOC_MONTHLY_TARIFF_PROJECTION_ENABLED": "true",
+    "SOC_MONTHLY_TIER_LANDING_ENABLED": "false",
+    "SOC_MONTHLY_TIER_CLOSE_DAY": "14",
+    "SOC_TIER1_UNDERUSE_PENALTY_YEN_PER_KWH": "0",
+    "SOC_TIER1_CROSSING_PENALTY_YEN_PER_KWH": "0",
+    "SOC_TIER2_EXTRA_PENALTY_YEN_PER_KWH": "0",
+    "SOC_TIER3_EXTRA_PENALTY_YEN_PER_KWH": "0",
+    "DAYTIME_NET_SURPLUS_HEADROOM_GUARD_ENABLED": "true",
+    "DAYTIME_NET_SURPLUS_HEADROOM_MIN_KWH": "1.0",
+    "DAYTIME_NET_SURPLUS_HEADROOM_RATIO": "0.65",
+    "DAYTIME_NET_SURPLUS_HEADROOM_MAX_KWH": "6.0",
+    "DAYTIME_NET_SURPLUS_HEADROOM_MIN_SOLAR_SHARE": "0.55",
+    "DAYTIME_NET_SURPLUS_HEADROOM_RAIN_RELAX_HOURS": "7",
+    "DAYTIME_NET_SURPLUS_HEADROOM_LOW_SHORTWAVE_RELAX_HOURS": "5",
+    "PV_FORECAST_ERROR_MIN_SAMPLE_DAYS": "5",
+    "PV_FORECAST_ERROR_RATIO_MEAN": "1.0",
+    "PV_FORECAST_ERROR_RATIO_STD": "0.30",
+    "SOC_COST_WEATHER_UPSIDE_SCENARIO_ENABLED": "false",
+    "SOC_COST_PAIRED_SCENARIOS_ENABLED": "true",
+    "PV_CHARGE_OPPORTUNITY_FLOOR_RATIO": "0.30",
+    "PV_CHARGE_OPPORTUNITY_FLOOR_MIN_PV_KWH": "3.0",
+    "DAYTIME_PV_HEADROOM_CAP_ENABLED": "true",
+    "DAYTIME_PV_HEADROOM_CAP_MIN_KWH": "0.5",
+    "NIGHT_RESERVE_SOC_PERCENT": "0",
+    "WEATHER_ARCHIVE_CHUNK_DAYS": "14",
+    "WEATHER_ARCHIVE_TOTAL_BUDGET_SECONDS": "60",
+    "EVENING_LOAD_TEMPERATURE_MIN_EFFECTIVE_SAMPLES": "5",
+    "LOAD_TEMPERATURE_HIGH_FLOOR_ENABLED": "true",
+    "LOAD_TEMPERATURE_HIGH_CDH28_THRESHOLD": "10",
+    "LOAD_TEMPERATURE_HIGH_MAX_C": "32",
+    "LOAD_COMFORT_MODEL_ENABLED": "true",
+    "LOAD_COMFORT_MODEL_MIN_SAMPLES": "336",
+    "CONSUMPTION_MODEL_MIN_TRAINING_DAYS": "45",
+    "CONSUMPTION_MODEL_FALLBACK_WINDOW_DAYS": "14",
+    "OCCUPANCY_SCHEDULE_ENABLED": "true",
+    "OCCUPANCY_SCHEDULE_TIMEOUT_SECONDS": "15",
+    "OCCUPANCY_SCHEDULE_TAB": "occupancy_schedule",
+    "OCCUPANCY_AWAY_DEFAULT_FACTOR": "0.25",
+    "BATTERY_CYCLE_COUNT": "0",
+    "KP_ENFORCE_HTTPS": "true",
+    "KP_ALLOWED_HOSTS": "ctrl.kp-net.com",
+    "DATA_BACKEND": "firestore",
+    "DATA_DB_PATH": "artifacts/solar_monitor.db",
+    "DATA_DB_SYNC_ENABLED": "false",
+    "DATA_DB_WRITE_ONLY_23": "false",
+    "DATA_WEEKLY_BACKUP_ENABLED": "true",
+    "DATA_WEEKLY_BACKUP_WEEKDAY": "5",
+    "DATA_WEEKLY_BACKUP_DIR": "artifacts/backups/weekly",
+    "NIGHT_PLAN_ARCHIVE_GCS_PREFIX": "${NIGHT_PLAN_ARCHIVE_GCS_PREFIX}",
+    "DASHBOARD_SNAPSHOT_GCS_PREFIX": "${NIGHT_PLAN_ARCHIVE_GCS_PREFIX}/dashboard_snapshots",
+    "NIGHT_PLAN_FIRESTORE_INLINE_DETAIL_DAYS": "0",
+    "DAY_RATE_YEN_PER_KWH": "31",
+    "COST_TARIFF_MODE": "night8_tiered",
+    "NIGHT8_DAY_START_HHMM": "07:00",
+    "NIGHT8_DAY_END_HHMM": "23:00",
+    "NIGHT8_DAY_TIER1_UPPER_KWH": "90",
+    "NIGHT8_DAY_TIER2_UPPER_KWH": "230",
+    "NIGHT23_SETTINGS_PROFILE": "standby",
+    "NIGHT_SOC_READBACK_REQUIRED": "true",
+    "SHEETS_EXPORT_ENABLED": "true",
+    "SHEETS_EXPORT_SLOT_ONLY": "03",
+    "SHEETS_EXPORT_TIMEZONE": "Asia/Tokyo",
+    "SHEETS_SPREADSHEET_ID": "${SHEETS_SPREADSHEET_ID}",
+    "SHEETS_SPREADSHEET_TITLE": "SolarController Backup",
+    "SHEETS_SHARE_EMAIL": "${SHEETS_SHARE_EMAIL}",
+    "DRIVE_BACKUP_FOLDER_ID": "${DRIVE_BACKUP_FOLDER_ID}",
+    "DRIVE_BACKUP_MODE": "data",
+    "DRIVE_BACKUP_DEVICE_READBACK": "true",
+    "FIRESTORE_PROJECT_ID": "${FIRESTORE_PROJECT_ID}",
+    "FIRESTORE_DATABASE_ID": "${FIRESTORE_DATABASE_ID}",
+    "SOC_COST_DAY_BUY_RATE_YEN_PER_KWH": "39.10",
+    "SOC_COST_NIGHT_RATE_YEN_PER_KWH": "28.85",
+    "NIGHT8_DAY_RATE_TIER1_YEN": "31.80",
+    "NIGHT8_DAY_RATE_TIER2_YEN": "39.10",
+    "NIGHT8_DAY_RATE_TIER3_YEN": "43.62",
+    "NIGHT8_NIGHT_RATE_YEN": "28.85"
+  },
+  "secret_environment": {
+    "KP_MONITOR_USERNAME": "KP_MONITOR_USERNAME_SECRET",
+    "KP_MONITOR_PASSWORD": "KP_MONITOR_PASSWORD_SECRET"
+  },
+  "release_managed_environment": [
+    "PLAN_SOURCE_REVISION",
+    "PLAN_IMAGE_DIGEST",
+    "ACTUAL_IMPORT_SOURCE_REVISION"
+  ],
+  "jobs": [
+    {
+      "name": "solar-battery-23",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 1800,
+      "max_retries": 1,
+      "task_count": 1,
+      "defined_by": "this manifest (limits), deploy_control_jobs_image_only.ps1 (image/entrypoint)",
+      "environment": {
+        "CLOUD_JOB_SLOT": "23",
+        "SHEETS_EXPORT_ENABLED": "false"
+      }
+    },
+    {
+      "name": "solar-battery-03",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 17700,
+      "max_retries": 3,
+      "task_count": 1,
+      "defined_by": "this manifest (limits), deploy_separated_runtime.ps1 (timeout), night_soc_time_contract.py",
+      "protected_values": {
+        "max_retries": "HISTORICAL_FAILURE_LOCK (2026-09-09 user-authorized retry replacement; replaces the 2026-08-29 no-platform-retry rule): permit three Cloud Run retries."
+      },
+      "environment": {
+        "CLOUD_JOB_SLOT": "03",
+        "ADJUST03_REGENERATE_PLAN": "true",
+        "ADJUST03_SUN_EPSILON_H": "0.05",
+        "ADJUST03_TEMP_EPSILON_C": "0.2",
+        "ADJUST03_SOC_EPSILON_PERCENT": "1.0",
+        "ADJUST03_KWH_EPSILON": "0.2",
+        "ADJUST03_MIN_TARGET_SOC_PERCENT": "0",
+        "ADJUST03_FORCE_CHARGE_RATE_FALLBACK_PERCENT_PER_HOUR": "40",
+        "ADJUST03_FORCE_CHARGE_RATE_MIN_PERCENT_PER_HOUR": "25",
+        "ADJUST03_FORCE_CHARGE_RATE_MAX_PERCENT_PER_HOUR": "50",
+        "ADJUST03_FORCE_MONITOR_POLL_SECONDS": "180",
+        "ADJUST03_FORCE_STOP_SOC_MARGIN_PERCENT": "1.0",
+        "ADJUST03_COMPLETION_CONFIRM_BEFORE_MINUTES": "5",
+        "ADJUST03_POST_CHARGE_HOLD_PROFILE": "standby"
+      },
+      "secret_environment": {
+        "KP_SOC_API_CREDENTIALS_JSON": "KP_SOC_API_CREDENTIALS_SECRET"
+      },
+      "externally_managed_environment": [
+        "CHARGE_RESUME_*"
+      ]
+    },
+    {
+      "name": "solar-battery-07",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 1800,
+      "max_retries": 1,
+      "task_count": 1,
+      "defined_by": "this manifest (limits), deploy_control_jobs_image_only.ps1 (image/entrypoint)",
+      "environment": {
+        "CLOUD_JOB_SLOT": "07"
+      }
+    },
+    {
+      "name": "solar-battery-settings-roundtrip",
+      "image_role": "control",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "control_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 900,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "run_control_postdeploy_live_probe.ps1",
+      "environment": {
+        "CLOUD_JOB_SLOT": "settings-roundtrip",
+        "DRY_RUN": "false"
+      },
+      "secret_environment": {
+        "KP_SOC_API_CREDENTIALS_JSON": "KP_SOC_API_CREDENTIALS_SECRET"
+      },
+      "externally_managed_environment": [
+        "SETTINGS_ROUNDTRIP_TARGET_SOC",
+        "KP_NET_UNKNOWN_EXIT_ZERO",
+        "LIVE_PROBE_OUT_OF_WINDOW_AUTHORIZED",
+        "EXTENDED_CONTROL_*"
+      ],
+      "protected_values": {
+        "max_retries": "HISTORICAL_FAILURE_LOCK (ee84e43, bf48f42, 5e46ff8): the live settings probe is explicit, non-scheduled, and must never be retried automatically."
+      }
+    },
+    {
+      "name": "solar-forecast-daily",
+      "image_role": "planner",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "planner_job_main.py"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 900,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "deploy_separated_runtime.ps1, deploy_separated_forecast_from_env.ps1",
+      "environment": {
+        "KP_CSV_PLOT_ENABLED": "false"
+      }
+    },
+    {
+      "name": "solar-drive-backup",
+      "image_role": "planner",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "scripts/backup_drive.py",
+        "--mode",
+        "data"
+      ],
+      "memory": "2Gi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 1800,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "this manifest (limits/args), deploy_separated_runtime.ps1 (image)"
+    },
+    {
+      "name": "solar-actual-import",
+      "image_role": "planner",
+      "command": [
+        "python"
+      ],
+      "args": [
+        "-m",
+        "app.operations.actual_import"
+      ],
+      "memory": "512Mi",
+      "cpu": "1000m",
+      "task_timeout_seconds": 600,
+      "max_retries": 0,
+      "task_count": 1,
+      "defined_by": "configure_dashboard_actual_import.ps1",
+      "environment": {
+        "KP_CSV_PLOT_ENABLED": "false"
+      },
+      "created_by": "configure_dashboard_actual_import.ps1"
+    }
+  ],
+  "schedulers": [
+    {
+      "name": "solar-battery-run-23",
+      "schedule": "0 23 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-23",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "this manifest"
+    },
+    {
+      "name": "solar-drive-backup-daily",
+      "schedule": "10 1 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-drive-backup",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "this manifest"
+    },
+    {
+      "name": "solar-forecast-daily-0230",
+      "schedule": "30 1 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-forecast-daily",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "night_soc_time_contract.py, deploy_separated_runtime.ps1"
+    },
+    {
+      "name": "solar-battery-run-03",
+      "schedule": "0 2 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-03",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "night_soc_time_contract.py, deploy_separated_runtime.ps1"
+    },
+    {
+      "name": "solar-charge-deadline",
+      "schedule": "45 6 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-03",
+      "http_method": "POST",
+      "has_body": true,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "configure_charge_resume_from_env.ps1",
+      "created_by": "configure_charge_resume_from_env.ps1"
+    },
+    {
+      "name": "solar-battery-run-07",
+      "schedule": "0 7 * * *",
+      "time_zone": "Asia/Tokyo",
+      "state": "ENABLED",
+      "target_job": "solar-battery-07",
+      "http_method": "POST",
+      "has_body": false,
+      "attempt_deadline": "180s",
+      "retry": {
+        "retry_count": 0,
+        "max_retry_duration": "0s",
+        "min_backoff": "5s",
+        "max_backoff": "3600s",
+        "max_doublings": 5
+      },
+      "defined_by": "this manifest"
+    }
+  ]
+}

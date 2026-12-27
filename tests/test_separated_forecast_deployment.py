@@ -65,9 +65,10 @@ if ($args[3] -eq 'solar-forecast-daily' -and $changed) {
 $entries = @(@{ name='PLAN_SOURCE_REVISION'; value=$revision }, @{ name='PLAN_IMAGE_DIGEST'; value=$digest }, @{ name='KEEP'; value='yes' })
 if ($env:TEST_FAILURE -eq 'unexpected' -and $changed) { $entries[2].value = 'no' }
 $ready = if ($env:TEST_FAILURE -eq 'ready' -and $changed) { 'False' } else { 'True' }
+$timeout = if ($args[3] -eq 'solar-forecast-daily' -and $changed -and $env:TEST_FAILURE -ne 'timeout') { '900' } else { '600' }
 $labels=@{'client.knative.dev/nonce'=[Guid]::NewGuid().ToString();managed='keep'}
 if ($env:TEST_FAILURE -eq 'label' -and $changed) { $labels.managed='changed' }
-@{ metadata=@{generation=1}; status=@{conditions=@(@{type='Ready';status=$ready})}; spec=@{ template=@{metadata=@{labels=$labels}; spec=@{ template=@{ spec=@{ containers=@(@{
+@{ metadata=@{generation=1}; status=@{conditions=@(@{type='Ready';status=$ready})}; spec=@{ template=@{metadata=@{labels=$labels}; spec=@{ template=@{ spec=@{ timeoutSeconds=$timeout; containers=@(@{
     image=$image; command=@('python'); args=@('planner_job_main.py'); env=$entries
 }) } } } } } } | ConvertTo-Json -Depth 15
 """
@@ -119,7 +120,7 @@ def _run(tmp_path: Path, runner: Path, failure: str = "", resume: bool = False) 
              "TEST_CALLS": str(tmp_path / "calls.jsonl"), "TEST_UPDATED": str(tmp_path / "updated.txt")})
 
 
-@pytest.mark.parametrize("failure", ["", "build", "digest", "proof", "active", "update", "unexpected", "ready", "label"])
+@pytest.mark.parametrize("failure", ["", "build", "digest", "proof", "active", "update", "unexpected", "ready", "label", "timeout"])
 def test_forecast_release_is_pinned_and_never_updates_control(tmp_path: Path, failure: str) -> None:
     runner, state_path = _setup(tmp_path)
     result = _run(tmp_path, runner, failure)
@@ -140,6 +141,7 @@ def test_forecast_release_is_pinned_and_never_updates_control(tmp_path: Path, fa
         assert state["status"] == "complete"
         update = updates[0]
         assert update[update.index("--image") + 1].endswith("@sha256:" + "b" * 64)
+        assert update[update.index("--task-timeout") + 1] == "900"
         assert "--command" not in update and "--args" not in update
 
 

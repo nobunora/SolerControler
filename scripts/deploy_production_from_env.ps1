@@ -1,3 +1,5 @@
+# 廃止した引数(-AllowLegacyLayoutなど)を黙って無視しないように、未知の引数はエラーにする。
+[CmdletBinding()]
 param(
     [switch]$ValidateOnly,
     [switch]$SeparatedRuntime,
@@ -5,20 +7,8 @@ param(
     [string]$ApprovedCalculationPatchSha256 = '',
     [switch]$AllowOutOfWindowLiveProbe,
     [switch]$SkipPreRelease,
-    [switch]$SkipJobBuild,
-    [switch]$SkipJobDeploy,
-    [switch]$SkipJob23Deploy,
-    [switch]$SkipJob03Deploy,
-    [switch]$SkipJob07Deploy,
-    [switch]$SkipForecastJobDeploy,
-    [switch]$SkipForecastSchedulerDeploy,
-    [switch]$SkipSettingsRoundTripJobDeploy,
-    [switch]$SkipDashboardBuild,
-    [switch]$SkipInlineSmokeTest,
     [ValidateRange(50, 50)]
     [double]$SettingsRoundTripTargetSoc = 50,
-    [switch]$SkipKpNetImport,
-    [switch]$SkipDriveBackup,
     [ValidateSet('auto', 'full', 'runner', 'forecast', 'dashboard', 'control-readonly')]
     [string]$DeploymentScope = 'auto',
     [string]$StatePath = "",
@@ -61,50 +51,13 @@ Assert-ProductionEnv @(
 
 $projectId = Get-RequiredProductionEnv 'GCP_PROJECT_ID'
 $region = Get-RequiredProductionEnv 'GCP_REGION'
-$schedulerRegion = Get-RequiredProductionEnv 'GCP_SCHEDULER_REGION'
-$runnerRepository = Get-RequiredProductionEnv 'GCP_RUNNER_REPOSITORY'
-$runnerImage = Get-RequiredProductionEnv 'GCP_RUNNER_IMAGE_NAME'
 $dashboardRepository = Get-RequiredProductionEnv 'GCP_DASHBOARD_REPOSITORY'
 $dashboardImageName = Get-RequiredProductionEnv 'GCP_DASHBOARD_IMAGE_NAME'
 $dashboardService = Get-RequiredProductionEnv 'GCP_DASHBOARD_SERVICE'
-$driveFolder = Get-RequiredProductionEnv 'DRIVE_BACKUP_FOLDER_ID'
-$sheetsId = Get-RequiredProductionEnv 'SHEETS_SPREADSHEET_ID'
-$sheetsShare = Get-RequiredProductionEnv 'SHEETS_SHARE_EMAIL'
-$archivePrefix = Get-RequiredProductionEnv 'NIGHT_PLAN_ARCHIVE_GCS_PREFIX'
 $gcloud = Join-Path $PSScriptRoot 'gcloud.ps1'
 
-function Get-LastCompletedDeploymentCommit {
-    $stateDir = Join-Path $artifactsRoot 'deployment_state'
-    if (-not (Test-Path -LiteralPath $stateDir)) { return $null }
-    foreach ($candidate in Get-ChildItem -LiteralPath $stateDir -Filter 'production-*.json' | Sort-Object LastWriteTimeUtc -Descending) {
-        try { $record = Get-Content -LiteralPath $candidate.FullName -Raw -Encoding utf8 | ConvertFrom-Json } catch { continue }
-        if ($record.kind -eq 'production_deployment' -and $record.status -eq 'complete' -and $record.repository_commit) {
-            return [string]$record.repository_commit
-        }
-    }
-    return $null
-}
-
-function Resolve-DeploymentScope {
-    param([string]$RequestedScope)
-    if ($RequestedScope -ne 'auto') { return $RequestedScope }
-    $baseCommit = Get-LastCompletedDeploymentCommit
-    if (-not $baseCommit) { return 'full' }
-    git merge-base --is-ancestor $baseCommit HEAD
-    if ($LASTEXITCODE -ne 0) { return 'full' }
-    $changed = @(git diff --name-only "$baseCommit..HEAD")
-    if ($changed.Count -eq 0) { return 'none' }
-    $runnerChanged = $false
-    $dashboardChanged = $false
-    foreach ($path in $changed) {
-        if ($path -match '^(app/|config/|Dockerfile$|requirements-runner\.txt$|cloudbuild\.runner\.yaml$|main\.py$|kpnet_main\.py$|energy_model_main\.py$|cloud_job_runner\.py$|db_pipeline_main\.py$|sheets_export_main\.py$)') { $runnerChanged = $true }
-        if ($path -match '^(app/|templates/|static/|Dockerfile\.dashboard$|requirements-dashboard\.txt$|cloudbuild\.dashboard\.yaml$|dashboard_server\.py$)') { $dashboardChanged = $true }
-    }
-    if ($runnerChanged -and $dashboardChanged) { return 'full' }
-    if ($runnerChanged) { return 'runner' }
-    if ($dashboardChanged) { return 'dashboard' }
-    return 'none'
-}
+$runtimeLayout = Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime
+Write-Host "Runtime layout: $runtimeLayout"
 
 if ($ValidateOnly) {
     if ($DeploymentScope -in @('auto', 'full', 'runner')) {
@@ -116,20 +69,19 @@ if ($ValidateOnly) {
     return
 }
 
-$useSeparatedRuntime = $SeparatedRuntime -or (Get-ProductionEnv 'SOLAR_RUNTIME_LAYOUT' 'legacy') -eq 'separated'
-if ($EnableDashboardActualImport -and (-not $useSeparatedRuntime -or $DeploymentScope -ne 'dashboard')) {
+if ($EnableDashboardActualImport -and $DeploymentScope -ne 'dashboard') {
     throw 'Actual import provisioning requires the explicit separated dashboard scope.'
 }
-if ($useSeparatedRuntime -and $DeploymentScope -eq 'forecast') {
+if ($DeploymentScope -eq 'forecast') {
     if (-not $StatePath -or -not $AdapterProofFixturePath) {
         throw 'Separated forecast release requires StatePath and AdapterProofFixturePath.'
     }
     & (Join-Path $PSScriptRoot 'deploy_separated_forecast_from_env.ps1') -StatePath $StatePath -Resume:$Resume -AdapterProofFixturePath $AdapterProofFixturePath
     return
 }
-if ($useSeparatedRuntime -and $DeploymentScope -ne 'dashboard') {
+if ($DeploymentScope -ne 'dashboard') {
     if ($DeploymentScope -notin @('auto', 'full')) {
-        throw 'Separated runtime requires auto/full scope; an explicit non-control scope must never be expanded to a control release.'
+        throw 'Separated runtime requires auto/full scope; an explicit non-control scope must never be expanded to a control release. control-readonly cannot release control images; use deploy_control_jobs_image_only.ps1 with its mandatory live probe.'
     }
     if (-not $StatePath) { throw 'Separated runtime release requires an explicit StatePath.' }
     & (Join-Path $PSScriptRoot 'deploy_separated_runtime.ps1') -StatePath $StatePath -Resume:$Resume `
@@ -138,7 +90,7 @@ if ($useSeparatedRuntime -and $DeploymentScope -ne 'dashboard') {
     return
 }
 if ($ApprovedCalculationPatchSha256 -or $AllowOutOfWindowLiveProbe) {
-    throw 'Explicit calculation approval and one-shot probe override require the separated runtime layout.'
+    throw 'Explicit calculation approval and one-shot probe override require the auto/full scope.'
 }
 
 $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'artifacts'))
@@ -153,37 +105,10 @@ if (-not $StatePath.StartsWith($artifactsRoot + [IO.Path]::DirectorySeparatorCha
     throw "StatePath must remain under artifacts/deployment_state."
 }
 
-$resolvedScope = Resolve-DeploymentScope -RequestedScope $DeploymentScope
+# ここから先は画面限定のscopeだけが通る。他のscopeは上で専用スクリプトへ渡すか拒否している。
+$resolvedScope = $DeploymentScope
 Write-Host "Deployment scope: $resolvedScope"
-if ($resolvedScope -eq 'none') {
-    Write-Host 'No deployable runner or dashboard source changed since the last completed deployment. No production mutation was performed.'
-    return
-}
-if ($resolvedScope -eq 'runner') { $SkipDashboardBuild = $true }
-if ($resolvedScope -eq 'control-readonly') {
-    throw 'control-readonly cannot release control images; use deploy_control_jobs_image_only.ps1 with its mandatory live probe.'
-}
-if ($resolvedScope -eq 'forecast') {
-    # Dedicated forecast owner uses the shared runner image but has no device/control ownership.
-    # Build one runner image and update only solar-forecast-daily. Keep control jobs, the
-    # settings probe job, forecast Scheduler, imports/backups, and inline 07 smoke untouched.
-    $SkipDashboardBuild = $true
-    $SkipJob23Deploy = $true
-    $SkipJob03Deploy = $true
-    $SkipJob07Deploy = $true
-    $SkipForecastJobDeploy = $false
-    $SkipForecastSchedulerDeploy = $true
-    $SkipSettingsRoundTripJobDeploy = $true
-    $SkipInlineSmokeTest = $true
-    $SkipKpNetImport = $true
-    $SkipDriveBackup = $true
-}
-if ($resolvedScope -eq 'dashboard') {
-    $SkipJobBuild = $true
-    $SkipJobDeploy = $true
-    $SkipKpNetImport = $true
-    $SkipDriveBackup = $true
-}
+$skipDashboard = $false
 
 $state = $null
 if ($Resume) {
@@ -203,13 +128,7 @@ if ($Resume) {
         throw 'Resume requires the same explicit dashboard import option.'
     }
     if ($state.stages.pre_release.status -eq 'success') { $SkipPreRelease = $true }
-    if ($state.stages.jobs.status -eq 'success') {
-        $SkipJobBuild = $true
-        $SkipJobDeploy = $true
-    }
-    if ($state.stages.dashboard.status -eq 'success') { $SkipDashboardBuild = $true }
-    if ($state.stages.kpnet_import.status -eq 'success') { $SkipKpNetImport = $true }
-    if ($state.stages.drive_backup.status -eq 'success') { $SkipDriveBackup = $true }
+    if ($state.stages.dashboard.status -eq 'success') { $skipDashboard = $true }
 } else {
     $state = [ordered]@{
         schema_version = 1
@@ -222,11 +141,8 @@ if ($Resume) {
         status = 'running'
         stages = [ordered]@{
             pre_release = [ordered]@{ status = 'not_started'; started_at = $null; completed_at = $null; error_code = $null; error_detail = $null }
-            jobs = [ordered]@{ status = 'not_started'; started_at = $null; completed_at = $null; error_code = $null; error_detail = $null }
             dashboard = [ordered]@{ status = 'not_started'; started_at = $null; completed_at = $null; error_code = $null; error_detail = $null }
             settings_roundtrip = [ordered]@{ status = 'not_started'; started_at = $null; completed_at = $null; error_code = $null; error_detail = $null }
-            kpnet_import = [ordered]@{ status = 'not_started'; started_at = $null; completed_at = $null; error_code = $null; error_detail = $null }
-            drive_backup = [ordered]@{ status = 'not_started'; started_at = $null; completed_at = $null; error_code = $null; error_detail = $null }
         }
     }
 }
@@ -334,132 +250,35 @@ if (-not $SkipPreRelease) {
     Invoke-DeploymentStage -Name 'pre_release' -Skip:$true -Action { }
 }
 
-$jobDeployArgs = @{
-    ProjectId = $projectId
-    Region = $region
-    SchedulerRegion = $schedulerRegion
-    Repository = $runnerRepository
-    ImageName = $runnerImage
-    RunServiceAccountName = Get-RequiredProductionEnv 'GCP_RUN_SERVICE_ACCOUNT_NAME'
-    UsernameSecretName = Get-RequiredProductionEnv 'KP_MONITOR_USERNAME_SECRET'
-    PasswordSecretName = Get-RequiredProductionEnv 'KP_MONITOR_PASSWORD_SECRET'
-    DataBackend = Get-RequiredProductionEnv 'DATA_BACKEND'
-    SheetsSpreadsheetId = $sheetsId
-    SheetsShareEmail = $sheetsShare
-    DriveBackupFolderId = $driveFolder
-    NightPlanArchiveGcsPrefix = $archivePrefix
-    # Cloud capacity is already checked by ValidateOnly/CheckCloud. Running the
-    # legacy Windows PowerShell capacity helper here can terminate the parent
-    # deployment process after gcloud.cmd exits.
-    SkipCapacityCheck = $true
-    SkipIamSetup = $true
-    SkipSecretSetup = $true
-    SkipSchedulerDeploy = ($resolvedScope -in @('control-readonly', 'forecast'))
-    SkipLegacyResourceCleanup = ($resolvedScope -eq 'control-readonly')
-    SkipArtifactPrune = ($resolvedScope -eq 'control-readonly')
-}
-if (-not $SkipInlineSmokeTest) { $jobDeployArgs.RunSmokeTest = $true }
-if ($SkipJobBuild) { $jobDeployArgs.SkipBuild = $true }
-if ($SkipJobDeploy) { $jobDeployArgs.SkipJobDeploy = $true }
-if ($SkipJob23Deploy) { $jobDeployArgs.SkipJob23Deploy = $true }
-if ($SkipJob03Deploy) { $jobDeployArgs.SkipJob03Deploy = $true }
-if ($SkipJob07Deploy) { $jobDeployArgs.SkipJob07Deploy = $true }
-if ($SkipForecastJobDeploy) { $jobDeployArgs.SkipForecastJobDeploy = $true }
-if ($SkipForecastSchedulerDeploy) { $jobDeployArgs.SkipForecastSchedulerDeploy = $true }
-if ($SkipSettingsRoundTripJobDeploy) { $jobDeployArgs.SkipSettingsRoundTripJobDeploy = $true }
-Invoke-DeploymentStage -Name 'jobs' -Skip:($SkipJobBuild -and $SkipJobDeploy) -Action {
-    & (Join-Path $PSScriptRoot 'deploy_gcp_jobs.ps1') @jobDeployArgs
-    if ($resolvedScope -in @('runner', 'full') -and -not $SkipJobDeploy) {
-        & (Join-Path $PSScriptRoot 'configure_soc_api_from_env.ps1')
+Invoke-DeploymentStage -Name 'dashboard' -Skip:$skipDashboard -Action {
+    # Keep the separated web runtime and its existing configuration intact.
+    # Only the service image changes; the control/planner owners are untouched.
+    $webImageBase = "$region-docker.pkg.dev/$projectId/$dashboardRepository/$dashboardImageName"
+    $webImage = "${webImageBase}:git-$($state.repository_commit)"
+    $webCacheImage = (& $gcloud run services describe $dashboardService --region $region --project $projectId --format 'value(spec.template.spec.containers[0].image)').Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $webCacheImage) { throw 'Current web image could not be resolved.' }
+    & $gcloud builds submit --config cloudbuild.web.yaml --ignore-file .gcloudignore-separated --region $region --project $projectId --substitutions "_WEB_IMAGE=$webImage,_WEB_CACHE_IMAGE=$webCacheImage" .
+    if ($LASTEXITCODE -ne 0) { throw 'Separated web image build failed.' }
+    $webDigest = (& $gcloud artifacts docker images describe $webImage --project $projectId --format 'value(image_summary.digest)').Trim()
+    if ($LASTEXITCODE -ne 0 -or $webDigest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Separated web image digest could not be resolved.' }
+    $immutableWebImage = "$webImageBase@$webDigest"
+    if ($EnableDashboardActualImport) {
+        & (Join-Path $PSScriptRoot 'configure_dashboard_actual_import.ps1') -StateDirectory "$StatePath.d" -RepositoryCommit $state.repository_commit
+        if ($LASTEXITCODE -ne 0) { throw 'Actual import provisioning failed.' }
+        & $gcloud run services update $dashboardService --region $region --project $projectId --image $immutableWebImage `
+            --update-env-vars "DASHBOARD_ACTUAL_IMPORT_JOB=projects/$projectId/locations/$region/jobs/solar-actual-import"
+    } else {
+        & $gcloud run services update $dashboardService --region $region --project $projectId --image $immutableWebImage
     }
-}
-
-$dashboardImage = "$region-docker.pkg.dev/$projectId/$dashboardRepository/${dashboardImageName}:latest"
-Invoke-DeploymentStage -Name 'dashboard' -Skip:$SkipDashboardBuild -Action {
-    if ($useSeparatedRuntime) {
-        # Keep the separated web runtime and its existing configuration intact.
-        # Only the service image changes; the control/planner owners are untouched.
-        $webImageBase = "$region-docker.pkg.dev/$projectId/$dashboardRepository/$dashboardImageName"
-        $webImage = "${webImageBase}:git-$($state.repository_commit)"
-        $webCacheImage = (& $gcloud run services describe $dashboardService --region $region --project $projectId --format 'value(spec.template.spec.containers[0].image)').Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $webCacheImage) { throw 'Current web image could not be resolved.' }
-        & $gcloud builds submit --config cloudbuild.web.yaml --ignore-file .gcloudignore-separated --region $region --project $projectId --substitutions "_WEB_IMAGE=$webImage,_WEB_CACHE_IMAGE=$webCacheImage" .
-        if ($LASTEXITCODE -ne 0) { throw 'Separated web image build failed.' }
-        $webDigest = (& $gcloud artifacts docker images describe $webImage --project $projectId --format 'value(image_summary.digest)').Trim()
-        if ($LASTEXITCODE -ne 0 -or $webDigest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Separated web image digest could not be resolved.' }
-        $immutableWebImage = "$webImageBase@$webDigest"
-        if ($EnableDashboardActualImport) {
-            & (Join-Path $PSScriptRoot 'configure_dashboard_actual_import.ps1') -StateDirectory "$StatePath.d" -RepositoryCommit $state.repository_commit
-            if ($LASTEXITCODE -ne 0) { throw 'Actual import provisioning failed.' }
-            & $gcloud run services update $dashboardService --region $region --project $projectId --image $immutableWebImage `
-                --update-env-vars "DASHBOARD_ACTUAL_IMPORT_JOB=projects/$projectId/locations/$region/jobs/solar-actual-import"
-        } else {
-            & $gcloud run services update $dashboardService --region $region --project $projectId --image $immutableWebImage
-        }
-        if ($LASTEXITCODE -ne 0) { throw 'Separated web service update failed.' }
-        $webServiceState = (& $gcloud run services describe $dashboardService --region $region --project $projectId --format json) | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0 -or $webServiceState.spec.template.spec.containers[0].image -ne $immutableWebImage -or
-            -not $webServiceState.status.latestCreatedRevisionName -or
-            $webServiceState.status.latestReadyRevisionName -ne $webServiceState.status.latestCreatedRevisionName -or
-            (@($webServiceState.status.traffic | Where-Object { $_.revisionName -eq $webServiceState.status.latestCreatedRevisionName } |
-                Measure-Object -Property percent -Sum).Sum -ne 100) -or
-            -not @($webServiceState.status.conditions | Where-Object { $_.type -eq 'Ready' -and $_.status -eq 'True' }).Count) {
-            throw 'Separated web service is not ready on the requested image.'
-        }
-        return
-    }
-    $dashboardIgnoreFile = Join-Path $repoRoot '.gcloudignore-dashboard'
-    & $gcloud builds submit --config cloudbuild.dashboard.yaml --ignore-file $dashboardIgnoreFile --region $region --project $projectId --substitutions "_DASHBOARD_IMAGE=$dashboardImage" .
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Dashboard image build failed.'
-    }
-
-    # Preserve the dashboard's existing runtime identity. The runner service
-    # account has write/admin permissions that the read-only dashboard does not
-    # need. Grant only snapshot-object read access to the current dashboard SA.
-    $dashboardServiceAccount = (& $gcloud run services describe $dashboardService --region $region --project $projectId --format 'value(spec.template.spec.serviceAccountName)').Trim()
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Dashboard Cloud Run service account could not be resolved.'
-    }
-    if (-not $dashboardServiceAccount) {
-        $dashboardProjectNumber = (& $gcloud projects describe $projectId --format 'value(projectNumber)').Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $dashboardProjectNumber) {
-            throw 'Dashboard default service account project number could not be resolved.'
-        }
-        $dashboardServiceAccount = "$dashboardProjectNumber-compute@developer.gserviceaccount.com"
-    }
-    if ($archivePrefix -notmatch '^gs://([^/]+)') {
-        throw 'NIGHT_PLAN_ARCHIVE_GCS_PREFIX must be a gs:// URI.'
-    }
-    $dashboardSnapshotBucket = $Matches[1]
-    & $gcloud storage buckets add-iam-policy-binding "gs://$dashboardSnapshotBucket" --project $projectId --member "serviceAccount:$dashboardServiceAccount" --role 'roles/storage.objectViewer' --quiet | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to grant dashboard snapshot read access.'
-    }
-
-    $tempEnv = New-TemporaryFile
-    try {
-        $dashboardEnv = [ordered]@{
-            DATA_BACKEND = Get-RequiredProductionEnv 'DATA_BACKEND'
-            FIRESTORE_PROJECT_ID = Get-RequiredProductionEnv 'FIRESTORE_PROJECT_ID'
-            FIRESTORE_DATABASE_ID = Get-RequiredProductionEnv 'FIRESTORE_DATABASE_ID'
-            DASHBOARD_HOST = '0.0.0.0'
-            DASHBOARD_BASIC_USER = Get-RequiredProductionEnv 'DASHBOARD_BASIC_USER'
-            DASHBOARD_BASIC_PASSWORD = Get-RequiredProductionEnv 'DASHBOARD_BASIC_PASSWORD'
-            DASHBOARD_SESSION_SECRET = Get-RequiredProductionEnv 'DASHBOARD_SESSION_SECRET'
-            DASHBOARD_COOKIE_SECURE = 'true'
-            DASHBOARD_AGGREGATION_CLOSE_DAY = Get-ProductionEnv 'DASHBOARD_AGGREGATION_CLOSE_DAY' '14'
-            DASHBOARD_SESSION_TTL_SECONDS = Get-ProductionEnv 'DASHBOARD_SESSION_TTL_SECONDS' '31536000'
-            DASHBOARD_SNAPSHOT_GCS_PREFIX = "$archivePrefix/dashboard_snapshots"
-        }
-        $yamlLines = foreach ($entry in $dashboardEnv.GetEnumerator()) {
-            $escaped = ([string]$entry.Value).Replace("'", "''")
-            "$($entry.Key): '$escaped'"
-        }
-        [IO.File]::WriteAllLines($tempEnv.FullName, $yamlLines, [Text.UTF8Encoding]::new($false))
-        & $gcloud run services update $dashboardService --region $region --project $projectId --image $dashboardImage --env-vars-file $tempEnv.FullName
-    } finally {
-        Remove-Item -LiteralPath $tempEnv.FullName -Force -ErrorAction SilentlyContinue
+    if ($LASTEXITCODE -ne 0) { throw 'Separated web service update failed.' }
+    $webServiceState = (& $gcloud run services describe $dashboardService --region $region --project $projectId --format json) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $webServiceState.spec.template.spec.containers[0].image -ne $immutableWebImage -or
+        -not $webServiceState.status.latestCreatedRevisionName -or
+        $webServiceState.status.latestReadyRevisionName -ne $webServiceState.status.latestCreatedRevisionName -or
+        (@($webServiceState.status.traffic | Where-Object { $_.revisionName -eq $webServiceState.status.latestCreatedRevisionName } |
+            Measure-Object -Property percent -Sum).Sum -ne 100) -or
+        -not @($webServiceState.status.conditions | Where-Object { $_.type -eq 'Ready' -and $_.status -eq 'True' }).Count) {
+        throw 'Separated web service is not ready on the requested image.'
     }
 }
 
@@ -487,13 +306,6 @@ if ($resolvedScope -in @('dashboard', 'forecast', 'control-readonly')) {
     }
 }
 
-Invoke-DeploymentStage -Name 'kpnet_import' -Skip:$SkipKpNetImport -Action {
-    & (Join-Path $PSScriptRoot 'run_kpnet_import_from_env.ps1')
-}
-Invoke-DeploymentStage -Name 'drive_backup' -Skip:$SkipDriveBackup -Action {
-    & (Join-Path $PSScriptRoot 'run_drive_backup_cloud_from_env.ps1')
-}
-
 $state.status = 'complete'
 Save-DeploymentState
-Write-Host "Production deployment, validation, KP-NET import, and Drive backup completed. State: $StatePath"
+Write-Host "Production dashboard deployment completed. State: $StatePath"
