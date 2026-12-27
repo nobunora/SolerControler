@@ -29,6 +29,10 @@ async function tests() {
   assert.equal(h.chart("hourlyForecastChart").options.scales.y2.max, 100);
   assert.equal(h.chart("batteryChart").options.scales.y2.min, 0);
   assert.equal(h.chart("batteryChart").options.scales.y2.max, 100);
+  // 目盛りの値は下限+刻み×個数で作られ、9.200000000000001のような誤差を含む。表示では出さない。
+  assert.equal(h.chart("batteryChart").options.scales.y.ticks.callback(9.200000000000001), "9.2kWh");
+  assert.equal(h.chart("batteryChart").options.scales.y.ticks.callback(9.100000000000001), "9.1kWh");
+  assert.equal(h.chart("pvChart").options.scales.y.ticks.callback(0.30000000000000004), "0.3kWh");
   const stacked = h.chart("batteryLifeChart");
   // 個別値だけの軸は-50〜75で止まるため、積み上げ合計±80を見落とすと必ず失敗する。
   stacked.data.datasets.forEach((dataset, index) => { dataset.data = [index % 2 ? -40 : 40]; });

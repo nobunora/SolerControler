@@ -109,7 +109,7 @@
         y: {
           min: leftBounds.min,
           max: leftBounds.max,
-          ticks: { stepSize: leftBounds.stepSize, callback: (v) => `${v}${leftUnit}` },
+          ticks: { stepSize: leftBounds.stepSize, callback: (v) => `${cleanAxisNumber(v)}${leftUnit}` },
           title: { display: !!leftUnit, text: leftUnit.replace(/[()]/g, "") },
           grid: { color: "#d8e6f2" },
         },
@@ -117,7 +117,7 @@
           min: rightBounds.min,
           max: rightBounds.max,
           position: "right",
-          ticks: { stepSize: rightBounds.stepSize, callback: (v) => `${v}${rightUnit}` },
+          ticks: { stepSize: rightBounds.stepSize, callback: (v) => `${cleanAxisNumber(v)}${rightUnit}` },
           title: { display: !!rightUnit, text: rightUnit.replace(/[()]/g, "") },
           grid: { drawOnChartArea: false },
         },
@@ -1109,7 +1109,7 @@
       };
       chart.options.scales.y.ticks = {
         stepSize: bounds.stepSize,
-        callback: (v) => `${v}${unit}`,
+        callback: (v) => `${cleanAxisNumber(v)}${unit}`,
       };
       ensureVisibleChartRanges(chart);
       chart.update("none");
