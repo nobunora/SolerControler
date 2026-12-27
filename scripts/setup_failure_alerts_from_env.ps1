@@ -188,7 +188,7 @@ try {
     Write-Host 'Permission check: unavailable (could not be verified).'
 }
 if ($granted) {
-    $held = if ($granted.PSObject.Properties.Name -contains 'permissions') { @($granted.permissions) } else { @() }
+    $held = if ($granted.PSObject.Properties['permissions']) { @($granted.permissions) } else { @() }
     $missing = @($permissions | Where-Object { $held -notcontains $_ })
     if ($missing.Count) { throw "Missing permissions: $($missing -join ', ')" }
     Write-Host 'Permission check: passed.'
@@ -225,8 +225,8 @@ foreach ($alert in $alerts) {
         } catch {
             throw "Alert filter could not be evaluated: $($alert.name)"
         }
-        if ($response.PSObject.Properties.Name -contains 'entries') { $count += @($response.entries).Count }
-        $request.pageToken = if ($response.PSObject.Properties.Name -contains 'nextPageToken') { $response.nextPageToken } else { $null }
+        if ($response.PSObject.Properties['entries']) { $count += @($response.entries).Count }
+        $request.pageToken = if ($response.PSObject.Properties['nextPageToken']) { $response.nextPageToken } else { $null }
         $pages++
     } while ($request.pageToken -and $pages -lt 20)
     $partial = if ($request.pageToken) { ' or more' } else { '' }
