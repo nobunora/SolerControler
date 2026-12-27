@@ -10,6 +10,7 @@ from typing import Any, Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from app.configuration.electricity_tariff import current_tariff_schedule, rates_on
+from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH
 from app.energy_plan.env_values import _env_bool, _env_float, _env_float_clamped
 from app.energy_plan.energy_model import DaytimeSocOptimizationResult
 from app.energy_plan.energy_model import optimize_target_soc_for_daytime, to_dict
@@ -224,8 +225,8 @@ def soc_cost_model_from_env(
         sell_revenue_yen_per_kwh=sell_revenue,
         tariff_mode=tariff_mode,
         monthly_day_buy_kwh_before_target=max(0.0, monthly_day_buy_kwh_before_target),
-        day_tier1_upper_kwh=_env_float("NIGHT8_DAY_TIER1_UPPER_KWH", 90.0),
-        day_tier2_upper_kwh=_env_float("NIGHT8_DAY_TIER2_UPPER_KWH", 230.0),
+        day_tier1_upper_kwh=_env_float("NIGHT8_DAY_TIER1_UPPER_KWH", DEFAULT_DAY_TIER1_UPPER_KWH),
+        day_tier2_upper_kwh=_env_float("NIGHT8_DAY_TIER2_UPPER_KWH", DEFAULT_DAY_TIER2_UPPER_KWH),
         day_tier1_rate_yen_per_kwh=rates.day_tier1_yen,
         day_tier2_rate_yen_per_kwh=rates.day_tier2_yen,
         day_tier3_rate_yen_per_kwh=rates.day_tier3_yen,

@@ -25,7 +25,7 @@ from app.dashboard.slice_assembler import (
 )
 from app.dashboard.repository_support import pick_min_max_dates as _pick_min_max_dates, to_date_or_none as _to_date_or_none
 from app.dashboard.service import merge_forecast_hourly_actuals
-from app.domain.tariff import tiered_day_cost
+from app.domain.tariff import DEFAULT_DAY_TIER1_UPPER_KWH, DEFAULT_DAY_TIER2_UPPER_KWH, tiered_day_cost
 from app.parsing.numbers import to_float
 
 _FIRESTORE_CLIENTS: dict[tuple[str | None, str], Any] = {}
@@ -489,8 +489,8 @@ def _billing_usage_summary(
     complete_period = review_obj >= end_obj
     projected_day_kwh = day_kwh if complete_period else day_kwh * period_days / elapsed_days
     projected_night_kwh = night_kwh if complete_period else night_kwh * period_days / elapsed_days
-    tier1 = max(0.0, float(os.getenv("NIGHT8_DAY_TIER1_UPPER_KWH", "90") or "90"))
-    tier2 = max(tier1, float(os.getenv("NIGHT8_DAY_TIER2_UPPER_KWH", "230") or "230"))
+    tier1 = max(0.0, float(os.getenv("NIGHT8_DAY_TIER1_UPPER_KWH", f"{DEFAULT_DAY_TIER1_UPPER_KWH:g}") or f"{DEFAULT_DAY_TIER1_UPPER_KWH:g}"))
+    tier2 = max(tier1, float(os.getenv("NIGHT8_DAY_TIER2_UPPER_KWH", f"{DEFAULT_DAY_TIER2_UPPER_KWH:g}") or f"{DEFAULT_DAY_TIER2_UPPER_KWH:g}"))
     rates = rates_on(review_date)
 
     def arrival(threshold: float, *, first_tier: bool = False) -> dict[str, Any]:
