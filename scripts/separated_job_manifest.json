@@ -80,10 +80,10 @@
       ],
       "memory": "512Mi",
       "cpu": "1000m",
-      "task_timeout_seconds": 600,
+      "task_timeout_seconds": 900,
       "max_retries": 0,
       "task_count": 1,
-      "defined_by": "deploy_separated_runtime.ps1 (image/entrypoint), deploy_gcp_jobs.ps1 (limits)"
+      "defined_by": "deploy_separated_runtime.ps1, deploy_separated_forecast_from_env.ps1"
     },
     {
       "name": "solar-drive-backup",

@@ -275,6 +275,20 @@ def test_forecast_job_is_a_separate_bounded_non_control_deployment() -> None:
     assert "SkipForecastSchedulerDeploy" in wrapper
 
 
+def test_separated_forecast_timeout_is_900_seconds_and_ends_before_the_charge_job() -> None:
+    from app.runtime.night_soc_time_contract import deployment_schedule
+
+    manifest = json.loads((ROOT / "scripts" / "separated_job_manifest.json").read_text(encoding="utf-8"))
+    job = next(item for item in manifest["jobs"] if item["name"] == "solar-forecast-daily")
+    assert job["task_timeout_seconds"] == 900 and job["max_retries"] == 0
+    night = deployment_schedule()
+    # 起動待ち(記録では最大105秒)を足しても、02:00の充電Jobより前に終わる。
+    assert int(night["forecast_minutes"]) * 60 + 900 + 105 < int(night["start_minutes"]) * 60
+    for name in ("deploy_separated_runtime.ps1", "deploy_separated_forecast_from_env.ps1"):
+        script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "'--task-timeout', '900'" in script
+
+
 def test_runbook_fixes_single_build_cache_resume_and_roundtrip_rules() -> None:
     runbook = (ROOT / "docs" / "current" / "ops" / "PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md").read_text(
         encoding="utf-8"
