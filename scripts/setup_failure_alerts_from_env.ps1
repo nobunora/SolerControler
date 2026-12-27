@@ -86,6 +86,24 @@ function Read-CloudJson([string[]]$CloudArguments) {
     return @(($output -join "`n") | ConvertFrom-Json -AsHashtable)
 }
 
+function Read-AlertPolicies {
+    # gcloud の出力では日本語の説明文が「?」になり、作成後の照合が必ず失敗する。照合に使う読み取りはRESTで行う。
+    $items = @()
+    $pageToken = $null
+    do {
+        $uri = "https://monitoring.googleapis.com/v3/projects/$projectId/alertPolicies?pageSize=100"
+        if ($pageToken) { $uri += "&pageToken=$([uri]::EscapeDataString($pageToken))" }
+        try {
+            $page = (Invoke-WebRequest -Headers $headers -Uri $uri).Content | ConvertFrom-Json -AsHashtable
+        } catch {
+            throw 'Read-only cloud query failed: monitoring policies list'
+        }
+        if ($page -and $page.ContainsKey('alertPolicies')) { $items += @($page['alertPolicies']) }
+        $pageToken = if ($page -and $page.ContainsKey('nextPageToken')) { $page['nextPageToken'] } else { $null }
+    } while ($pageToken)
+    return $items
+}
+
 function Invoke-CloudChange([string]$Step, [string[]]$CloudArguments) {
     # gcloud の出力はリソース識別子を含むため、画面に出さず Git 対象外の場所へ残す。
     $output = & $gcloud @CloudArguments '--project' $projectId '--quiet' 2>&1
@@ -246,7 +264,7 @@ $channelAction = if (-not $channel) {
 }
 Write-Host "Notification channel ${channelName}: $channelAction"
 
-$policies = Read-CloudJson @('monitoring', 'policies', 'list')
+$policies = Read-AlertPolicies
 if ($ValidateOnly) {
     foreach ($alert in $alerts) {
         $current = Find-ByDisplayName $policies $alert.name
@@ -291,7 +309,7 @@ try {
         } else {
             Invoke-CloudChange "create_$($alert.name)" @('monitoring', 'policies', 'create', "--policy-from-file=$policyFile")
         }
-        $verified = Find-ByDisplayName (Read-CloudJson @('monitoring', 'policies', 'list')) $alert.name
+        $verified = Find-ByDisplayName (Read-AlertPolicies) $alert.name
         if (-not $verified -or -not (Test-AlertPolicyCurrent $verified $desired)) {
             throw "Alert policy could not be verified after the change: $($alert.name)"
         }
