@@ -6,3 +6,17 @@ venv/
 .gitignore
 .env
 artifacts/
+# 手元専用のフォルダは送らない(agentのworktree、索引、エディタ・検査のcache、ローカルDB)。
+.claude/
+.codebase-memory/
+.vscode/
+.playwright-cli/
+.import_linter_cache/
+.ruff_cache/
+.mypy_cache/
+**/__pycache__/
+**/*.pyc
+seed/
+scratch/
+tmp/
+.worktrees/

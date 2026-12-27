@@ -107,7 +107,7 @@ def test_dashboard_bootstrap_payload_is_available_to_external_javascript() -> No
 
 def test_dashboard_dockerfile_copies_runtime_assets() -> None:
     root = Path(__file__).parents[1]
-    dockerfile = (root / "Dockerfile.dashboard").read_text(encoding="utf-8")
+    dockerfile = (root / "Dockerfile.web").read_text(encoding="utf-8")
 
     for source, destination in (
         ("templates", "./templates"),

@@ -38,11 +38,10 @@
 
 ## リリース/更新
 
-- 本番更新: `scripts/deploy_production_from_env.ps1` が `.env` を検証し、Dashboard、Job、Scheduler、smoke、データ取込、Driveバックアップを一括更新
+- 本番更新: `scripts/deploy_production_from_env.ps1` が `.env` を検証し、計算・制御・画面の3つのimageをbuildして反映する。手順は [本番デプロイ再現手順](PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md) に従う
+- Job・Schedulerの定義の変更: `scripts/separated_job_manifest.json` を直し、`scripts/apply_job_manifest_from_env.ps1` で反映する
 - 個別値をコマンドへ直接記述せず、事前に `scripts/check_production_env.ps1 -CheckCloud` を実行
-  - 更新のたびに `scripts/check_gcp_free_tier_capacity.ps1` を自動実行
-  - 更新のたびに `scripts/prune_artifact_registry.ps1` で旧digestを自動削除
-  - `-FailOnCapacityOverage` を付けると無料枠超過時にデプロイを停止
+- 容量の確認(`scripts/check_gcp_free_tier_capacity.ps1`)と旧imageの整理(`scripts/prune_artifact_registry.ps1`)は自動では動かない。必要なときに手動で実行する
 - 変更後はCloud Run revisionと実画面を確認
 
 ## 監視ポイント
@@ -68,3 +67,21 @@ pwsh -NoProfile -File .\scripts\check_gcp_free_tier_capacity.ps1 `
 - [docs/current/ops/GCP_FREE_BEGINNER_JA.md](GCP_FREE_BEGINNER_JA.md)
 - [docs/current/product/OPERATION_CONDITIONS_GUIDE.md](../product/OPERATION_CONDITIONS_GUIDE.md)
 - [アーキテクチャ地図](../architecture/02-runtime-and-deployment.md)
+
+## 初回構築
+
+新しいプロジェクトを一から作る処理は、旧単一image用の登録スクリプトだけが持っていた。2026-12-27の廃止により自動化されたものはなく、
+現在の正式入口は「Job・画面・保存先が既にある」ことを前提に動く。作り直すときは次を手動で用意する(実際の名前は `.env` に置く)。
+
+| 種類 | 内容 |
+| --- | --- |
+| API | run、cloudbuild、artifactregistry、cloudscheduler、secretmanager、firestore、storage、sheets、drive(すべて `.googleapis.com`) |
+| Artifact Registry | Job用とDashboard用のDockerリポジトリ |
+| Cloud Storage | `NIGHT_PLAN_ARCHIVE_GCS_PREFIX` のバケット(US、uniform bucket-level access)。実行用アカウントに `roles/storage.objectAdmin` |
+| 実行用サービスアカウント | `roles/datastore.user`、`roles/serviceusage.serviceUsageConsumer`、各Secretの `roles/secretmanager.secretAccessor` |
+| Scheduler用サービスアカウント | 起動する各Jobの `roles/run.invoker`。Cloud Schedulerのサービスエージェントに、このアカウントへの `roles/iam.serviceAccountTokenCreator` |
+| build用アカウント | `roles/artifactregistry.writer` |
+| Secret Manager | 監視サイトのユーザー名・パスワード(`KP_MONITOR_USERNAME_SECRET` / `KP_MONITOR_PASSWORD_SECRET`)、SOC APIの認証情報(`KP_SOC_API_CREDENTIALS_SECRET`) |
+
+Job・Schedulerは、計算用・制御用imageのdigestを `-PlannerImage` / `-ControlImage` で渡せば `scripts/apply_job_manifest_from_env.ps1` で作成できる。
+`solar-actual-import` と `solar-charge-deadline` は専用の設定スクリプトが作成する。この手順を空のプロジェクトで通した記録はまだない。

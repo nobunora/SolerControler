@@ -39,6 +39,23 @@ def test_retired_architecture_document_points_only_to_current_independent_slot_c
         assert retired_directive not in doc
 
 
+def test_job_definition_locks_moved_with_their_wording_and_values() -> None:
+    source = (ROOT / "scripts/apply_job_manifest_from_env.ps1").read_text(encoding="utf-8")
+    protection = (ROOT / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")
+    wording = " ".join(line.strip().removeprefix("#").strip() for line in source.splitlines())
+    for lock in (
+        "HISTORICAL_FAILURE_LOCK (2026-09-09 user-authorized retry replacement; "
+        "replaces the 2026-08-29 no-platform-retry rule): permit three Cloud Run retries.",
+        "HISTORICAL_FAILURE_LOCK (ee84e43, bf48f42, 5e46ff8): the live settings "
+        "probe is explicit, non-scheduled, and must never be retried automatically.",
+    ):
+        assert lock in wording
+    # 検査は本番の読み取りより先に実行する。
+    assert source.index("Assert-ProtectedJobContract $manifest") < source.index("$snapshot = Read-Snapshot")
+    assert "2026-12-27 利用者承認の移設" in protection
+    assert protection.count("scripts/apply_job_manifest_from_env.ps1::Assert-ProtectedJobContract") == 2
+
+
 def test_forecast_step_retry_keeps_the_recovery_first_lock_and_its_record() -> None:
     source = (ROOT / "app/runtime/forecast_job.py").read_text(encoding="utf-8")
     protection = (ROOT / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")

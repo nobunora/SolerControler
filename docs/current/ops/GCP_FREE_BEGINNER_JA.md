@@ -42,20 +42,18 @@ Firestore（無料枠対象の標準DB）をUSで作成:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\gcloud.ps1 firestore databases create --database="(default)" --location=us-central1 --type=firestore-native
 ```
 
-## 3. ジョブを無料寄り設定でデプロイ
+## 3. ジョブの作成と更新
 
-`firestore` バックエンド（推奨）でデプロイ:
+最初の1回は、API・権限・Secret・Jobを手動で用意します。必要なものは [初回構築](GCP_OPERATION_JA.md#初回構築) の表にあります。
+
+用意ができた後の更新は次の命令で行います。手順と必須の引数は [本番デプロイ再現手順](PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md) に従ってください。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\check_production_env.ps1 -CheckCloud
-pwsh -NoProfile -File .\scripts\deploy_production_from_env.ps1
+pwsh -NoProfile -File .\scripts\deploy_production_from_env.ps1 -ValidateOnly
 ```
 
-これで以下の3つのCloud Schedulerジョブが作成されます。
-
-- `solar-battery-run-23`（23:00 JST）
-- `solar-battery-run-03`（03:00 JST）
-- `solar-battery-run-07`（07:00 JST）
+Schedulerの一覧は `scripts/separated_job_manifest.json` にあります。
 
 ## 4. ダッシュボード（任意）
 

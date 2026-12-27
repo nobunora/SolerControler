@@ -21,6 +21,8 @@ Set-Location $repoRoot
 Import-ProductionEnv
 Assert-ProductionEnv @('GCP_PROJECT_ID', 'GCP_REGION')
 
+[void](Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime)
+
 $projectId = Get-RequiredProductionEnv 'GCP_PROJECT_ID'
 $region = Get-RequiredProductionEnv 'GCP_REGION'
 $gcloud = Join-Path $PSScriptRoot 'gcloud.ps1'
@@ -50,7 +52,7 @@ if ($RunSlot23StandbyRecovery -and -not $AllowOutOfWindowLiveProbe) {
     throw 'Slot-23 standby recovery requires the explicit one-shot out-of-window authorization.'
 }
 $outOfWindowAudit = if ($AllowOutOfWindowLiveProbe) { 'true' } else { 'false' }
-$probeEntrypoint = if ($SeparatedRuntime) { 'control_job_main.py' } elseif ($RunSlot23StandbyRecovery) { 'cloud_job_runner.py' } else { 'postdeploy_probe_main.py' }
+$probeEntrypoint = 'control_job_main.py'
 $probeEnvironment = if ($RunSlot23StandbyRecovery) {
     "CLOUD_JOB_SLOT=23,DRY_RUN=false,KP_NET_UNKNOWN_EXIT_ZERO=false,LIVE_PROBE_OUT_OF_WINDOW_AUTHORIZED=$outOfWindowAudit"
 } else {
@@ -142,7 +144,7 @@ for ($attempt = 0; $attempt -lt 12; $attempt++) {
     if ($null -ne $proof) { break }
     Start-Sleep -Seconds 5
 }
-if ($SeparatedRuntime -and ($null -eq $proof -or $proof['producer_source_revision'] -ne $ExpectedCommit)) {
+if ($null -eq $proof -or $proof['producer_source_revision'] -ne $ExpectedCommit) {
     throw 'Published calculation source differs from the release; control rollout is blocked.'
 }
 & (Join-Path $PSScriptRoot 'assert_control_probe_evidence.ps1') -Proof $proof
@@ -152,8 +154,4 @@ $proof | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 -LiteralPath (Joi
 
 Write-Host "LIVE POST-DEPLOY PROBE PASSED for source $ExpectedCommit"
 Write-Host "Out-of-window override supplied: $outOfWindowAudit"
-if ($SeparatedRuntime) {
-    Write-Host 'Verified: published canonical CSV/model calculation -> original plan SHA/freshness -> real forced/green SET/readback -> exact restore/readback.'
-} else {
-    Write-Host 'Verified: KP-NET CSV download -> plan generation -> real 03 forced SET/readback -> real 07 green SET/readback -> exact snapshot restore/readback.'
-}
+Write-Host 'Verified: published canonical CSV/model calculation -> original plan SHA/freshness -> real forced/green SET/readback -> exact restore/readback.'

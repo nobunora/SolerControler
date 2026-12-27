@@ -55,7 +55,7 @@ def test_protected_boundaries_have_local_20260829_locks() -> None:
         ("app/runtime/slot_orchestration.py", "def _run_day_07"),
         ("app/runtime/cloud_job.py", "def _monitor_partial_forced_and_stop("),
         ("app/runtime/night_soc_time_contract.py", "CONTROL_HARD_CUTOFF"),
-        ("scripts/deploy_gcp_jobs.ps1", "run jobs deploy $Job03Name"),
+        ("scripts/apply_job_manifest_from_env.ps1", "$job03 = $jobs['solar-battery-03']"),
     )
     for relative, symbol in boundaries:
         source = (ROOT / relative).read_text(encoding="utf-8")

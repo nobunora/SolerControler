@@ -182,7 +182,7 @@ if ((Get-FileHash -LiteralPath $state.proof_path -Algorithm SHA256).Hash.ToLower
 Invoke-Stage 'jobs' {
     Assert-Idle
     Invoke-Cloud @('run', 'jobs', 'update', 'solar-forecast-daily', '--region', $region, '--project', $project,
-        '--image', "$imageBase@$($state.image_digest)", '--update-env-vars', "PLAN_SOURCE_REVISION=$commit,PLAN_IMAGE_DIGEST=$($state.image_digest)") | Out-Null
+        '--image', "$imageBase@$($state.image_digest)", '--task-timeout', '900', '--update-env-vars', "PLAN_SOURCE_REVISION=$commit,PLAN_IMAGE_DIGEST=$($state.image_digest)") | Out-Null
 }
 Invoke-Stage 'verification' {
     $after = Read-Inventory
@@ -206,6 +206,9 @@ Invoke-Stage 'verification' {
     $expected = $before['solar-forecast-daily'].spec | ConvertTo-Json -Depth 100 | ConvertFrom-Json -AsHashtable
     $expectedContainer = $expected.template.spec.template.spec.containers[0]
     $expectedContainer.image = $actual.image
+    $actualTimeout = $after['solar-forecast-daily'].spec.template.spec.template.spec.timeoutSeconds
+    if ([int]$actualTimeout -ne 900) { throw 'Forecast task timeout readback mismatch.' }
+    $expected.template.spec.template.spec.timeoutSeconds = $actualTimeout
     foreach ($key in @('PLAN_SOURCE_REVISION', 'PLAN_IMAGE_DIGEST')) {
         $entries = @($actual.env | Where-Object { $_.name -eq $key })
         $value = if ($key -eq 'PLAN_SOURCE_REVISION') { $commit } else { $state.image_digest }

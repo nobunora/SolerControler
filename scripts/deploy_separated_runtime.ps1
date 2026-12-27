@@ -274,6 +274,7 @@ Invoke-Stage 'planner' {
     foreach ($job in @('solar-forecast-daily', 'solar-drive-backup')) { Assert-Idle $job }
     Invoke-Cloud @('run', 'jobs', 'update', 'solar-forecast-daily', '--region', $region, '--project', $project,
         '--image', (Get-Image 'planner'), '--command', 'python', '--args', 'planner_job_main.py',
+        '--task-timeout', '900',
         '--update-env-vars', "PLAN_SOURCE_REVISION=$commit,PLAN_IMAGE_DIGEST=$($state.image_digests.planner),KP_CSV_PLOT_ENABLED=false") | Out-Null
     # Retain the existing backup command, arguments, memory, SA and secret refs.
     Invoke-Cloud @('run', 'jobs', 'update', 'solar-drive-backup', '--region', $region, '--project', $project,

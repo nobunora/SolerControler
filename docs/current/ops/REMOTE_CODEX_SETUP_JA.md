@@ -41,7 +41,7 @@
 
 - KP-NETへログインする。
 - KP-NETの設定を変更する。
-- `scripts/deploy_gcp_jobs.ps1` などの本番デプロイを実行する。
+- `scripts/deploy_production_from_env.ps1` などの本番デプロイを実行する。
 - `gcloud run jobs execute` で本番ジョブを実行する。
 - Secret Managerを作成、更新、表示する。
 - `.env` の秘密値を表示する。
@@ -68,7 +68,6 @@ work
 ```bash
 python -m pip install --upgrade pip
 python -m pip install -r requirements-dev.txt
-python -m pip install -r requirements-runner.txt
 ```
 
 最初に実行する確認:
