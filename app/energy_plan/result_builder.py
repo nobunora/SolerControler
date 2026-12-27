@@ -128,7 +128,7 @@ def _build_energy_model_output(
         ),
     )
     objective = (
-        "minimize_night_charge_plus_day_buy_plus_sell_loss_plus_peak_unmet_plus_monthly_tier_plus_decision_prior_cost"
+        "minimize_night_charge_plus_day_buy_plus_sell_loss_plus_peak_unmet_plus_monthly_tier_cost"
         if cost_payload is not None
         else "legacy_peak_soc_objective"
     )
@@ -192,11 +192,6 @@ def _build_energy_model_output(
             "hourly_weather_pv_shape": pv_forecast.hourly_weather_shape,
             "pv_physical_forecast": pv_forecast.physical_diagnostics,
             "forecast_correction": pv_forecast.correction.get("rationale", {}),
-            "soc_decision_feedback_prior": (
-                cost_payload.get("soc_decision_feedback_prior", {})
-                if isinstance(cost_payload, dict)
-                else {}
-            ),
             "final_pv_forecast": {
                 **final_pv_totals,
                 "source": result_payload["final_pv_forecast_source"],

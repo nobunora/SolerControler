@@ -240,7 +240,6 @@ def _build_plan(monkeypatch, tmp_path, rows):
     monkeypatch.setattr(workflow, "load_monitoring_history", lambda **_: rows)
     monkeypatch.setattr(workflow, "_forecast_from_env_or_api", lambda **_: weather)
     monkeypatch.setattr(workflow, "load_occupancy_events_from_env", lambda: [])
-    monkeypatch.setattr(workflow, "load_soc_decision_prior_from_firestore", lambda **_: {"applied": False})
     monkeypatch.setattr(battery_calibration_state, "load_previous_battery_calibration", lambda **_: {})
     monkeypatch.setattr(workflow, "fit_coefficients_from_rows", lambda _: EnergyModelCoefficients(
         10., 10., 0., .9, 10., .7, .5, .2, 2., -.01, -.01, .001))

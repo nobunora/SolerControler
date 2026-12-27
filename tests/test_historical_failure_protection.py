@@ -78,15 +78,12 @@ def test_missing_billing_days_keep_the_cheap_tariff_lock_and_its_record() -> Non
 
 
 def test_retired_night_soc_lease_is_recorded_and_not_restored() -> None:
-    source = (ROOT / "app/runtime/plan_persistence.py").read_text(encoding="utf-8")
     protection = (ROOT / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")
     retired = protection[protection.index("## 2026-12-27 利用者承認で退役した保護契約"):]
     assert "acquire_night_soc_lease" in retired
     for commit in ("79361c4", "f910b98", "0a804f4", "badd209"):
         assert commit in retired
-    assert "lease" not in source
-    # 唯一の書込み処理なので、復活の判断が終わるまで一緒に消さない。
-    assert "def persist_previous_day_soc_feedback(" in source
+    assert not (ROOT / "app/runtime/plan_persistence.py").exists()
     # leaseをDB非依存の制御へ戻さないlockは、動作中のコード側に残る。
     for path in ("app/runtime/slot_orchestration.py", "app/runtime/cloud_job.py", "app/separated_runtime/control.py"):
         live = (ROOT / path).read_text(encoding="utf-8")

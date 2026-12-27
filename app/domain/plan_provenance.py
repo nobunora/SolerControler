@@ -16,7 +16,6 @@ _CANDIDATE_FIELDS = (
     "expected_sell_kwh",
     "expected_peak_unmet_kwh",
     "expected_monthly_tier_landing_penalty_yen",
-    "decision_prior_cost_yen",
     "rejection_reason",
 )
 

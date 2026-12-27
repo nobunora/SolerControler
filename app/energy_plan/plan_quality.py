@@ -104,28 +104,6 @@ def _selected_pv_uncertainty(
     return _pv_uncertainty_from_forecast(pv_array_forecast if isinstance(pv_array_forecast, dict) else None)
 
 
-def _soc_decision_target_features(
-    *,
-    forecast: dict[str, object],
-    hourly_load_forecast: dict[int, float],
-    hourly_pv_forecast: dict[int, float],
-    final_pv_forecast_source: str,
-) -> dict[str, object]:
-    return {
-        "forecast_pv_kwh": round(sum(max(0.0, value) for value in hourly_pv_forecast.values()), 4),
-        "forecast_load_kwh": round(
-            sum(max(0.0, value) for hour, value in hourly_load_forecast.items() if 7 <= int(hour) < 23),
-            4,
-        ),
-        "forecast_shortwave_radiation_sum_mj_m2": _to_optional_float(
-            forecast.get("shortwave_radiation_sum_mj_m2")
-        ),
-        "forecast_temp_c": _to_optional_float(forecast.get("temp_c")),
-        "weather_class": forecast.get("weather_class"),
-        "final_pv_forecast_source": final_pv_forecast_source,
-    }
-
-
 # readable-code-audit: skip STRUCT-04 — tariff and optimizer settings are read together to create one internally consistent cost model
 def _soc_cost_model_from_env(
     battery_round_trip_efficiency: float,
@@ -234,7 +212,6 @@ def _candidate_reason_summary(optimization_payload: dict[str, object] | None) ->
                 "monthly_tier_landing_penalty_yen": item.get(
                     "expected_monthly_tier_landing_penalty_yen"
                 ),
-                "decision_prior_cost_yen": item.get("decision_prior_cost_yen"),
             }
         )
         if len(out) >= 3:
@@ -253,7 +230,6 @@ def _decision_cost_breakdown(optimization_payload: dict[str, object] | None) -> 
         "monthly_tier_landing_penalty_yen": optimization_payload.get(
             "expected_monthly_tier_landing_penalty_yen"
         ),
-        "decision_prior_yen": optimization_payload.get("decision_prior_cost_yen"),
         "terminal_energy_value_yen": -(_to_optional_float(optimization_payload.get("expected_terminal_energy_credit_yen")) or 0.0),
         "total_expected_yen": optimization_payload.get("total_expected_cost_yen"),
     }

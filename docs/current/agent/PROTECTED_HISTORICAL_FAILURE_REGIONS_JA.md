@@ -124,7 +124,8 @@ test_dashboard_hourly_display.js、test_dashboard_snapshots.pyで日跨ぎ・03�
   拒否・上書きする事故(`79361c4`、`f910b98`、`0a804f4`)。最後の呼出し元は2026-08-30の`badd209`で
   03時制御から外れた。23/03/07の制御にleaseやDB依存を戻さない契約は、上表と`slot_orchestration.py`、
   `cloud_job.py`、`separated_runtime/control.py`のlockで引き続き保護する。
-  同じファイルの`persist_previous_day_soc_feedback`は、SOC判断フィードバックの唯一の書込み処理のため残す。
+  同じファイルに残っていたSOC判断フィードバックの書込み処理は、2026-12-27に利用者が機能ごとの削除を決めたため、
+  ファイルと一緒に削除した。この書込み処理と読取り処理にlockはなかった。
 - `app/energy_plan/pv_selection.py::_build_selected_pv_forecast`のlock。守っていた障害は、SQLiteの校正履歴が
   選択済みの7日を広げ、旧PV校正に範囲外の日を混ぜる事故(2026-10-08の修正`ebe998b`で追加)。最後の呼出し元は
   2026-10-12の`c9f5312`で新しい発電モデルへ置き換わった。予測履歴を完全な実測7日に限る契約は、
