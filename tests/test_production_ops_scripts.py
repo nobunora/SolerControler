@@ -141,3 +141,11 @@ def test_failure_alerts_accept_an_empty_read_response() -> None:
     script = _read("scripts/setup_failure_alerts_from_env.ps1")
     assert "PSObject.Properties.Name" not in script
     assert "$response.PSObject.Properties['entries']" in script
+
+
+def test_failure_alert_readback_does_not_go_through_the_cloud_cli() -> None:
+    # CLIの出力では日本語の説明文が「?」になり、作成直後の照合が失敗した(2026-12-27)。
+    script = _read("scripts/setup_failure_alerts_from_env.ps1")
+    assert "Read-CloudJson @('monitoring', 'policies', 'list')" not in script
+    assert script.count("Find-ByDisplayName (Read-AlertPolicies)") == 1
+    assert "$policies = Read-AlertPolicies" in script
