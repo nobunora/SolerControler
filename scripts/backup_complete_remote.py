@@ -41,10 +41,65 @@ def sha256(path: Path) -> str:
     return value.hexdigest()
 
 
+def _md5_base64(digest: bytes) -> str:
+    """MD5の生バイト列を、GCSのmd5Hashと同じbase64表記にする。"""
+    return base64.b64encode(digest).decode()
+
+
 def _drive_md5(item: dict[str, Any]) -> str | None:
     """Driveの16進MD5を、downloadが照合に使うbase64(GCSと同じ形式)へ変換する。"""
     value = item.get('md5Checksum')
-    return base64.b64encode(bytes.fromhex(value)).decode() if value else None
+    return _md5_base64(bytes.fromhex(value)) if value else None
+
+
+def _existing_file_matches(path: Path, *, digest: str | None, md5: str | None) -> bool:
+    """取得済みファイルが期待するSHA256かMD5に一致すれば、再取得を省ける。"""
+    if not path.exists():
+        return False
+    if digest and sha256(path) == digest:
+        return True
+    return bool(md5) and _md5_base64(hashlib.md5(path.read_bytes()).digest()) == md5
+
+
+def _verify_download(path: Path, received_md5: bytes, *, digest: str | None, md5: str | None) -> None:
+    """受信直後の一時ファイルを照合する。指定されていない形式は検査しない。"""
+    if digest and sha256(path) != digest:
+        raise ReadFailure('Downloaded SHA256 mismatch')
+    if md5 and _md5_base64(received_md5) != md5:
+        raise ReadFailure('Downloaded object MD5 mismatch')
+
+
+def _gcloud_command(arguments: list[str]) -> list[str]:
+    """pwsh -File経由のgcloud起動。値は「--flag=値」にせず、別の引数で渡す。"""
+    return ['pwsh','-NoProfile','-File','scripts/gcloud.ps1',*arguments]
+
+
+def _drive_token_command(account: str) -> list[str]:
+    """Drive読み取り専用の代理トークンを発行するコマンド。"""
+    # 値にURLを含むため「=」で連結すると「:」で分割される。フラグと値を分ける。
+    return _gcloud_command(['auth','print-access-token','--impersonate-service-account',account,'--scopes','https://www.googleapis.com/auth/drive.readonly'])
+
+
+def _repository_list_command(project: str) -> list[str]:
+    """Artifact Registryのリポジトリ一覧を取得するコマンド。"""
+    return _gcloud_command(['artifacts','repositories','list','--project',project,'--format=json'])
+
+
+def _run_external(command: list[str]) -> subprocess.CompletedProcess[str]:
+    """外部コマンドの出力をUTF-8文字列で受け取る。出力は秘密を含むため表示しない。"""
+    return subprocess.run(command,capture_output=True,text=True,encoding='utf-8')
+
+
+def _drive_list_params(folder: str) -> dict[str, Any]:
+    """バックアップ先フォルダ直下の一覧条件。"""
+    return {'q':f"'{folder}' in parents and trashed=false",'fields':'nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)','pageSize':1000,'supportsAllDrives':'true','includeItemsFromAllDrives':'true'}
+
+
+def _soft_deleted_note(item: dict[str, Any], *, bucket_index: int, live_names: set[str]) -> dict[str, Any]:
+    """読めない削除済み世代の参考情報。名前は残さずハッシュだけを記録する。"""
+    return {'category':'soft_deleted_object','stage':'storage','live_version_exists':item['name'] in live_names,
+            'reason':'Provider does not permit reading soft-deleted content without a remote restore',
+            'bucket_index':bucket_index,'object_hash':hashlib.sha256(item['name'].encode()).hexdigest()}
 
 
 class Backup:
@@ -94,6 +149,14 @@ class Backup:
         temp = self.manifest_path.with_suffix('.tmp')
         temp.write_text(json.dumps(self.manifest, ensure_ascii=False, indent=2), encoding='utf-8')
         temp.replace(self.manifest_path)
+
+    def _record_gap(self, category: str, reason: str, **details: Any) -> None:
+        """取得できなかった範囲を記録する。gapがあるbackupはcompleteにならない。"""
+        self.manifest['gaps'].append({'category':category,'reason':reason,**details})
+
+    def _clear_gaps(self, *categories: str) -> None:
+        """取得し直せた分類の不足を取り除く。"""
+        self.manifest['gaps']=[gap for gap in self.manifest['gaps'] if gap['category'] not in categories]
 
     def write(self, name: str, data: Any, *, secret: bool=False) -> Path:
         path = self.output / name
@@ -147,15 +210,13 @@ class Backup:
         except ReadFailure as exc:
             if exc.api_reason=='SERVICE_DISABLED':
                 return {'not_applicable':'API was not enabled at capture time'}
-            self.manifest['gaps'].append({'category':category,'reason':str(exc)})
+            self._record_gap(category,str(exc))
             self.save()
             return {'unavailable':str(exc)}
 
     def download(self, url: str, path: Path, *, params: dict[str, Any] | None=None, headers: dict[str, str] | None=None, digest: str | None=None, md5: str | None=None) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            if digest and sha256(path)==digest:return
-            if md5 and base64.b64encode(hashlib.md5(path.read_bytes()).digest()).decode()==md5:return
+        if _existing_file_matches(path,digest=digest,md5=md5):return
         temporary = path.with_suffix('.partial')
         response = self.request(url, params=params, headers=headers, stream=True)
         checksum = hashlib.md5()  # GCS's transport checksum, not a security digest.
@@ -163,10 +224,7 @@ class Backup:
             for chunk in response.raw.stream(1024*1024, decode_content=False):
                 stream.write(chunk); checksum.update(chunk)
         response.close()
-        if digest and sha256(temporary) != digest:
-            raise ReadFailure('Downloaded SHA256 mismatch')
-        if md5 and base64.b64encode(checksum.digest()).decode() != md5:
-            raise ReadFailure('Downloaded object MD5 mismatch')
+        _verify_download(temporary,checksum.digest(),digest=digest,md5=md5)
         temporary.replace(path)
 
     def firestore(self) -> dict[str, Any]:
@@ -211,7 +269,7 @@ class Backup:
             self.write(f'firestore/database-{index}-indexes.json',{'indexes':indexes})
             self.write(f'firestore/database-{index}-fields.json',{'fields':list(fields.values())})
             count+=len(indexes)
-        self.manifest['gaps']=[g for g in self.manifest['gaps'] if g['category'] not in ['firestore_indexes','firestore_field_settings']]
+        self._clear_gaps('firestore_indexes','firestore_field_settings')
         return {'indexes':count,'databases':len(databases)}
 
     def storage(self) -> dict[str, Any]:
@@ -243,8 +301,7 @@ class Backup:
                 else:
                     item['content_status']='requires_remote_restore_before_download'
                     # 復元（書き込み）なしでは決して読めないため、不足ではなく参考情報として残す。
-                    self.manifest['notes'].append({'category':'soft_deleted_object','stage':'storage','live_version_exists':item['name'] in live_names,
-                                                   'reason':'Provider does not permit reading soft-deleted content without a remote restore','bucket_index':i,'object_hash':hashlib.sha256(item['name'].encode()).hexdigest()})
+                    self.manifest['notes'].append(_soft_deleted_note(item,bucket_index=i,live_names=live_names))
             self.write(f'storage/bucket-{i}-objects.json',objects)
             self.write(f'storage/bucket-{i}-soft-deleted.json',soft)
             print('Storage bucket copied; objects',len(objects),'soft-deleted',len(soft),flush=True)
@@ -313,7 +370,7 @@ class Backup:
 
     def registry(self) -> dict[str, Any]:
         # gcloud's repository list omits registryUri; derive it from the resource.
-        result=subprocess.run(['pwsh','-NoProfile','-File','scripts/gcloud.ps1','artifacts','repositories','list','--project',self.project,'--format=json'],capture_output=True,text=True,encoding='utf-8')
+        result=_run_external(_repository_list_command(self.project))
         if result.returncode: raise ReadFailure('Repository inventory failed')
         repos=json.loads(result.stdout);self.write('registry/repositories.json',repos)
         images=[];blobs=set()
@@ -334,7 +391,7 @@ class Backup:
         descriptors=[]
         for repo in repos:
             if repo.get('format')!='DOCKER':
-                self.manifest['gaps'].append({'category':'non_docker_repository','reason':'Format not covered'});continue
+                self._record_gap('non_docker_repository','Format not covered');continue
             rows=self.items('https://artifactregistry.googleapis.com/v1/'+repo['name']+'/dockerImages','dockerImages',params={'pageSize':1000})
             for image in rows:
                 uri=image['uri']; host,package_digest=uri.split('/',1);package,digest=package_digest.rsplit('@',1)
@@ -370,8 +427,8 @@ class Backup:
                     descriptor['annotations']={'solarcontroller.recovery.source':uri,'solarcontroller.recovery.reference':recovery_uri}
                     print('Required cached image copied and digest verified',flush=True)
                 except ReadFailure as recovery_error:
-                    self.manifest['gaps'].append({'category':'deployed_image_unavailable','reason':str(recovery_error),
-                                                  'reference_hash':hashlib.sha256(uri.encode()).hexdigest()})
+                    self._record_gap('deployed_image_unavailable',str(recovery_error),
+                                     reference_hash=hashlib.sha256(uri.encode()).hexdigest())
                     continue
             descriptor.setdefault('annotations',{})['org.opencontainers.image.ref.name']=uri
             descriptors.append(descriptor);extra+=1
@@ -404,7 +461,7 @@ class Backup:
             while token:
                 url=specs.get(key)
                 if not url:
-                    self.manifest['gaps'].append({'category':key,'reason':'Additional inventory page required'});break
+                    self._record_gap(key,'Additional inventory page required');break
                 page=self.request(url,params={'pageToken':token}).json()
                 for item_key,items in page.items():
                     if isinstance(items,list):data.setdefault(item_key,[]).extend(items)
@@ -434,7 +491,7 @@ class Backup:
                     local=self.output/value_path;local.parent.mkdir(parents=True,exist_ok=True);local.write_bytes(payload)
                     version['recovery_file']=value_path
                 elif version['state']=='DISABLED':
-                    self.manifest['gaps'].append({'category':'disabled_secret_version','reason':'Payload requires enabling the version to read it'})
+                    self._record_gap('disabled_secret_version','Payload requires enabling the version to read it')
             output.append({'secret':secret,'versions':versions,'iam':self.optional('secret_iam',base+secret['name']+':getIamPolicy')})
         self.write('secrets/secret_versions.private.json',output,secret=True)
         return {'secrets':len(secrets),'enabled_version_payloads':values,'encrypted':False}
@@ -464,32 +521,44 @@ class Backup:
         revision=subprocess.run(['git','rev-parse','HEAD'],check=True,capture_output=True,text=True).stdout.strip()
         return {'source_revision':revision,'git_bundle_verified':True,'env_encrypted':False,'sqlite_backup':True}
 
+    def _list_drive_files(self, params: dict[str, Any]) -> list[Any]:
+        return self.items('https://www.googleapis.com/drive/v3/files','files',params=params)
+
+    def _list_drive_files_by_impersonation(self, params: dict[str, Any]) -> list[Any] | None:
+        """実行用サービスアカウントの代理で一覧する。使えなければNone。"""
+        account=os.environ.get('GCP_RUN_SERVICE_ACCOUNT')
+        if not account:return None
+        result=_run_external(_drive_token_command(account))
+        if result.returncode!=0:return None
+        # 成功時は後続のdownloadも同じ代理トークンを使う。元へ戻すのは呼び出し側。
+        self.session.headers['Authorization']='Bearer '+result.stdout.strip()
+        try:return self._list_drive_files(params)
+        except ReadFailure:return None
+
+    def _copy_drive_files(self, rows: list[Any]) -> None:
+        """一覧のファイルを取得してdrive/files.jsonを残す。認証経路によらず共通。"""
+        for item in rows:
+            if item['mimeType'].startswith('application/vnd.google-apps.'):
+                self._record_gap('drive_native_file','Native export required');continue
+            target=self.output/'drive/files'/item['id']
+            self.download('https://www.googleapis.com/drive/v3/files/'+item['id'],target,params={'alt':'media','supportsAllDrives':'true'},headers={'Accept-Encoding':'identity'},md5=_drive_md5(item))
+            item['local_file']=str(target.relative_to(self.output))
+        self.write('drive/files.json',rows)
+
     def drive(self) -> dict[str, Any]:
         folder=os.environ.get('DRIVE_BACKUP_FOLDER_ID')
         if not folder:return {'configured':False}
-        params={'q':f"'{folder}' in parents and trashed=false",'fields':'nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)','pageSize':1000,'supportsAllDrives':'true','includeItemsFromAllDrives':'true'}
+        params=_drive_list_params(folder)
         original=self.session.headers['Authorization']
         try:
-            rows=self.items('https://www.googleapis.com/drive/v3/files','files',params=params)
+            rows=self._list_drive_files(params)
         except ReadFailure:
-            account=os.environ.get('GCP_RUN_SERVICE_ACCOUNT')
-            if account:
-                result=subprocess.run(['pwsh','-NoProfile','-File','scripts/gcloud.ps1','auth','print-access-token','--impersonate-service-account',account,'--scopes','https://www.googleapis.com/auth/drive.readonly'],capture_output=True,text=True,encoding='utf-8')
-                if result.returncode==0:
-                    self.session.headers['Authorization']='Bearer '+result.stdout.strip()
-                    try:rows=self.items('https://www.googleapis.com/drive/v3/files','files',params=params)
-                    except ReadFailure:rows=None
-                    if rows is not None:
-                        self.manifest['gaps']=[g for g in self.manifest['gaps'] if g['category']!='drive_archive']
-                        for item in rows:
-                            if item['mimeType'].startswith('application/vnd.google-apps.'):
-                                self.manifest['gaps'].append({'category':'drive_native_file','reason':'Native export required'});continue
-                            target=self.output/'drive/files'/item['id']
-                            self.download('https://www.googleapis.com/drive/v3/files/'+item['id'],target,params={'alt':'media','supportsAllDrives':'true'},headers={'Accept-Encoding':'identity'},md5=_drive_md5(item))
-                            item['local_file']=str(target.relative_to(self.output))
-                        self.write('drive/files.json',rows)
-                        self.session.headers['Authorization']=original
-                        return {'configured':True,'files':len(rows),'auth_method':'configured_service_account_impersonation'}
+            impersonated=self._list_drive_files_by_impersonation(params)
+            if impersonated is not None:
+                self._clear_gaps('drive_archive')
+                self._copy_drive_files(impersonated)
+                self.session.headers['Authorization']=original
+                return {'configured':True,'files':len(impersonated),'auth_method':'configured_service_account_impersonation'}
             # Application Default Credentials may have Drive scope separately from gcloud.
             import google.auth
             import google.auth.transport.requests
@@ -500,20 +569,12 @@ class Backup:
                 if not credentials.token:
                     raise ReadFailure('Drive credentials did not provide an access token')
                 self.session.headers['Authorization']='Bearer '+credentials.token
-                rows=self.items('https://www.googleapis.com/drive/v3/files','files',params=params)
+                rows=self._list_drive_files(params)
             except Exception:
-                self.manifest['gaps'].append({'category':'drive_archive','reason':'Drive read authorization unavailable'})
+                self._record_gap('drive_archive','Drive read authorization unavailable')
                 self.session.headers['Authorization']=original
                 return {'configured':True,'copied':False}
-        if rows is None:
-            raise ReadFailure('Drive file inventory was not obtained')
-        for item in rows:
-            if item['mimeType'].startswith('application/vnd.google-apps.'):
-                self.manifest['gaps'].append({'category':'drive_native_file','reason':'Native export required'});continue
-            target=self.output/'drive/files'/item['id']
-            self.download('https://www.googleapis.com/drive/v3/files/'+item['id'],target,params={'alt':'media','supportsAllDrives':'true'},headers={'Accept-Encoding':'identity'},md5=_drive_md5(item))
-            item['local_file']=str(target.relative_to(self.output))
-        self.write('drive/files.json',rows)
+        self._copy_drive_files(rows)
         self.session.headers['Authorization']=original
         return {'configured':True,'files':len(rows)}
 
