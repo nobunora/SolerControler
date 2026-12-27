@@ -317,3 +317,172 @@ def test_drive_checksum_is_converted_from_hex_before_comparing() -> None:
     assert module._drive_md5({"md5Checksum": digest.hexdigest()}) == base64.b64encode(digest.digest()).decode()
     assert module._drive_md5({}) is None
     assert "md5=item.get('md5Checksum')" not in path.read_text(encoding="utf-8")
+
+
+# --- 外部境界の固定(コマンド引数・checksum形式・gap/note記録・Drive取得の共通化) ---
+
+GCLOUD = ['pwsh', '-NoProfile', '-File', 'scripts/gcloud.ps1']
+ACCOUNT = 'runner@example.invalid'
+TOKEN_COMMAND = GCLOUD + ['auth', 'print-access-token', '--impersonate-service-account', ACCOUNT,
+                          '--scopes', 'https://www.googleapis.com/auth/drive.readonly']
+
+
+def assert_no_colon_in_joined_flags(command):
+    """pwsh -File は「--flag=a:b」を分割するため、その形を禁止する。"""
+    assert not [part for part in command if part.startswith('-') and '=' in part and ':' in part]
+
+
+def record_commands(module, monkeypatch, *, returncode=0, stdout=''):
+    """subprocess.runを差し替え、外部プロセスを起動せずに引数を控える。"""
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=returncode, stdout=stdout)
+
+    monkeypatch.setattr(module.subprocess, 'run', run)
+    return calls
+
+
+def test_registry_passes_exact_repository_list_arguments(backup, module, monkeypatch):
+    calls = record_commands(module, monkeypatch, stdout='[]')
+    backup.registry()
+    [(command, kwargs)] = calls
+    assert command == GCLOUD + ['artifacts', 'repositories', 'list', '--project', 'test-project', '--format=json']
+    assert kwargs == {'capture_output': True, 'text': True, 'encoding': 'utf-8'}
+    assert_no_colon_in_joined_flags(command)
+
+
+def test_local_stage_passes_exact_git_arguments(backup, module, monkeypatch, tmp_path):
+    work = tmp_path / 'work'
+    for name in ['.env', 'scripts/backup_complete_remote.py', 'docs/current/ops/COMPLETE_LOCAL_RECOVERY_BACKUP_JA.md',
+                 'tests/test_complete_remote_backup.py', 'artifacts/solar_monitor.db']:
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'')
+    monkeypatch.chdir(work)
+    calls = record_commands(module, monkeypatch, stdout=b'')
+    # revisionの取得だけは文字列を読むため、bytesでもstripできる値で足りる。
+    backup.local()
+    bundle = str(backup.output / 'local' / 'source.bundle')
+    commands = [command for command, _ in calls]
+    assert commands == [['git', 'bundle', 'create', bundle, '--all'], ['git', 'bundle', 'verify', bundle],
+                        ['git', 'diff', '--binary'], ['git', 'diff', '--binary', '--cached'],
+                        ['git', 'rev-parse', 'HEAD']]
+    for command in commands:
+        assert_no_colon_in_joined_flags(command)
+
+
+def test_drive_checksum_formats(module):
+    digest = hashlib.md5(b'drive')
+    encoded = base64.b64encode(digest.digest()).decode()
+    assert module._md5_base64(digest.digest()) == encoded
+    assert module._drive_md5({'md5Checksum': digest.hexdigest().upper()}) == encoded
+    assert module._drive_md5({'md5Checksum': ''}) is None
+    with pytest.raises(ValueError):
+        module._drive_md5({'md5Checksum': encoded})
+
+
+def test_existing_file_and_download_verification_use_base64_md5(module, tmp_path):
+    path = tmp_path / 'blob'
+    assert not module._existing_file_matches(path, digest=None, md5=None)
+    path.write_bytes(b'data')
+    raw = hashlib.md5(b'data')
+    encoded = base64.b64encode(raw.digest()).decode()
+    assert module._existing_file_matches(path, digest=None, md5=encoded)
+    assert module._existing_file_matches(path, digest=hashlib.sha256(b'data').hexdigest(), md5=None)
+    assert not module._existing_file_matches(path, digest=None, md5=raw.hexdigest())
+    assert not module._existing_file_matches(path, digest=None, md5=None)
+    module._verify_download(path, raw.digest(), digest=None, md5=encoded)
+    with pytest.raises(module.ReadFailure, match='Downloaded object MD5 mismatch'):
+        module._verify_download(path, raw.digest(), digest=None, md5=raw.hexdigest())
+    with pytest.raises(module.ReadFailure, match='Downloaded SHA256 mismatch'):
+        module._verify_download(path, raw.digest(), digest='0' * 64, md5=encoded)
+
+
+def test_soft_deleted_note_format(module):
+    note = module._soft_deleted_note({'name': 'private-a'}, bucket_index=3, live_names={'private-a'})
+    assert list(note.items()) == [
+        ('category', 'soft_deleted_object'), ('stage', 'storage'), ('live_version_exists', True),
+        ('reason', 'Provider does not permit reading soft-deleted content without a remote restore'),
+        ('bucket_index', 3), ('object_hash', hashlib.sha256(b'private-a').hexdigest())]
+
+
+def test_gap_record_format_and_clearing(backup):
+    backup._record_gap('drive_archive', 'first')
+    backup._record_gap('deployed_image_unavailable', 'second', reference_hash='abc')
+    assert [list(gap) for gap in backup.manifest['gaps']] == [
+        ['category', 'reason'], ['category', 'reason', 'reference_hash']]
+    backup._clear_gaps('drive_archive')
+    assert backup.manifest['gaps'] == [{'category': 'deployed_image_unavailable', 'reason': 'second',
+                                        'reference_hash': 'abc'}]
+
+
+def fake_drive(backup, module, monkeypatch, *, failing_tokens, adc_token='adc-token'):
+    """Driveの一覧・認証・代理トークン発行を差し替える。通信はしない。"""
+    import google.auth
+    import google.auth.transport.requests
+
+    monkeypatch.setenv('DRIVE_BACKUP_FOLDER_ID', 'test-folder')
+    monkeypatch.setenv('GCP_RUN_SERVICE_ACCOUNT', ACCOUNT)
+    rows = [{'id': 'file-one', 'mimeType': 'application/zip', 'md5Checksum': '00' * 16},
+            {'id': 'native', 'mimeType': 'application/vnd.google-apps.document'}]
+
+    def items(url, key, params=None):
+        assert (url, key) == ('https://www.googleapis.com/drive/v3/files', 'files')
+        assert params['q'] == "'test-folder' in parents and trashed=false"
+        if backup.session.headers['Authorization'].removeprefix('Bearer ') in failing_tokens:
+            raise module.ReadFailure('HTTP 403 read failed')
+        return [dict(row) for row in rows]
+
+    monkeypatch.setattr(backup, 'items', items)
+    monkeypatch.setattr(google.auth, 'default', lambda scopes: (
+        SimpleNamespace(token=adc_token, refresh=lambda request: None), None))
+    monkeypatch.setattr(google.auth.transport.requests, 'Request', lambda: None)
+    return record_commands(module, monkeypatch, stdout='impersonated-token\n')
+
+
+@pytest.mark.parametrize(('failing', 'used_token', 'auth_method'), [
+    (set(), 'fake-not-a-real-token', None),
+    ({'fake-not-a-real-token'}, 'impersonated-token', 'configured_service_account_impersonation'),
+    ({'fake-not-a-real-token', 'impersonated-token'}, 'adc-token', None),
+])
+def test_every_drive_auth_path_copies_through_the_shared_function(backup, module, monkeypatch,
+                                                                  failing, used_token, auth_method):
+    calls = fake_drive(backup, module, monkeypatch, failing_tokens=failing)
+    copied, downloads = [], []
+    original_copy = backup._copy_drive_files
+
+    def copy(rows):
+        copied.append(len(rows))
+        original_copy(rows)
+
+    def download(url, path, **kwargs):
+        downloads.append((url, backup.session.headers['Authorization'], kwargs))
+
+    monkeypatch.setattr(backup, '_copy_drive_files', copy)
+    monkeypatch.setattr(backup, 'download', download)
+    result = backup.drive()
+    expected = {'configured': True, 'files': 2}
+    if auth_method:
+        expected['auth_method'] = auth_method
+    assert result == expected and copied == [2]
+    assert downloads == [('https://www.googleapis.com/drive/v3/files/file-one', 'Bearer ' + used_token,
+                          {'params': {'alt': 'media', 'supportsAllDrives': 'true'},
+                           'headers': {'Accept-Encoding': 'identity'},
+                           'md5': base64.b64encode(bytes(16)).decode()})]
+    assert backup.manifest['gaps'] == [{'category': 'drive_native_file', 'reason': 'Native export required'}]
+    assert backup.session.headers['Authorization'] == 'Bearer fake-not-a-real-token'
+    assert len(json.loads((backup.output / 'drive/files.json').read_bytes())) == 2
+    assert [command for command, _ in calls] == ([TOKEN_COMMAND] if failing else [])
+    for command, _ in calls:
+        assert_no_colon_in_joined_flags(command)
+
+
+def test_drive_without_any_authorization_records_gap_and_restores_header(backup, module, monkeypatch):
+    fake_drive(backup, module, monkeypatch,
+               failing_tokens={'fake-not-a-real-token', 'impersonated-token', 'adc-token'})
+    monkeypatch.setattr(backup, '_copy_drive_files', lambda rows: pytest.fail('Nothing to copy'))
+    assert backup.drive() == {'configured': True, 'copied': False}
+    assert backup.manifest['gaps'] == [{'category': 'drive_archive', 'reason': 'Drive read authorization unavailable'}]
+    assert backup.session.headers['Authorization'] == 'Bearer fake-not-a-real-token'
