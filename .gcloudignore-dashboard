@@ -6,6 +6,7 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
 .mypy_cache/
 .pytest_cache/
 artifacts/
@@ -24,3 +25,14 @@ db_pipeline_main.py
 sheets_export_main.py
 README.md
 *.md
+# 手元専用のフォルダは送らない(agentのworktree、索引、エディタ・検査のcache、ローカルDB)。
+.claude/
+.codebase-memory/
+.vscode/
+.playwright-cli/
+.import_linter_cache/
+.ruff_cache/
+/seed/
+/scratch/
+/tmp/
+/.worktrees/

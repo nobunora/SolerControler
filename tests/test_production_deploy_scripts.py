@@ -871,3 +871,32 @@ def test_job_manifest_check_is_read_only() -> None:
 
     for mutation in ("'update'", "'deploy'", "'create'", "'delete'", "'execute'", "'replace'"):
         assert mutation not in script
+
+
+@pytest.mark.parametrize(
+    ("ignore_name", "dockerfiles"),
+    (
+        (".gcloudignore-separated", ("Dockerfile.planner", "Dockerfile.control", "Dockerfile.web")),
+        (".gcloudignore-runner", ("Dockerfile",)),
+        (".gcloudignore-dashboard", ("Dockerfile.dashboard",)),
+        (".dockerignore", ("Dockerfile", "Dockerfile.planner", "Dockerfile.control", "Dockerfile.web")),
+    ),
+)
+def test_build_context_excludes_local_only_paths_but_keeps_copied_sources(
+    ignore_name: str, dockerfiles: tuple[str, ...]
+) -> None:
+    patterns = [
+        line.strip() for line in (ROOT / ignore_name).read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    for required in (".claude/", ".codebase-memory/", ".vscode/", "artifacts/"):
+        assert required in patterns
+    excluded = {pattern.strip("/") for pattern in patterns if not pattern.startswith("!")}
+    for dockerfile in dockerfiles:
+        for line in (ROOT / dockerfile).read_text(encoding="utf-8").splitlines():
+            if not line.startswith("COPY ") or "--from=" in line:
+                continue
+            for source in line.split()[1:-1]:
+                parts = source.removeprefix("./").rstrip("/").split("/")
+                for depth in range(1, len(parts) + 1):
+                    assert "/".join(parts[:depth]) not in excluded, f"{ignore_name} excludes {source}"

@@ -22,3 +22,12 @@ docs/
 *.db-*
 *.zip
 *.bak
+# 手元専用のフォルダは送らない(agentのworktree、索引、エディタ・検査のcache、ローカルDB)。
+.claude/
+.vscode/
+.playwright-cli/
+.import_linter_cache/
+/seed/
+/scratch/
+/tmp/
+/.worktrees/
