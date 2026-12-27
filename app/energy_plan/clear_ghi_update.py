@@ -15,6 +15,7 @@ from google.api_core.exceptions import GoogleAPICallError
 from requests import RequestException
 from numpy.linalg import LinAlgError
 
+from app.configuration.data_backend import reject_removed_backend
 from app.backup.night_plan_archive import night_plan_archive_prefix
 from app.forecasting.clear_ghi_observations import fetch_satellite_original, observed_day_records, site_fingerprint, training_records
 from app.forecasting.clear_ghi_store import ClearGhiStore
@@ -29,6 +30,7 @@ BOOTSTRAP_SAMPLE_LIMIT = 48 * 1096
 
 def _bootstrap_actual_rows(context: EnergyModelContext, *, deadline: float | None = None) -> list[dict[str, Any]]:
     """Explicit bounded bootstrap, outside the seven-day load/PV history contract."""
+    reject_removed_backend(os.getenv("DATA_BACKEND", ""))
     raw: list[dict[str, Any]] = []
     remaining = 30.0 if deadline is None else min(30.0, deadline - time.monotonic())
     if remaining <= 0:

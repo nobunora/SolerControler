@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from typing import Any
 
 from app.forecasting.occupancy import OCCUPANCY_SCHEDULE_HEADERS, OCCUPANCY_SCHEDULE_TAB
+from app.configuration.data_backend import reject_removed_backend
 from app.configuration.environment import env_bool
 
 
@@ -756,28 +757,6 @@ def _load_sqlite_tables(db_path: Path) -> dict[str, list[dict[str, Any]]]:
         conn.close()
 
 
-def _load_postgres_tables() -> dict[str, list[dict[str, Any]]]:
-    from app.operations.postgres import open_postgres
-
-    conn = open_postgres()
-    try:
-        with conn.cursor() as cur:
-            def q(sql: str) -> list[dict[str, Any]]:
-                cur.execute(sql)
-                return list(cur.fetchall())
-
-            return {
-                "sunshine_daily": q("SELECT * FROM sunshine_daily ORDER BY date"),
-                "cost_daily": q("SELECT * FROM cost_daily ORDER BY date"),
-                "battery_daily_metrics": q("SELECT * FROM battery_daily_metrics ORDER BY date"),
-                "model_parameters": q("SELECT * FROM model_parameters ORDER BY name"),
-                "settings_events": q("SELECT * FROM settings_events ORDER BY recorded_at"),
-                "pipeline_runs": q("SELECT * FROM pipeline_runs ORDER BY recorded_at"),
-            }
-    finally:
-        conn.close()
-
-
 def _load_firestore_tables() -> dict[str, list[dict[str, Any]]]:
     from app.operations.firestore import open_firestore
 
@@ -800,8 +779,7 @@ def _load_firestore_tables() -> dict[str, list[dict[str, Any]]]:
 
 
 def _load_tables(cfg: SheetsExportConfig) -> dict[str, list[dict[str, Any]]]:
-    if cfg.backend == "postgres":
-        return _load_postgres_tables()
+    reject_removed_backend(cfg.backend)
     if cfg.backend == "firestore":
         return _load_firestore_tables()
     return _load_sqlite_tables(cfg.sqlite_db_path)
@@ -816,6 +794,8 @@ def run_export(*, slot: str) -> int:
     if cfg.slot_only and slot != cfg.slot_only:
         print(f"[sheets_export] skip: slot={slot} target={cfg.slot_only}")
         return 0
+    # スプレッドシートを作成・変更する前に拒否する
+    reject_removed_backend(cfg.backend)
     now_utc = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     today_jst = _today_jst_str(cfg.timezone)
     sheets, drive = _google_services()

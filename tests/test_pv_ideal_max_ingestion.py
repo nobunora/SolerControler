@@ -102,7 +102,7 @@ def test_post_initialization_hour_requires_a_post_initialization_issue(tmp_path,
         assert report["hourly"][0]["status"] == ("EXCEEDED" if verified else "UNVERIFIED_ISSUE_TIME")
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres", "firestore"])
+@pytest.mark.parametrize("backend", ["sqlite", "firestore"])
 def test_pipeline_calls_maximum_update_after_backend_success_including_duplicate_import(monkeypatch, tmp_path, backend):
     from app.operations import workflow
     cfg = SimpleNamespace(artifacts_dir=tmp_path, slot="manual-csv", write_only_slot_23=False,
@@ -125,7 +125,7 @@ def test_inactive_local_feature_does_not_load_forecast_configuration_or_cloud(mo
     assert ingestion.update_ideal_max_after_import([], artifacts_dir=tmp_path, as_of=START)["status"] == "uninitialized"
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres", "firestore"])
+@pytest.mark.parametrize("backend", ["sqlite", "firestore"])
 @pytest.mark.parametrize("error_type", [TimeoutError, ValueError, OSError, PreconditionFailed])
 def test_optional_ledger_failure_does_not_fail_completed_import(monkeypatch, tmp_path, capsys, backend, error_type):
     from app.operations import workflow
@@ -150,7 +150,7 @@ def test_optional_ledger_failure_does_not_fail_completed_import(monkeypatch, tmp
     assert "private storage identifier" not in output
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres", "firestore"])
+@pytest.mark.parametrize("backend", ["sqlite", "firestore"])
 def test_primary_import_failure_still_stops_and_never_calls_ledger(monkeypatch, tmp_path, backend):
     from app.operations import workflow
     cfg = SimpleNamespace(artifacts_dir=tmp_path, slot="manual-csv", write_only_slot_23=False,
