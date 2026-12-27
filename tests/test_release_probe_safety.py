@@ -6,6 +6,7 @@ import shutil
 import subprocess
 
 import pytest
+from pwsh_support import MEMOIZE_PYTHON_PS, PWSH_HANG_GUARD_SECONDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,32 +21,55 @@ def invoke_guard(tmp_path, script, function, parameters):
     driver = tmp_path / 'guard.ps1'
     driver.write_text('''param([string]$Source,[string]$FunctionName,[string]$Fixture)
 $ErrorActionPreference='Stop'
+# 型の検査で出る日本語のエラー文を結果に含めるため、出力をUTF-8に固定する。
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 Set-StrictMode -Version Latest
+''' + MEMOIZE_PYTHON_PS + '''
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Source parse failed'}
 $definition=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $FunctionName},$true)
 if(-not $definition){throw 'Guard definition missing'}
 . ([scriptblock]::Create($definition.Extent.Text))
-$parameters=Get-Content -Raw -LiteralPath $Fixture | ConvertFrom-Json -AsHashtable
-if($parameters.ContainsKey('Scenarios')){
- $outcomes=@(foreach($scenario in $parameters.Scenarios){
+$input_=Get-Content -Raw -LiteralPath $Fixture | ConvertFrom-Json -AsHashtable
+if($input_.ContainsKey('Scenarios')){
+ $outcomes=@(foreach($scenario in $input_.Scenarios){
   try { & $FunctionName -Execution $scenario; $true } catch { $false }
  })
  ConvertTo-Json -InputObject $outcomes -Compress
  exit 0
 }
-if($parameters.ContainsKey('Rows')){
- $script:rowsJson=ConvertTo-Json -InputObject @($parameters.Rows) -Depth 10 -Compress
- $parameters.Remove('Rows')
- $project='test-only';$region='test-only'
- function Invoke-Cloud([string[]]$Arguments){return $script:rowsJson}
- function Invoke-SocCloud([string[]]$Arguments){return $script:rowsJson}
-}
-& $FunctionName @parameters
+$outcomes=@(foreach($parameters in $input_.Batch){
+ if($parameters.ContainsKey('Rows')){
+  $script:rowsJson=ConvertTo-Json -InputObject @($parameters.Rows) -Depth 10 -Compress
+  $parameters.Remove('Rows')
+  $project='test-only';$region='test-only'
+  function Invoke-Cloud([string[]]$Arguments){return $script:rowsJson}
+  function Invoke-SocCloud([string[]]$Arguments){return $script:rowsJson}
+ }
+ try { $null = & $FunctionName @parameters; @{accepted=$true;error=''} }
+ catch { @{accepted=$false;error=[string]$_} }
+})
+ConvertTo-Json -InputObject $outcomes -Depth 3 -Compress
 ''', encoding='utf-8')
     return subprocess.run([pwsh, '-NoProfile', '-File', str(driver), str(ROOT / script), function, str(fixture)],
-                          capture_output=True, text=True, encoding='utf-8', timeout=20)
+                          capture_output=True, text=True, encoding='utf-8', timeout=PWSH_HANG_GUARD_SECONDS)
+
+
+_GUARD_OUTCOMES: dict = {}
+
+
+def guard_outcome(tmp_path, script, function, batch, index):
+    """同じ関数の全ケースを1回のpwsh起動で判定し、index番目の結果を返す。"""
+    batch_json = json.dumps(batch)
+    key = (script, function, batch_json)
+    if key not in _GUARD_OUTCOMES:
+        result = invoke_guard(tmp_path, script, function, {'Batch': batch})
+        assert result.returncode == 0, result.stderr
+        _GUARD_OUTCOMES[key] = json.loads(result.stdout.splitlines()[-1])
+    outcomes = _GUARD_OUTCOMES[key]
+    assert len(outcomes) == len(batch)
+    return outcomes[index]
 
 
 @pytest.mark.parametrize('script,options', [
@@ -76,7 +100,7 @@ $restorePath=Join-Path $OutputDirectory 'restore.json'
 foreach($pipeline in $pipelines){. ([scriptblock]::Create($pipeline.Extent.Text))}
 ''', encoding='utf-8')
     result = subprocess.run([pwsh, '-NoProfile', '-File', str(driver), str(ROOT / script), str(tmp_path)],
-                            capture_output=True, text=True, encoding='utf-8', timeout=20)
+                            capture_output=True, text=True, encoding='utf-8', timeout=PWSH_HANG_GUARD_SECONDS)
     assert result.returncode == 0, result.stderr
     for name in ('update.json', 'restore.json'):
         flags = json.loads((tmp_path / name).read_text(encoding='utf-8-sig'))
@@ -85,20 +109,26 @@ foreach($pipeline in $pipelines){. ([scriptblock]::Create($pipeline.Extent.Text)
         assert isinstance(flags['--args'], list) and flags['--args']
 
 
-@pytest.mark.parametrize('clock,override,accepted', [
+SOC_WINDOW_CASES = [
     ('02:05', False, False), ('02:05', True, False), ('02:15', True, True),
     ('03:20', False, False), ('06:44', True, True), ('06:45', True, False),
     ('07:14', True, False), ('07:15', False, True), ('22:29', False, True),
     ('22:30', True, False), ('23:14', True, False), ('23:15', True, True),
-])
+]
+
+
+@pytest.mark.parametrize('clock,override,accepted', SOC_WINDOW_CASES)
 def test_soc_one_shot_never_bypasses_owner_transition(tmp_path, clock, override, accepted):
-    result = invoke_guard(tmp_path, 'scripts/run_kpnet_soc_setting_probe_from_env.ps1', 'Assert-SocProbeWindow',
-                          {'NowJst': f'2026-10-13T{clock}:00', 'AllowOutside': override})
-    assert (result.returncode == 0) is accepted, result.stderr
+    batch = [{'NowJst': f'2026-10-13T{c}:00', 'AllowOutside': o} for c, o, _ in SOC_WINDOW_CASES]
+    result = guard_outcome(tmp_path, 'scripts/run_kpnet_soc_setting_probe_from_env.ps1', 'Assert-SocProbeWindow',
+                           batch, SOC_WINDOW_CASES.index((clock, override, accepted)))
+    assert result['accepted'] is accepted, result['error']
 
 
-@pytest.mark.parametrize('failure', [None, 'active', 'missing_succeeded', 'failed', 'unknown_completed'])
-def test_soc_requires_strict_terminal_03_evidence(tmp_path, failure):
+NIGHT_TERMINAL_FAILURES = [None, 'active', 'missing_succeeded', 'failed', 'unknown_completed']
+
+
+def _night_execution(failure):
     status = {'completionTime': '2026-10-13T03:15:00+09:00', 'succeededCount': 1,
               'conditions': [{'type': key, 'status': 'True'} for key in
                              ('Completed', 'ResourcesAvailable', 'Started', 'ContainerReady')]}
@@ -110,9 +140,15 @@ def test_soc_requires_strict_terminal_03_evidence(tmp_path, failure):
         status['failedCount'] = 1
     elif failure == 'unknown_completed':
         status['conditions'][0]['status'] = 'Unknown'
-    result = invoke_guard(tmp_path, 'scripts/run_kpnet_soc_setting_probe_from_env.ps1', 'Assert-SocNightTerminal',
-                          {'Execution': {'spec': {'taskCount': 1}, 'status': status}})
-    assert (result.returncode == 0) is (failure is None), result.stderr
+    return {'Execution': {'spec': {'taskCount': 1}, 'status': status}}
+
+
+@pytest.mark.parametrize('failure', NIGHT_TERMINAL_FAILURES)
+def test_soc_requires_strict_terminal_03_evidence(tmp_path, failure):
+    result = guard_outcome(tmp_path, 'scripts/run_kpnet_soc_setting_probe_from_env.ps1', 'Assert-SocNightTerminal',
+                           [_night_execution(item) for item in NIGHT_TERMINAL_FAILURES],
+                           NIGHT_TERMINAL_FAILURES.index(failure))
+    assert result['accepted'] is (failure is None), result['error']
 
 
 @pytest.mark.parametrize('script,function', [
@@ -161,16 +197,18 @@ def test_native_omitted_zero_failed_requires_integer_all_task_success(tmp_path, 
     assert json.loads(result.stdout) == expected
 
 
+IDLE_CASES = [({}, False), ({'conditions': []}, False), ({'completionTime': '2026-10-13T03:20:00+09:00'}, True)]
+
+
 @pytest.mark.parametrize('script,function', [
     ('scripts/deploy_separated_runtime.ps1', 'Assert-Idle'),
     ('scripts/run_kpnet_soc_setting_probe_from_env.ps1', 'Assert-SocIdle'),
 ])
-@pytest.mark.parametrize('status,accepted', [({}, False), ({'conditions': []}, False),
-                                         ({'completionTime': '2026-10-13T03:20:00+09:00'}, True)])
+@pytest.mark.parametrize('status,accepted', IDLE_CASES)
 def test_active_or_unknown_control_owner_blocks_both_wrappers(tmp_path, script, function, status, accepted):
-    result = invoke_guard(tmp_path, script, function,
-                          {'Job': 'solar-battery-03', 'Rows': [{'status': status}]})
-    assert (result.returncode == 0) is accepted, result.stderr
+    batch = [{'Job': 'solar-battery-03', 'Rows': [{'status': item}]} for item, _ in IDLE_CASES]
+    result = guard_outcome(tmp_path, script, function, batch, IDLE_CASES.index((status, accepted)))
+    assert result['accepted'] is accepted, result['error']
 
 
 def test_night_schedule_updates_only_drift_and_readback_never_writes(tmp_path):
@@ -209,13 +247,15 @@ Sync-NightSchedule
 ConvertTo-Json -InputObject @($writes) -Compress
 ''', encoding='utf-8')
     result = subprocess.run([pwsh, '-NoProfile', '-File', str(driver), str(ROOT / 'scripts/deploy_separated_runtime.ps1')],
-                            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=20)
+                            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=PWSH_HANG_GUARD_SECONDS)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == ['timeout', 'solar-battery-run-03']
 
 
-@pytest.mark.parametrize('failure', [None, 'no_new', 'capacity', 'soc', 'original', 'identity', 'required', 'parity'])
-def test_post_adoption_requires_same_new_raw_capacity24_soc17(tmp_path, failure):
+ADOPTION_FAILURES = [None, 'no_new', 'capacity', 'soc', 'original', 'identity', 'required', 'parity']
+
+
+def _adoption_parameters(failure):
     adopted = {'target_date': '2026-10-13', 'raw_plan_sha256': 'a' * 64,
                'control_version_id': 'fixed-version', 'forecast_run_id': 'fixed-run'}
     day = {'evidence_kind': 'NEW_ADOPTED', 'status': 'PASS', 'evidence_required': True,
@@ -239,6 +279,11 @@ def test_post_adoption_requires_same_new_raw_capacity24_soc17(tmp_path, failure)
         evidence['required_evidence_status'] = 'INCONCLUSIVE'
     elif failure == 'parity':
         evidence['common_parity_status'] = 'FAIL'
-    result = invoke_guard(tmp_path, 'scripts/deploy_separated_runtime.ps1', 'Assert-AdoptedForecastEvidence',
-                          {'Evidence': evidence, 'Adopted': adopted})
-    assert (result.returncode == 0) is (failure is None), result.stderr
+    return {'Evidence': evidence, 'Adopted': adopted}
+
+
+@pytest.mark.parametrize('failure', ADOPTION_FAILURES)
+def test_post_adoption_requires_same_new_raw_capacity24_soc17(tmp_path, failure):
+    result = guard_outcome(tmp_path, 'scripts/deploy_separated_runtime.ps1', 'Assert-AdoptedForecastEvidence',
+                           [_adoption_parameters(item) for item in ADOPTION_FAILURES], ADOPTION_FAILURES.index(failure))
+    assert result['accepted'] is (failure is None), result['error']
