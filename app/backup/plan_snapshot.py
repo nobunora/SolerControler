@@ -15,6 +15,7 @@ from google.cloud.firestore_v1 import transactional
 from app.backup.night_plan_archive import (
     _parse_gs_uri, build_night_plan_firestore_document, night_plan_archive_prefix,
 )
+from app.backup.recovery_sources import restored_recovery_files
 from app.operations.forecast_persistence import _projection_timeout, _run_bounded_projection_transaction
 
 
@@ -141,7 +142,9 @@ def restore_snapshot_payload(snapshot: dict[str, Any], destination: Path) -> lis
             raise ValueError("invalid backup generations")
         generations = [entry["snapshot"] for entry in entries]
     plans: dict[str, bytes] = {}
+    recovery_inputs: list[tuple[dict[str, Any], dict[str, str]]] = []
     for generation in generations:
+        plan_texts: dict[str, str] = {}
         if not isinstance(generation.get("collections"), dict):
             raise ValueError("backup collections missing")
         for name in ("night_plan_decisions", "night_charge_plans"):
@@ -158,14 +161,17 @@ def restore_snapshot_payload(snapshot: dict[str, Any], destination: Path) -> lis
                 plan = json.loads(text)
                 day = date.fromisoformat(plan["forecast"]["date"]).isoformat()
                 plans[f"{day}--{sha}.json"] = raw
+                plan_texts[sha] = text
+        recovery_inputs.append((generation, plan_texts))
     if not plans:
         raise ValueError("backup contains no restorable plan details")
-    targets = [(destination / name, raw) for name, raw in plans.items()]
+    targets = [(destination / name, raw) for name, raw in (plans | restored_recovery_files(recovery_inputs)).items()]
     for path, raw in targets:
         if path.exists() and path.read_bytes() != raw:
             raise ValueError("restore destination conflicts with existing data")
     result = []
     for path, raw in targets:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
         result.append(path)
     return result
