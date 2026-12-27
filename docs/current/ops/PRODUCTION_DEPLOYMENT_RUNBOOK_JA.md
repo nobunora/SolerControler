@@ -392,7 +392,7 @@ pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -Repair
 
 06:45の予定 `solar-charge-deadline` は上書き指定を付けて03ジョブを起動するため、必要な権限は
 `roles/run.jobsExecutorWithOverrides` である。ほかの5本は `roles/run.invoker` を確認する。
-予測とDriveバックアップには下記の個別スクリプトもある。
+予測には下記の個別スクリプトもある。
 
 ### 予測Schedulerの認可修復
 
@@ -414,15 +414,16 @@ failed task 0を確認する。この修復は23/03/07 Job、機器settings、co
 01:10のDriveバックアップSchedulerが権限エラー(状態コード7)で失敗し、Jobの実行が1件も作られない場合は、
 Scheduler用service accountの`roles/run.invoker`欠損を疑う。本番ラッパーは権限設定を行わないため、
 別の方法でJobを作り直した後は権限が付かない(2節の一覧の反映で新規作成した場合は付く)。2026-12-26にこの状態(定時実行が権限エラーで失敗し、Jobの実行が1件も残っていない)を確認し、権限を付与した。
-検証と修復には次の専用ラッパーだけを使用する。
+検証と修復には、上記の6本まとめての確認スクリプトを使用する。
 
 ```powershell
-pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1 -ValidateOnly
-pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -Repair
 ```
 
-Schedulerの呼び出し先がDriveバックアップJobでない場合は、権限を付けずに終了する。
-この修復は23/03/07 Job、予測Job、機器settings、control collectionを変更しない。
+Schedulerの呼び出し先がDriveバックアップJobでない場合は、権限を付けない。
+`-Repair`は6本のうち欠けている権限をすべて付けるため、先に`-ValidateOnly`の結果で対象を確認する。
+ジョブの定義、機器settings、control collectionは変更しない。
 
 ### 失敗のメール通知の設定
 

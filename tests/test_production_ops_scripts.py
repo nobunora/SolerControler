@@ -71,6 +71,17 @@ def test_scheduler_access_check_covers_six_schedulers_and_roles() -> None:
     assert script.count("role = 'roles/run.invoker'") == 5
 
 
+def test_drive_backup_scheduler_access_uses_the_shared_check() -> None:
+    script = _read("scripts/check_scheduler_job_access_from_env.ps1")
+
+    # Driveバックアップ専用の修復スクリプトは廃止し、まとめて確認する命令が担う。
+    assert not (ROOT / "scripts" / "repair_drive_backup_scheduler_access_from_env.ps1").exists()
+    drive = next(line for line in script.splitlines() if "scheduler = 'solar-drive-backup-daily'" in line)
+    assert "job = 'solar-drive-backup'" in drive
+    assert "role = 'roles/run.invoker'" in drive
+    assert "get-iam-policy" in script
+
+
 def test_scheduler_access_repair_is_opt_in_scoped_and_verified() -> None:
     script = _read("scripts/check_scheduler_job_access_from_env.ps1")
 
