@@ -180,6 +180,7 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | 同: 07:00 | 待機のまま日中になる | **手動対応が必要** |
 | 同: 01:10(Driveバックアップ) | バックアップが作られない。充電制御、予測、画面には影響しない | 継続 |
 | Driveバックアップが実行中に失敗 | 自動のやり直しはない。前回までのバックアップは残り、次の01:10に再度実行する | 継続 |
+| DriveバックアップでPV上限台帳だけが読めない | 台帳を除いて保存する。ログ `drive_backup_ledger_unavailable`。台帳は前の世代のバックアップに残る | 継続 |
 
 根拠: [operations/workflow.py](../../../app/operations/workflow.py)、[command_adapter.py](../../../app/runtime/command_adapter.py)、
 [clear_ghi_update.py](../../../app/energy_plan/clear_ghi_update.py)、[tariff_refresh.py](../../../app/operations/tariff_refresh.py)、

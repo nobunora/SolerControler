@@ -26,6 +26,9 @@ from app.backup.data_archive import (
 )
 from app.backup.device import build_device_settings_snapshot
 from app.backup.plan_snapshot import embed_plan_detail
+from app.backup.recovery_sources import (
+    CONTROL_CURRENT, CONTROL_VERSIONS, LEDGER_KEY, VERBATIM_COLLECTIONS, compact_control_plans, export_ideal_max_ledger,
+)
 
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
@@ -206,6 +209,20 @@ def build_firestore_snapshot(
         rows.sort(key=lambda row: str(row["_doc_id"]))
         collections[name] = rows
         counts[name] = len(rows)
+    for name in VERBATIM_COLLECTIONS:
+        rows = [dict(doc.to_dict() or {}) | {"_doc_id": doc.id} for doc in firestore_client.collection(name).stream()]
+        rows.sort(key=lambda row: str(row["_doc_id"]))
+        collections[name] = rows
+    plan_sha256s = {
+        row["detail_sha256"] for name in ("night_plan_decisions", "night_charge_plans")
+        for row in collections[name] if row.get("detail_backup_status") == "verified"
+    }
+    collections[CONTROL_VERSIONS], collections[CONTROL_CURRENT] = compact_control_plans(
+        ((doc.id, doc.to_dict() or {}) for doc in firestore_client.collection(CONTROL_VERSIONS).stream()),
+        ((doc.id, doc.to_dict() or {}) for doc in firestore_client.collection(CONTROL_CURRENT).stream()),
+        plan_sha256s=plan_sha256s,
+    )
+    counts.update({name: len(collections[name]) for name in (*VERBATIM_COLLECTIONS, CONTROL_VERSIONS, CONTROL_CURRENT)})
     return {
         "schema_version": 2,
         "backend": "firestore",
@@ -213,6 +230,7 @@ def build_firestore_snapshot(
         "collections": collections,
         "counts": counts,
         "plan_details_unavailable": sum(row.get("detail_backup_status") == "unavailable_legacy" for row in collections.get("night_charge_plans", [])),
+        LEDGER_KEY: export_ideal_max_ledger(storage_client),
     }
 
 
