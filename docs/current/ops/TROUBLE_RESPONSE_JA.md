@@ -38,7 +38,8 @@
 1. 予測ジョブ自体の自動再試行は0回である。CSV取得、DB更新、計算は同じ実行の中で各1回やり直すが、
    それでも失敗した場合や、続くFirestoreの障害では、手動で再実行しない限りその夜は充電しない。
 2. モード変更の結果不明は終了コード0で終わる。ログ `kpnet-unknown-task-terminal` を探さないと気付けない。
-3. 失敗をメールなどで知らせる仕組みは、リポジトリ内に見当たらない。朝にダッシュボードかログを見る必要がある。
+3. 失敗のメール通知は、[setup_failure_alerts_from_env.ps1](../../../scripts/setup_failure_alerts_from_env.ps1) で
+   本番に設定した後に届く(8章)。モード変更の結果不明(2の場合)は通知されないので、ログで確認する。
 4. 強制充電の開始後に異常終了し、その後の再試行でもSOCが取れないと、監視のない充電が06:45まで続き得る。
 
 ## 2. 前提: ジョブと時刻
@@ -207,6 +208,22 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 
 ## 8. 気付き方と復旧
 
+**失敗のメール通知**(2026-12-27追加。本番への設定は利用者の承認を得てから行う)
+
+[setup_failure_alerts_from_env.ps1](../../../scripts/setup_failure_alerts_from_env.ps1) が、
+`.env` の `ALERT_NOTIFICATION_EMAIL` 宛ての通知を Cloud Monitoring に作る。通知するだけで、何も止めず、再実行もしない。
+
+| ポリシー名 | 通知する条件 |
+| --- | --- |
+| `solar-controller-job-execution-failed` | 6本のジョブ(予測、23/03/07、実績取込み、Driveバックアップ)の実行が失敗で終わった |
+| `solar-controller-scheduler-attempt-failed` | 6本の予定がジョブを起動できなかった(権限エラーなど。実行が作られない失敗) |
+
+- 同じポリシーの通知は5分に1通まで。続けて起きた別の失敗はメールにならないことがあるので、通知を受けたら実行一覧も確認する。
+  Cloud Monitoringのログ型ポリシーには、1ポリシーあたり1日20件の上限もある。
+- 通知されないもの: 終了コード0で終わる異常(モード変更の結果不明など)、予定が停止中で起動しなかった場合、
+  Cloud Tasksによる監視の引き継ぎが起動しなかった場合。
+- 通知が届かない場合も、システムの動作は変わらない。
+
 | 症状 | 最初に見る場所 | 復旧 |
 | --- | --- | --- |
 | 今夜の計画がない | `solar-forecast-daily` の実行結果とログ | 原因解消後、予測ジョブを再実行(下記) |
@@ -219,7 +236,8 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | DB更新・計算をやり直したか知りたい | `solar-forecast-daily` のログ `forecast_step_retry` の `status` | `recovered` は対応不要。`failed` と `skipped_time_budget` は予測ジョブを再実行 |
 | 計画原本や詳細の復元 | - | [PLAN_SNAPSHOT_RECOVERY_JA.md](PLAN_SNAPSHOT_RECOVERY_JA.md) |
 | KP-NET障害の検証 | - | [KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md](KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md) |
-| Driveのバックアップが新しくならない | 予定 `solar-drive-backup-daily` の最終結果と、`solar-drive-backup` の実行一覧。結果が権限エラー(状態コード7)で実行が1件もなければ、起動権限の欠落 | [repair_drive_backup_scheduler_access_from_env.ps1](../../../scripts/repair_drive_backup_scheduler_access_from_env.ps1) を `-ValidateOnly` で実行して確認し、欠落していれば同じスクリプトで修復する(本番の変更なので承認が必要)。急ぐ場合は [run_drive_backup_cloud_from_env.ps1](../../../scripts/run_drive_backup_cloud_from_env.ps1) |
+| 予定がジョブを起動できない(権限エラー) | `solar-controller-scheduler-attempt-failed` の通知、または予定の最終結果 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) で6本を確認し、欠落していれば `-Repair`(承認が必要) |
+| Driveのバックアップが新しくならない | 予定 `solar-drive-backup-daily` の最終結果と、`solar-drive-backup` の実行一覧。結果が権限エラー(状態コード7)で実行が1件もなければ、起動権限の欠落 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) を `-ValidateOnly` で実行して確認し、欠落していれば `-Repair` で修復する(本番の変更なので承認が必要)。急ぐ場合は [run_drive_backup_cloud_from_env.ps1](../../../scripts/run_drive_backup_cloud_from_env.ps1) |
 
 `stop_reason` の意味: `target_reached` 目標到達、`monitor_cutoff` 06:45の期限、`soc_unavailable` 3回連続で取得不可、
 `initial_soc_unavailable` 開始前に取得不可、`forced_failure` 充電開始の失敗、`standby_failure` 待機への変更失敗、
@@ -245,6 +263,7 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 - 予測ジョブの所要時間は、手元に保存した実行記録では、CSV取得5〜7秒、DB更新4〜7秒、計算9〜40秒、
   起動から終了まで90〜207秒だった。起動までの待ち時間(73〜105秒)がジョブの時間上限に含まれるかは未確認。
 - Google Cloudの画面で手動設定された通知の有無。
+- 失敗のメール通知が本番で実際に届くこと(2026-12-27の時点で通知先とポリシーは未作成)。
 
 ## 10. 対応しないと決めた項目(2026-12-26)
 
@@ -260,7 +279,6 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | 同じ時刻に異なる値があるCSV | 発生例がない | ログの `duplicate_conflict` を確認 |
 | 充電速度の既定値が計画側35%/時、制御側40%/時で異なる | 実績が足りる通常時は使われない。そろえるには制御側の配備が必要 | 対応不要 |
 | 過去天気の保存先が実行ごとに消える | 毎回の取り直しは全体60秒で打ち切られ、足りなければ過去平均で予測する(3章) | 対応不要 |
-| 失敗の通知がない | 通知先と条件の設計が別途必要 | 朝にダッシュボードとログを確認 |
 
 [02-runtime-and-deployment.md](../architecture/02-runtime-and-deployment.md)、
 [06-decision-flow.md](../architecture/06-decision-flow.md)、[GCP_OPERATION_JA.md](GCP_OPERATION_JA.md)には、

@@ -378,6 +378,22 @@ build・Job・取込み・バックアップの工程を手動で省く引数は
 
 ## 4. 本番反映の合格条件
 
+### 6本のSchedulerの起動権限の確認と修復
+
+6本の予定について、呼び出し先のジョブ、呼び出しに使うサービスアカウント、ジョブ単位の権限をまとめて確認する。
+既定と `-ValidateOnly` は読み取りだけである。`-Repair` は欠けている権限をそのジョブにだけ付け、読み直して確かめ、
+結果を `artifacts/deployment_state/scheduler-access-<時刻>.json` に残す(本番の変更なので利用者の承認を得てから行う)。
+呼び出し先やサービスアカウントが想定と違う予定には、権限を付けない。
+
+```powershell
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/check_scheduler_job_access_from_env.ps1 -Repair
+```
+
+06:45の予定 `solar-charge-deadline` は上書き指定を付けて03ジョブを起動するため、必要な権限は
+`roles/run.jobsExecutorWithOverrides` である。ほかの5本は `roles/run.invoker` を確認する。
+予測とDriveバックアップには下記の個別スクリプトもある。
+
 ### 予測Schedulerの認可修復
 
 02:30 forecast SchedulerがHTTP 403で失敗し、予測Job本体の手動実行が成功する場合は、
@@ -407,6 +423,19 @@ pwsh -NoProfile -File scripts/repair_drive_backup_scheduler_access_from_env.ps1
 
 Schedulerの呼び出し先がDriveバックアップJobでない場合は、権限を付けずに終了する。
 この修復は23/03/07 Job、予測Job、機器settings、control collectionを変更しない。
+
+### 失敗のメール通知の設定
+
+Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
+宛先は `.env` の `ALERT_NOTIFICATION_EMAIL` で指定する。設定は本番の変更なので、利用者の承認を得てから行う。
+
+```powershell
+pwsh -NoProfile -File scripts/setup_failure_alerts_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/setup_failure_alerts_from_env.ps1
+```
+
+再実行すると同じ名前の通知先とポリシーを更新する(増えない)。ジョブや予定の名前を増やした場合は、
+スクリプトの一覧に足して再実行する。反応の内容は[トラブル別の反応一覧](TROUBLE_RESPONSE_JA.md)の8章を参照する。
 
 ### runner / full
 
