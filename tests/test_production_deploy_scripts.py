@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import base64
+import functools
 import importlib.util
 import json
 import os
@@ -154,12 +154,10 @@ def test_manual_dry_run_requires_explicit_cloud_run_execution_conditions() -> No
         assert f"'{condition}'" in script
 
 
-def _run_dry_run_execution_assertion(
-    execution: dict[str, object], *, gcloud_exit_code: int = 0
-) -> subprocess.CompletedProcess[str]:
+def _run_dry_run_execution_assertions(cases: list[dict[str, object]]) -> list[dict]:
+    """関数を1回のpwsh起動で読み込み、caseごとに偽のgcloud応答を差し替えて判定する。"""
     pwsh = shutil.which("pwsh")
     assert pwsh is not None
-    execution_json = base64.b64encode(json.dumps([execution]).encode()).decode()
     command = r"""
 $source = Get-Content -Raw -LiteralPath $env:RUNNER_SCRIPT
 $start = $source.IndexOf('function Assert-LatestDryRunExecution')
@@ -167,29 +165,33 @@ $end = $source.IndexOf('$arguments =', $start)
 Invoke-Expression $source.Substring($start, $end - $start)
 function Invoke-TestGcloud {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
-    $global:LASTEXITCODE = [int]$env:TEST_GCLOUD_EXIT
-    if ($global:LASTEXITCODE -eq 0) {
-        [System.Text.Encoding]::UTF8.GetString(
-            [System.Convert]::FromBase64String($env:TEST_GCLOUD_EXECUTION_JSON)
-        )
-    }
+    $global:LASTEXITCODE = [int]$script:case.exit_code
+    if ($global:LASTEXITCODE -eq 0) { $script:case.executions }
 }
 $global:gcloud = 'Invoke-TestGcloud'
-Assert-LatestDryRunExecution -JobName 'solar-battery-07' -ProjectId 'test-project' -Region 'test-region'
+$outcomes = @(foreach ($script:case in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) {
+    try {
+        $null = Assert-LatestDryRunExecution -JobName 'solar-battery-07' -ProjectId 'test-project' -Region 'test-region'
+        @{ accepted = $true; error = '' }
+    } catch { @{ accepted = $false; error = [string]$_ } }
+})
+ConvertTo-Json -InputObject $outcomes -Compress
 """
-    return subprocess.run(
+    completed = subprocess.run(
         [pwsh, "-NoProfile", "-Command", command],
         cwd=ROOT,
         check=False,
         capture_output=True,
         text=True,
-        env={
-            **os.environ,
-            "RUNNER_SCRIPT": str(ROOT / "scripts" / "run_cloud_job_from_env.ps1"),
-            "TEST_GCLOUD_EXIT": str(gcloud_exit_code),
-            "TEST_GCLOUD_EXECUTION_JSON": execution_json,
-        },
+        input=json.dumps([
+            {"executions": json.dumps([case["execution"]]), "exit_code": case["exit_code"]} for case in cases
+        ]),
+        env={**os.environ, "RUNNER_SCRIPT": str(ROOT / "scripts" / "run_cloud_job_from_env.ps1")},
     )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    outcomes = json.loads(completed.stdout.splitlines()[-1])
+    assert len(outcomes) == len(cases)
+    return outcomes
 
 
 def _completed_execution(*, failed_count: int = 0) -> dict[str, object]:
@@ -204,17 +206,16 @@ def _completed_execution(*, failed_count: int = 0) -> dict[str, object]:
     }
 
 
-def test_manual_dry_run_execution_assertion_accepts_completed_execution() -> None:
-    result = _run_dry_run_execution_assertion(_completed_execution())
+DRY_RUN_CONDITIONS = ("Completed", "ResourcesAvailable", "Started", "ContainerReady")
+DRY_RUN_STATUSES = ("False", None)
+DRY_RUN_INVALID_STATES = (
+    ({}, "status was missing"),
+    ({"status": {"conditions": []}}, "conditions were missing"),
+    (_completed_execution(failed_count=1), "reported failed tasks"),
+)
 
-    assert result.returncode == 0, result.stderr
 
-
-@pytest.mark.parametrize("condition", ("Completed", "ResourcesAvailable", "Started", "ContainerReady"))
-@pytest.mark.parametrize("condition_status", ("False", None))
-def test_manual_dry_run_execution_assertion_rejects_failed_or_missing_condition(
-    condition: str, condition_status: str | None
-) -> None:
+def _unready_execution(condition: str, condition_status: str | None) -> dict[str, object]:
     execution = _completed_execution()
     conditions = execution["status"]["conditions"]  # type: ignore[index]
     assert isinstance(conditions, list)
@@ -226,35 +227,54 @@ def test_manual_dry_run_execution_assertion_rejects_failed_or_missing_condition(
         for item in conditions:
             if item["type"] == condition:
                 item["status"] = condition_status
-
-    result = _run_dry_run_execution_assertion(execution)
-
-    assert result.returncode != 0
-    assert f"condition is not ready: {condition}" in result.stderr
+    return execution
 
 
-@pytest.mark.parametrize(
-    ("execution", "expected_error"),
-    (
-        ({}, "status was missing"),
-        ({"status": {"conditions": []}}, "conditions were missing"),
-        (_completed_execution(failed_count=1), "reported failed tasks"),
-    ),
-)
+@functools.cache
+def _dry_run_outcomes() -> dict[object, dict]:
+    cases: dict[object, dict[str, object]] = {"accepted": {"execution": _completed_execution(), "exit_code": 0}}
+    for condition in DRY_RUN_CONDITIONS:
+        for condition_status in DRY_RUN_STATUSES:
+            cases[(condition, condition_status)] = {
+                "execution": _unready_execution(condition, condition_status), "exit_code": 0}
+    for execution, expected_error in DRY_RUN_INVALID_STATES:
+        cases[expected_error] = {"execution": execution, "exit_code": 0}
+    cases["query_failure"] = {"execution": _completed_execution(), "exit_code": 1}
+    return dict(zip(cases, _run_dry_run_execution_assertions(list(cases.values()))))
+
+
+def test_manual_dry_run_execution_assertion_accepts_completed_execution() -> None:
+    outcome = _dry_run_outcomes()["accepted"]
+
+    assert outcome["accepted"], outcome["error"]
+
+
+@pytest.mark.parametrize("condition", DRY_RUN_CONDITIONS)
+@pytest.mark.parametrize("condition_status", DRY_RUN_STATUSES)
+def test_manual_dry_run_execution_assertion_rejects_failed_or_missing_condition(
+    condition: str, condition_status: str | None
+) -> None:
+    outcome = _dry_run_outcomes()[(condition, condition_status)]
+
+    assert not outcome["accepted"]
+    assert f"condition is not ready: {condition}" in outcome["error"]
+
+
+@pytest.mark.parametrize(("execution", "expected_error"), DRY_RUN_INVALID_STATES)
 def test_manual_dry_run_execution_assertion_rejects_invalid_execution_state(
     execution: dict[str, object], expected_error: str
 ) -> None:
-    result = _run_dry_run_execution_assertion(execution)
+    outcome = _dry_run_outcomes()[expected_error]
 
-    assert result.returncode != 0
-    assert expected_error in result.stderr
+    assert not outcome["accepted"]
+    assert expected_error in outcome["error"]
 
 
 def test_manual_dry_run_execution_assertion_rejects_gcloud_status_query_failure() -> None:
-    result = _run_dry_run_execution_assertion(_completed_execution(), gcloud_exit_code=1)
+    outcome = _dry_run_outcomes()["query_failure"]
 
-    assert result.returncode != 0
-    assert "execution status query failed" in result.stderr
+    assert not outcome["accepted"]
+    assert "execution status query failed" in outcome["error"]
 
 
 def test_cloud_settings_roundtrip_job_is_explicit_and_can_run_at_any_time() -> None:
@@ -667,49 +687,61 @@ def test_scheduled_and_manual_backups_have_explicit_memory_for_plan_generations(
     assert "--memory $backupMemory" in backup
 
 
-def _resolve_layout(layout: str, arguments: str = "") -> subprocess.CompletedProcess[str]:
+LAYOUT_RESOLVED = (
+    ("separated", "", "separated"),
+    ("Separated", "", "separated"),
+    ("", "-SeparatedRuntime", "separated"),
+)
+LAYOUT_REFUSED = (
+    ("", "", "SOLAR_RUNTIME_LAYOUT is not set"),
+    ("legacy", "", "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported"),
+    ("legacy", "-SeparatedRuntime", "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported"),
+    ("typo", "", "must be 'separated'"),
+    ("typo", "-SeparatedRuntime", "must be 'separated'"),
+)
+
+
+@functools.cache
+def _layout_outcomes() -> dict[tuple[str, str], dict]:
+    """helperを1回だけ読み込み、caseごとに環境変数を差し替えて解決する。"""
     pwsh = shutil.which("pwsh")
     assert pwsh is not None
     helper = ROOT / "scripts" / "production_env.ps1"
-    return subprocess.run(
-        [pwsh, "-NoProfile", "-Command", f". '{helper}'; Resolve-ProductionRuntimeLayout {arguments}"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-        env={**os.environ, "SOLAR_RUNTIME_LAYOUT": layout},
+    cases = [(layout, arguments) for layout, arguments, _ in (*LAYOUT_RESOLVED, *LAYOUT_REFUSED)]
+    calls = "".join(
+        f"$env:SOLAR_RUNTIME_LAYOUT = '{layout}'\n"
+        f"try {{ $value = [string](Resolve-ProductionRuntimeLayout {arguments}); "
+        "$outcomes += @{accepted=$true;value=$value;error=''} } "
+        "catch { $outcomes += @{accepted=$false;value='';error=[string]$_} }\n"
+        for layout, arguments in cases
     )
+    completed = subprocess.run(
+        [pwsh, "-NoProfile", "-Command",
+         f". '{helper}'\n$outcomes = @()\n{calls}ConvertTo-Json -InputObject $outcomes -Compress"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    outcomes = json.loads(completed.stdout.splitlines()[-1])
+    assert len(outcomes) == len(cases)
+    return dict(zip(cases, outcomes))
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
-@pytest.mark.parametrize(
-    ("layout", "arguments", "expected"),
-    (
-        ("separated", "", "separated"),
-        ("Separated", "", "separated"),
-        ("", "-SeparatedRuntime", "separated"),
-    ),
-)
+@pytest.mark.parametrize(("layout", "arguments", "expected"), LAYOUT_RESOLVED)
 def test_runtime_layout_resolves_only_explicit_choices(layout: str, arguments: str, expected: str) -> None:
-    result = _resolve_layout(layout, arguments)
+    outcome = _layout_outcomes()[(layout, arguments)]
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == expected
+    assert outcome["accepted"], outcome["error"]
+    assert outcome["value"].strip() == expected
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
-@pytest.mark.parametrize(
-    ("layout", "arguments", "message"),
-    (
-        ("", "", "SOLAR_RUNTIME_LAYOUT is not set"),
-        ("legacy", "", "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported"),
-        ("legacy", "-SeparatedRuntime", "SOLAR_RUNTIME_LAYOUT=legacy is no longer supported"),
-        ("typo", "", "must be 'separated'"),
-        ("typo", "-SeparatedRuntime", "must be 'separated'"),
-    ),
-)
+@pytest.mark.parametrize(("layout", "arguments", "message"), LAYOUT_REFUSED)
 def test_runtime_layout_refuses_missing_stale_and_unknown_values(layout: str, arguments: str, message: str) -> None:
-    result = _resolve_layout(layout, arguments)
+    outcome = _layout_outcomes()[(layout, arguments)]
 
-    assert result.returncode != 0
-    assert message in result.stderr
+    assert not outcome["accepted"]
+    assert message in outcome["error"]
 
 
 def test_every_layout_dependent_entry_resolves_the_layout_before_acting() -> None:

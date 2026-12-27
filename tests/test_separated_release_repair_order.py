@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from app.separated_runtime import planner
+from pwsh_support import PWSH_HANG_GUARD_SECONDS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,7 +46,7 @@ exit $LASTEXITCODE
     result = subprocess.run([pwsh, '-NoProfile', '-File', str(driver),
                              str(ROOT / 'scripts/run_server_adapter_proof_from_env.ps1'),
                              str(command), 'escaped' if escaped else 'plain'],
-                            capture_output=True, text=True, encoding='utf-8', timeout=20)
+                            capture_output=True, text=True, encoding='utf-8', timeout=PWSH_HANG_GUARD_SECONDS)
     assert result.returncode == 0, result.stderr
     arguments = json.loads(result.stdout)
     expected = ('resource.type=cloud_run_job AND resource.labels.job_name="owned-test-job" '
@@ -174,7 +175,7 @@ function global:python {
 }
 & (Join-Path $PSScriptRoot 'scripts/run_server_adapter_proof_from_env.ps1') -ImmutablePlannerImage ('repo@sha256:'+('a'*64)) -FixturePath (Join-Path $PSScriptRoot 'fixture.json') -ReceiptPath (Join-Path $PSScriptRoot 'receipt.json')
 ''', encoding="utf-8")
-    result = subprocess.run([pwsh, "-NoProfile", "-File", str(driver)], capture_output=True, text=True, encoding='utf-8', timeout=30)
+    result = subprocess.run([pwsh, "-NoProfile", "-File", str(driver)], capture_output=True, text=True, encoding='utf-8', timeout=PWSH_HANG_GUARD_SECONDS)
     accepted = proof_status == 'PASS' and log_shape in {'normal', 'mixed'}
     assert (result.returncode == 0) is accepted, result.stderr
     assert (tmp_path / 'receipt.json').exists() is (log_shape in {'normal', 'mixed'})

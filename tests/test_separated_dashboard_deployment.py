@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 import pytest
+from pwsh_support import PWSH_HANG_GUARD_SECONDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ def _run(tmp_path: Path, code: str, **environment: str) -> subprocess.CompletedP
         # 日本語版WindowsではPowerShellのエラー文がShift-JISで届くことがある。
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         env={**os.environ, "TEST_DEPLOY_SCRIPT": str(SCRIPT), **environment},
-        timeout=30,
+        timeout=PWSH_HANG_GUARD_SECONDS,
     )
 
 
