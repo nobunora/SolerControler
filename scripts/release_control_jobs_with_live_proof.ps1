@@ -3,6 +3,7 @@ param(
     [string]$ExpectedCommit,
     [switch]$SkipBuild,
     [switch]$AllowOutOfWindowLiveProbe,
+    [switch]$AllowLegacyLayout,
     [string]$StatePath = ''
 )
 
@@ -92,6 +93,7 @@ try {
         $releaseArgs = @{ ExpectedCommit = $ExpectedCommit }
         if ($SkipBuild) { $releaseArgs.SkipBuild = $true }
         if ($AllowOutOfWindowLiveProbe) { $releaseArgs.AllowOutOfWindowLiveProbe = $true }
+        if ($AllowLegacyLayout) { $releaseArgs.AllowLegacyLayout = $true }
         & (Join-Path $PSScriptRoot 'deploy_control_jobs_image_only.ps1') @releaseArgs
     }
     $state.production_image_release_completed = $true

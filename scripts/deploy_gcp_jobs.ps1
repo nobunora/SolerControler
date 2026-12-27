@@ -55,10 +55,16 @@
     [switch]$FailOnCapacityOverage,
     [switch]$SkipBuild,
     [switch]$RunSmokeTest,
-    [switch]$Enable23Scheduler
+    [switch]$Enable23Scheduler,
+    [switch]$AllowLegacyLayout
 )
 
 $ErrorActionPreference = "Stop"
+
+# この入口は旧単一imageの構成専用。分離構成の本番を上書きしないように、明示の許可を必須にする。
+if (-not $AllowLegacyLayout) {
+    throw "deploy_gcp_jobs.ps1 deploys the legacy single image. Use deploy_production_from_env.ps1; pass -AllowLegacyLayout only for a deliberate legacy operation."
+}
 
 if (-not $ImageName) {
     $ImageName = "runner"

@@ -2,6 +2,7 @@ param(
     [ValidateSet('data')][string]$Mode = 'data',
     [switch]$UpdateScheduledJobMemory,
     [switch]$SeparatedRuntime,
+    [switch]$AllowLegacyLayout,
     [string]$ScheduledJobName = 'solar-drive-backup'
 )
 
@@ -28,7 +29,8 @@ $projectId = Get-RequiredProductionEnv 'GCP_PROJECT_ID'
 $region = Get-RequiredProductionEnv 'GCP_REGION'
 $repository = Get-RequiredProductionEnv 'GCP_RUNNER_REPOSITORY'
 $imageName = Get-RequiredProductionEnv 'GCP_RUNNER_IMAGE_NAME'
-if ($SeparatedRuntime -or (Get-ProductionEnv 'SOLAR_RUNTIME_LAYOUT' 'legacy') -eq 'separated') { $imageName += '-planner' }
+$useSeparatedRuntime = (Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime -AllowLegacyLayout:$AllowLegacyLayout) -eq 'separated'
+if ($useSeparatedRuntime) { $imageName += '-planner' }
 $serviceAccount = Get-RequiredProductionEnv 'GCP_RUN_SERVICE_ACCOUNT'
 $firestoreProject = Get-RequiredProductionEnv 'FIRESTORE_PROJECT_ID'
 $firestoreDatabase = Get-RequiredProductionEnv 'FIRESTORE_DATABASE_ID'
@@ -38,7 +40,7 @@ $passwordSecret = Get-RequiredProductionEnv 'KP_MONITOR_PASSWORD_SECRET'
 $jobName = "solar-drive-backup-manual-$((Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss'))-$PID"
 $image = "$region-docker.pkg.dev/$projectId/$repository/${imageName}:latest"
 $gcloud = Join-Path $PSScriptRoot 'gcloud.ps1'
-if ($SeparatedRuntime -or (Get-ProductionEnv 'SOLAR_RUNTIME_LAYOUT' 'legacy') -eq 'separated') {
+if ($useSeparatedRuntime) {
     # Reuse the exact deployed planner, never an absent/stale mutable tag.
     $image = ((& $gcloud run jobs describe $ScheduledJobName --project $projectId --region $region `
         --format 'value(spec.template.spec.template.spec.containers[0].image)') -join '').Trim()

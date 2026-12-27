@@ -1,6 +1,7 @@
 param(
     [switch]$ValidateOnly,
     [switch]$SeparatedRuntime,
+    [switch]$AllowLegacyLayout,
     [switch]$EnableDashboardActualImport,
     [string]$ApprovedCalculationPatchSha256 = '',
     [switch]$AllowOutOfWindowLiveProbe,
@@ -106,6 +107,9 @@ function Resolve-DeploymentScope {
     return 'none'
 }
 
+$useSeparatedRuntime = (Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime -AllowLegacyLayout:$AllowLegacyLayout) -eq 'separated'
+Write-Host "Runtime layout: $(if ($useSeparatedRuntime) { 'separated' } else { 'legacy (explicitly allowed)' })"
+
 if ($ValidateOnly) {
     if ($DeploymentScope -in @('auto', 'full', 'runner')) {
         & (Join-Path $PSScriptRoot 'configure_soc_api_from_env.ps1') -ValidateOnly
@@ -116,7 +120,6 @@ if ($ValidateOnly) {
     return
 }
 
-$useSeparatedRuntime = $SeparatedRuntime -or (Get-ProductionEnv 'SOLAR_RUNTIME_LAYOUT' 'legacy') -eq 'separated'
 if ($EnableDashboardActualImport -and (-not $useSeparatedRuntime -or $DeploymentScope -ne 'dashboard')) {
     throw 'Actual import provisioning requires the explicit separated dashboard scope.'
 }
@@ -346,6 +349,7 @@ $jobDeployArgs = @{
     DataBackend = Get-RequiredProductionEnv 'DATA_BACKEND'
     SheetsSpreadsheetId = $sheetsId
     SheetsShareEmail = $sheetsShare
+    AllowLegacyLayout = [bool]$AllowLegacyLayout
     DriveBackupFolderId = $driveFolder
     NightPlanArchiveGcsPrefix = $archivePrefix
     # Cloud capacity is already checked by ValidateOnly/CheckCloud. Running the
@@ -491,7 +495,7 @@ Invoke-DeploymentStage -Name 'kpnet_import' -Skip:$SkipKpNetImport -Action {
     & (Join-Path $PSScriptRoot 'run_kpnet_import_from_env.ps1')
 }
 Invoke-DeploymentStage -Name 'drive_backup' -Skip:$SkipDriveBackup -Action {
-    & (Join-Path $PSScriptRoot 'run_drive_backup_cloud_from_env.ps1')
+    & (Join-Path $PSScriptRoot 'run_drive_backup_cloud_from_env.ps1') -SeparatedRuntime:$useSeparatedRuntime -AllowLegacyLayout:$AllowLegacyLayout
 }
 
 $state.status = 'complete'

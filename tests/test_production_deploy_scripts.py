@@ -714,3 +714,58 @@ def test_scheduled_and_manual_backups_have_explicit_memory_for_plan_generations(
     assert "'--memory', $backupMemory" in backup
     assert "if ($UpdateScheduledJobMemory)" in backup
     assert "--memory $backupMemory" in backup
+
+
+def _resolve_layout(layout: str, arguments: str = "") -> subprocess.CompletedProcess[str]:
+    pwsh = shutil.which("pwsh")
+    assert pwsh is not None
+    helper = ROOT / "scripts" / "production_env.ps1"
+    return subprocess.run(
+        [pwsh, "-NoProfile", "-Command", f". '{helper}'; Resolve-ProductionRuntimeLayout {arguments}"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        env={**os.environ, "SOLAR_RUNTIME_LAYOUT": layout},
+    )
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
+@pytest.mark.parametrize(
+    ("layout", "arguments", "expected"),
+    (
+        ("separated", "", "separated"),
+        ("", "-SeparatedRuntime", "separated"),
+        ("legacy", "-SeparatedRuntime", "separated"),
+        ("legacy", "-AllowLegacyLayout", "legacy"),
+    ),
+)
+def test_runtime_layout_resolves_only_explicit_choices(layout: str, arguments: str, expected: str) -> None:
+    result = _resolve_layout(layout, arguments)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable")
+@pytest.mark.parametrize(
+    ("layout", "arguments"),
+    (("", ""), ("", "-AllowLegacyLayout"), ("legacy", ""), ("typo", "-AllowLegacyLayout")),
+)
+def test_runtime_layout_refuses_implicit_or_unapproved_legacy(layout: str, arguments: str) -> None:
+    result = _resolve_layout(layout, arguments)
+
+    assert result.returncode != 0
+    assert "SOLAR_RUNTIME_LAYOUT" in result.stderr or "legacy" in result.stderr
+
+
+def test_every_legacy_capable_entry_requires_the_explicit_layout_resolution() -> None:
+    scripts = ROOT / "scripts"
+    wrapper = (scripts / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
+
+    # -ValidateOnlyより前に解決して表示するので、検証でも構成が分かる。
+    assert wrapper.index("Resolve-ProductionRuntimeLayout") < wrapper.index("if ($ValidateOnly)")
+    assert wrapper.index('Write-Host "Runtime layout:') < wrapper.index("if ($ValidateOnly)")
+    for name in ("run_drive_backup_cloud_from_env.ps1", "deploy_control_jobs_image_only.ps1"):
+        assert "Resolve-ProductionRuntimeLayout" in (scripts / name).read_text(encoding="utf-8")
+    assert "if (-not $AllowLegacyLayout)" in (scripts / "deploy_gcp_jobs.ps1").read_text(encoding="utf-8-sig")
+    for path in scripts.glob("*.ps1"):
+        assert "'SOLAR_RUNTIME_LAYOUT' 'legacy'" not in path.read_text(encoding="utf-8-sig"), path.name
+    assert _env_example_values()["SOLAR_RUNTIME_LAYOUT"] == "separated"

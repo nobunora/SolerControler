@@ -89,6 +89,9 @@ pwsh -NoProfile -File scripts/production_deployment_gate.ps1 -RunPreRelease
 既存wrapperでは単一runnerを再配布してしまうため、正式入口に`-SeparatedRuntime`を追加した。
 `scripts/deploy_production_from_env.ps1 -SeparatedRuntime -StatePath artifacts/deployment_state/production-<開始時刻>.json`を使う。
 移行後はGit管理外`.env`の`SOLAR_RUNTIME_LAYOUT=separated`で通常入口もこの経路に固定する。
+構成の指定は必須である。`SOLAR_RUNTIME_LAYOUT`が未指定・不明な値なら入口は拒否し、`legacy`は`-AllowLegacyLayout`を明示したときだけ受け付ける
+(`.env`を作り直してキーが抜けても旧単一imageで本番を上書きしないため)。`-ValidateOnly`は解決した構成を`Runtime layout:`として表示し、拒否する設定では失敗する。
+`deploy_gcp_jobs.ps1`・`deploy_control_jobs_image_only.ps1`(`-SeparatedRuntime`なし)・手動Driveバックアップも同じ扱いにする。解除は`.env`の修正か明示の引数だけで、残る状態はない。
 この移行経路は`auto/full`を受け付ける。明示`dashboard`は画面限定、明示`forecast`は下記の計算限定経路へ進む。それ以外の非制御scopeを指定したときは制御操作へ拡大せず、明示的に拒否する。
 `SOLAR_RECOVERY_BACKUP_PATH`には保存済み完全バックアップのローカルパスを指定する。
 保存済み原本との比較が読むのは、2026-10-04〜07の計画原本4件とその目録（`storage/bucket-*-objects.json`）だけである。

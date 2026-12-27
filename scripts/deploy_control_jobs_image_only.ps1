@@ -3,6 +3,7 @@ param(
     [string]$ExpectedCommit,
     [switch]$SkipBuild,
     [switch]$SeparatedRuntime,
+    [switch]$AllowLegacyLayout,
     [switch]$AllowOutOfWindowLiveProbe,
     [string]$Job23Name = 'solar-battery-23',
     [string]$Job03Name = 'solar-battery-03',
@@ -29,6 +30,11 @@ $projectId = Get-RequiredProductionEnv 'GCP_PROJECT_ID'
 $region = Get-RequiredProductionEnv 'GCP_REGION'
 $repository = Get-RequiredProductionEnv 'GCP_RUNNER_REPOSITORY'
 $imageName = Get-RequiredProductionEnv 'GCP_RUNNER_IMAGE_NAME'
+# -SeparatedRuntimeの付け忘れで、制御Jobへ旧単一imageを反映しないようにする。
+$runtimeLayout = Resolve-ProductionRuntimeLayout -SeparatedRuntime:$SeparatedRuntime -AllowLegacyLayout:$AllowLegacyLayout
+if ($runtimeLayout -eq 'separated' -and -not $SeparatedRuntime -and -not $AllowLegacyLayout) {
+    throw 'SOLAR_RUNTIME_LAYOUT=separated but -SeparatedRuntime was not given; refusing to roll the legacy image onto control Jobs.'
+}
 if ($SeparatedRuntime) { $imageName += '-control' }
 $gcloud = Join-Path $PSScriptRoot 'gcloud.ps1'
 

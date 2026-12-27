@@ -45,7 +45,11 @@ def test_separated_scope_never_expands_dashboard_into_control(
         "param($StatePath,$Resume,$AdapterProofFixturePath)\nWrite-Output 'forecast'", encoding="utf-8"
     )
     completed = _run(tmp_path, r"""
+. (Join-Path (Split-Path $env:TEST_DEPLOY_SCRIPT) 'production_env.ps1')
 function Get-ProductionEnv { param($Name, $Default) return $env:TEST_LAYOUT }
+$AllowLegacyLayout = $true
+$ValidateOnly = $false
+$EnableDashboardActualImport = $false
 $SeparatedRuntime = [bool]::Parse($env:TEST_EXPLICIT)
 $DeploymentScope = $env:TEST_SCOPE
 $StatePath = 'test-state.json'
@@ -69,7 +73,7 @@ Set-Content -LiteralPath $routePath -Value ($route + "`nWrite-Output 'dashboard'
         assert "requires auto/full scope" in completed.stderr
     else:
         assert completed.returncode == 0, completed.stderr
-        assert completed.stdout.strip() == expected
+        assert completed.stdout.strip().splitlines()[-1] == expected
 
 
 FAKE_CLOUD = r"""
