@@ -48,8 +48,11 @@ def test_actual_import_is_alerted_only_when_not_recovered() -> None:
     assert "solar-actual-import" not in generic
     assert script.count("name = 'solar-controller-actual-import-unrecovered'") == 1
     assert 'job_name="solar-actual-import",result="failed"' in script
-    # 後の取込みと、直近の実績を取り直す予測ジョブのどちらの成功でも回復とみなす。
-    assert 'job_name=~"solar-actual-import|solar-forecast-daily",result="succeeded"' in script
+    # 回復は、直近の実績を取り直す予測ジョブの成功だけ。取込みは実績がまだなくても正常終了する。
+    recovered = script[script.index("$recovered = ") : script.index("$lastFailure = ")]
+    assert 'job_name="solar-forecast-daily",result="succeeded"' in recovered
+    assert script.count('result="succeeded"') == 1
+    assert "solar-actual-import" not in recovered
     assert "unless ($lastRecovery >= $lastFailure)" in script
     # 02:00 JSTに判定し、01:30より前の失敗だけを対象にする。遡りは25時間以内。
     assert "floor((vector(time()) - 61200) / 86400) * 86400 + 59400" in script

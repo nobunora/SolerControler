@@ -5,7 +5,7 @@ param(
 # Cloud Run ジョブと Cloud Scheduler の失敗をメールで知らせる設定を作る。
 # 通知だけを行う。ジョブや予定の停止・再実行・条件判定は一切しない。
 # 再実行しても同じ名前の設定を更新するだけで、増えない。
-# 実績取込みだけは、その後の取り直しでも回復しなかった場合に限って知らせる。
+# 実績取込みだけは、01:30の予測ジョブでも取り直せなかった場合に限って知らせる。
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -36,12 +36,13 @@ $notificationPeriod = '300s'
 $autoClose = '1800s'
 
 # 実績取込みの「未回復」の判定。Cloud Run標準の実行数の指標を使うので、ログ指標もアプリの変更も要らない。
-# 取り直しは、後の取込みの成功か、毎日01:30の予測ジョブ(直近4日のCSVを取り直して保存する)の成功。
+# 回復とみなすのは、毎日01:30の予測ジョブ(直近4日のCSVを取り直して保存する)の成功だけ。
+# 取込みジョブは「実績がまだない」場合も正常終了するので、その成功は取り直せた証拠にならない。
 # 01:30より前の失敗は当日の02:00 JST(17:00 UTC)に、それより後の失敗は翌日の02:00に判定する。
 $executionCount = 'run_googleapis_com:job_completed_execution_count{monitored_resource="cloud_run_job",'
 $importFailed = 'sum(increase(' + $executionCount + 'job_name="solar-actual-import",result="failed"}[5m])) > 0'
 $recovered = 'sum(increase(' + $executionCount +
-    'job_name=~"solar-actual-import|solar-forecast-daily",result="succeeded"}[5m])) > 0'
+    'job_name="solar-forecast-daily",result="succeeded"}[5m])) > 0'
 # PromQLの通知条件が遡れるのは25時間まで(1490分 + 内側の5分)。
 $lastFailure = "max_over_time(timestamp($importFailed)[1490m:5m])"
 $lastRecovery = "max_over_time(timestamp($recovered)[1490m:5m])"
@@ -72,7 +73,7 @@ $alerts = @(
     [ordered]@{
         name = 'solar-controller-actual-import-unrecovered'
         query = $importUnrecoveredQuery
-        text = '実績取込みが失敗し、その後の取込みでも01:30の予測ジョブでも取り直せていません。対処は docs/current/ops/TROUBLE_RESPONSE_JA.md の8章を参照してください。'
+        text = '実績取込みが失敗し、01:30の予測ジョブでも取り直せていません。対処は docs/current/ops/TROUBLE_RESPONSE_JA.md の8章を参照してください。'
     }
 )
 $evaluationInterval = '300s'
