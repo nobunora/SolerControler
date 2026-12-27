@@ -437,6 +437,28 @@ async function verifyActualImportRecovery() {
   assert.equal(asleep.button.disabled, true);
   checks += 1;
 
+  // 実績がまだない結果は失敗扱いにせず、自動取込みは通常の30分周期のまま続ける。
+  const emptyGroup = browserGroup();
+  const emptyDay = openPage(new Map(), [{ status: "no_data", actuals_saved: false }, { status: "succeeded" }], 200, emptyGroup);
+  await settle();
+  await emptyDay.advance(30 * 60 * 1000);
+  assert.equal(emptyDay.postCount(), 1);
+  assert.equal(emptyDay.polls().length, 1);
+  assert.match(emptyDay.status.textContent, /実績はまだありません/);
+  assert.equal(emptyDay.button.disabled, false);
+  assert.equal(emptyDay.storage.has(storageKey), false);
+  assert.equal(emptyDay.navigations.length, 0);
+  const emptySchedule = JSON.parse(emptyGroup.storage.get("dashboardActualImportSchedule"));
+  assert.equal(emptySchedule.paused, false);
+  assert.equal(emptySchedule.pending, null);
+  assert.equal(emptySchedule.nextAt, emptyGroup.now + 30 * 60 * 1000);
+  assert.equal(emptyDay.requests.length, 3, "bootstrap, one POST and one status check");
+  await emptyDay.advance(29 * 60 * 1000);
+  assert.equal(emptyDay.postCount(), 1, "no faster polling after an empty result");
+  await emptyDay.advance(60 * 1000);
+  assert.equal(emptyDay.postCount(), 2);
+  checks += 1;
+
   const busyGroup = browserGroup();
   const waiting = openPage(new Map(), [{ status: "succeeded" }], 200, busyGroup);
   busyGroup.held = true;

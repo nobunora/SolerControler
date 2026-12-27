@@ -85,6 +85,7 @@ def _download_csv(
 _RETRY_WAIT_SECONDS = 10.0
 _RETRY_DEADLINE_SECONDS = 210.0
 _RETRY_MIN_SECONDS = 60.0
+MONTH_NOT_LISTED_YET = "target_month_not_listed_yet"
 
 
 def run_csv_workflow() -> int:
@@ -139,6 +140,10 @@ def _run_csv_attempt(*, deadline_monotonic: float | None = None) -> int:
         LOGGER.info("Available months: %s", available_months)
         LOGGER.info("Target months: %s", target_months)
         if not target_months:
+            # 依頼月がKP-NETの一覧の最新月より後なら「まだ作られていない月」と記録する。
+            # 終了コードは失敗のまま変えず、扱いは呼び出し元が決める。
+            if cfg.csv_target_months and min(cfg.csv_target_months) > max(available_months):
+                summary["reason_code"] = MONTH_NOT_LISTED_YET
             raise RuntimeError("KP-NET CSV target month set is empty after resolving available months")
 
         csv_paths: list[Path] = []

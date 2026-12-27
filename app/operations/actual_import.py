@@ -17,11 +17,13 @@ from dataclasses import replace
 from app.configuration.billing_period import billing_period_for_target
 from app.dashboard.date_snapshots import capture_date_refresh, publish_date_refresh
 from app.dashboard.incremental_revisions import IncrementalRevisionClient
+from app.kpnet.csv_direct import MONTH_NOT_LISTED_YET
 from app.kpnet.monitoring_history import find_latest_kpnet_csv_paths
 from app.operations.cost_daily import daily_cost_policy
 from app.operations import firestore as source
 from app.operations.tariff_refresh import activate_electricity_tariff
-from app.operations.monitoring_sync import monitoring_sync_window, prepare_monitoring_csvs
+from app.operations.monitoring_csv import missing_financial_columns
+from app.operations.monitoring_sync import MonitoringChangeSet, monitoring_sync_window, prepare_monitoring_csvs
 from app.operations.sqlite import PipelineConfig
 from app.runtime.command_adapter import _run
 from app.operations.actual_publication_resume import decode_checkpoint, encode_checkpoint
@@ -32,6 +34,37 @@ _UNRESOLVED_LOCK_SECONDS = 900
 
 class NoActualMeasurementsError(ValueError):
     """The import has no source measurements and has not written actuals."""
+
+    def __init__(self, message: str, *, not_yet_available: bool = False) -> None:
+        super().__init__(message)
+        # Trueは「まだ実績がないだけ」で、失敗にしない。
+        self.not_yet_available = not_yet_available
+
+
+def _is_today_jst(target_date: str) -> bool:
+    return target_date == datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat()
+
+
+def _day_not_yet_measured(target_date: str, paths: list[Path], changes: MonitoringChangeSet) -> bool:
+    """今日の分がまだ1行もないだけか。過去日や壊れたCSVは失敗のまま扱う。"""
+    if not _is_today_jst(target_date) or changes.rows_in_window:
+        return False
+    if any(missing_financial_columns(path) for path in paths):
+        return False
+    # 月初日は月のCSVが空でもよい。2日以降は前日までの行が読めなければ解析異常とみなす。
+    return changes.rows_seen > 0 or target_date.endswith("-01")
+
+
+def _month_not_yet_listed(target_date: str, directory: Path) -> bool:
+    """月初日の当日に、当月がKP-NETの一覧へまだ出ていないだけか。"""
+    if not (_is_today_jst(target_date) and target_date.endswith("-01")):
+        return False
+    summaries = sorted(directory.glob("*/kpnet_summary.json"), key=lambda path: path.parent.name)
+    if not summaries:
+        return False
+    # やり直しがあった場合は最後の試行の理由で判断する。
+    summary = json.loads(summaries[-1].read_text(encoding="utf-8"))
+    return bool(summary.get("reason_code") == MONTH_NOT_LISTED_YET)
 
 
 def _claim(client: Any, execution: str) -> bool | str:
@@ -120,7 +153,12 @@ def main() -> int:
                 "KP_WORKFLOW_MODE": "csv", "KP_CSV_PLOT_ENABLED": "false",
                 "KP_DOWNLOAD_LATEST_MONTH": "false", "KP_CSV_TARGET_MONTHS": target_date[:7],
             }
-            _run([sys.executable, "kpnet_main.py"], overrides, timeout_seconds=240)
+            try:
+                _run([sys.executable, "kpnet_main.py"], overrides, timeout_seconds=240)
+            except RuntimeError as error:
+                if not _month_not_yet_listed(target_date, Path(directory)):
+                    raise
+                raise NoActualMeasurementsError("target month is not listed yet", not_yet_available=True) from error
             try:
                 missing_review = review_missing_actuals(client, target_date, Path(directory))
             except Exception:
@@ -137,9 +175,14 @@ def main() -> int:
         publish_date_refresh(client, target_date, captured)
         status = "partial" if pending_dates else "succeeded"
         return 0
-    except NoActualMeasurementsError:
+    except NoActualMeasurementsError as error:
         actuals_saved = False
-        raise
+        if not error.not_yet_available:
+            raise
+        # 実績がまだないだけなので正常終了にする。何も保存・公開していない。
+        status = "no_data"
+        print(json.dumps({"event": "actual_import_no_data", "target_date": target_date, "stage": stage}), flush=True)
+        return 0
     finally:
         result = {"status": status, "stage": stage, "actuals_saved": actuals_saved,
                   "target_date": target_date, "pending_dates": pending_dates, "missing_review": missing_review,
@@ -200,7 +243,8 @@ def save_date_actuals(client: Any, target_date: str, directory: Path) -> list[st
     changes = source.sync_monitoring_csvs(client, csv_paths=paths, ingested_at=now, window=window)
     if not changes.materialization_dates:
         # With no supplied rows, sync_monitoring_csvs returns without a batch write.
-        raise NoActualMeasurementsError("requested date has no actual measurements")
+        raise NoActualMeasurementsError("requested date has no actual measurements",
+                                        not_yet_available=_day_not_yet_measured(target_date, paths, changes))
     source.recalc_monitoring_daily_metrics(client, calendar_dates={target_date}, dashboard_affected_dates={target_date}, updated_at=now)
     activate_electricity_tariff(client)
     period_start = billing_period_for_target(day)[0].isoformat()
