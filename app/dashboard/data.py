@@ -96,6 +96,7 @@ def _load_firestore_slice(
     end_date: str | None,
     window_days: int,
     include_static: bool,
+    client: Any | None = None,
 ) -> DashboardSlice:
     from app.dashboard.firestore_repository import load_firestore_slice
 
@@ -103,7 +104,7 @@ def _load_firestore_slice(
         end_date=end_date,
         window_days=window_days,
         include_static=include_static,
-        client_factory=_open_dashboard_firestore_client,
+        client_factory=_open_dashboard_firestore_client if client is None else lambda: client,
         bounds_reader=lambda client: _get_global_bounds_firestore_with_reconstruction(
             client,
             original_bounds=_get_global_bounds_firestore(client),
@@ -120,11 +121,15 @@ def load_dashboard_slice(
     end_date: str | None,
     window_days: int = 31,
     include_static: bool = True,
+    client: Any | None = None,
 ) -> DashboardSlice:
+    """表示用の期間を読む。clientは、公開処理が照合済みの内容から読むときだけ渡す。"""
     backend = os.getenv("DATA_BACKEND", "sqlite").strip().lower()
     days = min(max(1, int(window_days)), 365)
     reject_removed_backend(backend)
     if backend == "firestore":
+        if client is not None:
+            return _load_firestore_slice(end_date=end_date, window_days=days, include_static=include_static, client=client)
         project_id, database_id = _dashboard_firestore_config()
         key = (project_id, database_id, end_date, days, include_static)
         cached = _FIRESTORE_SLICE_CACHE.get(key)

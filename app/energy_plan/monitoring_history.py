@@ -141,11 +141,12 @@ def load_monitoring_history(*, target_date: str, minimum_complete_days: int = FO
     if os.getenv("DATA_BACKEND", "").strip().lower() == "firestore":
         from google.cloud import firestore
         from google.cloud.firestore_v1.base_query import FieldFilter
+        from app.dashboard.incremental_revisions import open_verified_reads
 
-        client = firestore.Client(
+        client = open_verified_reads(firestore.Client(
             project=os.getenv("FIRESTORE_PROJECT_ID") or None,
             database=os.getenv("FIRESTORE_DATABASE_ID", "(default)"),
-        )
+        ), "monitoring_history")
         collection = client.collection("monitoring_samples")
         billing_query = collection.where(filter=FieldFilter("ts", ">=", start_ts)).where(filter=FieldFilter("ts", "<", end_ts)).order_by("ts")
         rows = [_monitoring_row(doc.to_dict() or {}) for doc in billing_query.stream()]

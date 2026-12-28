@@ -271,7 +271,9 @@ def save_date_actuals(client: Any, target_date: str, directory: Path) -> list[st
     source.recalc_monitoring_daily_metrics(client, calendar_dates={target_date}, dashboard_affected_dates={target_date}, updated_at=now)
     activate_electricity_tariff(client)
     period_start = billing_period_for_target(day)[0].isoformat()
-    source.recalc_cost_daily_from(client, start_date=period_start, end_ts=window.end_ts, updated_at=now,
+    # 請求期間の全実績を毎回読み直さず、照合済みの内容から計算する。
+    reads = client.verified_reads("cost_recalculation") if isinstance(client, IncrementalRevisionClient) else client
+    source.recalc_cost_daily_from(reads, start_date=period_start, end_ts=window.end_ts, updated_at=now,
                                  policy=daily_cost_policy(cfg), write_dates={target_date})
     # A correction can invalidate later cumulative figures/night-window totals.
     # Report those dependencies; never regenerate an unrequested day implicitly.

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.dashboard.revision_full_check import rewriting_old_sources  # noqa: E402
 from app.operations import forecast_persistence  # noqa: E402
 from app.operations.firestore import open_firestore  # noqa: E402
 from app.separated_runtime.plan import PublishedPlan  # noqa: E402
@@ -203,7 +204,8 @@ def main() -> int:
             raise ValueError("prepare requires target date")
         result = prepare_repair(client, args.state_path, args.target_date, as_of=datetime.now(timezone.utc))
     elif args.stage == "apply":
-        result = apply_repair(client, args.state_path, args.reviewed_state_sha256)
+        with rewriting_old_sources(client, "repair_forecast_night_projection"):
+            result = apply_repair(client, args.state_path, args.reviewed_state_sha256)
     else:
         result = verify_repair(client, args.state_path, args.reviewed_state_sha256)
     print(json.dumps(result))

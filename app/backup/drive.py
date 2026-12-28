@@ -20,6 +20,8 @@ from googleapiclient.http import MediaFileUpload
 
 from app.domain.constants import FileConstants
 from app.operations.sync import TABLE_SPECS
+from app.dashboard.incremental_revisions import IncrementalRevisionClient
+from app.dashboard.snapshots import dashboard_snapshot_prefix
 from app.operations.firestore import open_firestore
 from app.backup.data_archive import (
     DataArchiveIndex, copy_archive_text, dump_json, index_data_archive, iter_json_text, open_gzip_text_writer,
@@ -189,7 +191,14 @@ def build_firestore_snapshot(
     captured_at: datetime | None = None,
     storage_client: Any | None = None,
 ) -> dict[str, Any]:
-    firestore_client = client or open_firestore()
+    firestore_client = client
+    verified: IncrementalRevisionClient | None = None
+    if firestore_client is None:
+        firestore_client = open_firestore()
+        if dashboard_snapshot_prefix():
+            # 過去の行は照合済みの内容を使う。進められないときは全件を読み、その結果を次の取込みへ渡す。
+            verified = IncrementalRevisionClient(firestore_client)
+            firestore_client = verified.verified_reads("drive_backup", seconds=180.0)
     captured_at = captured_at or utc_now()
     collections: dict[str, list[dict[str, Any]]] = {}
     counts: dict[str, int] = {}
@@ -222,6 +231,8 @@ def build_firestore_snapshot(
         ((doc.id, doc.to_dict() or {}) for doc in firestore_client.collection(CONTROL_CURRENT).stream()),
         plan_sha256s=plan_sha256s,
     )
+    if verified is not None:
+        verified.save_checkpoint()
     counts.update({name: len(collections[name]) for name in (*VERBATIM_COLLECTIONS, CONTROL_VERSIONS, CONTROL_CURRENT)})
     return {
         "schema_version": 2,

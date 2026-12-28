@@ -19,11 +19,12 @@ from google.cloud import storage
 
 from app.dashboard.aggregation import _build_cost_monthly
 from app.dashboard.data import clear_dashboard_cache, load_dashboard_slice
+from app.dashboard.incremental_revisions import IncrementalRevisionClient
 from app.dashboard.revision_reader import RevisionSnapshot
 from app.dashboard.snapshots import (
     BOOTSTRAP_KIND, HISTORY_KIND, _DAILY_SERIES, _parse_gs_uri,
     _payload_from_slice, _read_dashboard_source_epoch, _upload_artifact,
-    _validate_publication_payload, artifact_from_payload, snapshot_gcs_uri, write_dashboard_history_snapshot,
+    _validate_publication_payload, _verified_slice_source, artifact_from_payload, snapshot_gcs_uri, write_dashboard_history_snapshot,
 )
 from app.separated_runtime.plan import PublishedPlan
 
@@ -102,10 +103,14 @@ def capture_date_refresh(client: Any, target_date: str, *, history_rebuilt: bool
     observed = _read_dashboard_source_epoch(client, history_scope=bool(baseline.get("history_retained_before")),
                                             history_compare_before=baseline.get("history_compare_before"),
                                             revision_snapshot=revision_snapshot)
-    if observed != baseline:
-        raise ValueError("existing bootstrap is stale; reconcile dates explicitly before import")
     old = {key.removeprefix("retained/"): value for key, value in history.items() if key.startswith("retained/")}
     current = {key.removeprefix("compare_retained/"): value for key, value in full.items() if key.startswith("compare_retained/")}
+    if ((observed != baseline or old != current) and isinstance(client, IncrementalRevisionClient)
+            and client.require_full_verification("published_baseline_differs")):
+        # 公開側だけが古い日付の書換えを先に見た場合がある。全件照合の結果で判断し直す。
+        return capture_date_refresh(client, target_date, history_rebuilt=history_rebuilt)
+    if observed != baseline:
+        raise ValueError("existing bootstrap is stale; reconcile dates explicitly before import")
     if old != current:
         if history_rebuilt:
             raise ValueError("history changed again after its rebuild; no repeated rebuild")
@@ -163,7 +168,7 @@ def publish_date_refresh(client: Any, target_date: str, captured: dict[str, Any]
         raise ValueError("another source date changed; no automatic multi-date regeneration")
     clear_dashboard_cache()
     fresh = _payload_from_slice(load_dashboard_slice(_DB_PATH, end_date=target_date,
-                                                    window_days=1, include_static=True))
+                                                    window_days=1, include_static=True, **_verified_slice_source(client)))
     payloads = {kind: merge_date_payload(previous, fresh, target_date)
                 for kind, previous in captured["payloads"].items()}
     # Keep every unselected history row byte-for-byte equivalent to its prior value.
