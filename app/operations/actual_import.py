@@ -12,7 +12,7 @@ from time import sleep
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from google.api_core.exceptions import DeadlineExceeded, ServiceUnavailable
+from google.api_core.exceptions import DeadlineExceeded, ServiceUnavailable, TooManyRequests
 from google.cloud import firestore
 from dataclasses import replace
 
@@ -73,13 +73,14 @@ def _write_record(document: Any, value: dict[str, Any]) -> None:
     """実行記録を書く。同じ内容の上書きなので、一時的な障害だけ1秒・2秒待って再試行する。
 
     2026-12-28 03:07、実績の保存前に503が1回返っただけで取込み全体が失敗した。
+    同日13:44には書込み帯域の一時的な超過(RESOURCE_EXHAUSTED)でも失敗した。
     実績の保存や表示の公開は、ここでは再試行しない。
     """
     for wait_seconds in (1, 2, None):
         try:
             document.set(value, timeout=4, retry=None)
             return
-        except (DeadlineExceeded, ServiceUnavailable) as error:
+        except (DeadlineExceeded, ServiceUnavailable, TooManyRequests) as error:
             if wait_seconds is None:
                 raise
             print(json.dumps({"event": "actual_import_record_retry", "severity": "WARNING",
