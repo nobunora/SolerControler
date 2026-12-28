@@ -48,7 +48,7 @@
 
 1. 条件木担当
    - 現行SOC判断フローを条件木として整理する。
-   - 対象: `energy_model_main.py`, `app/energy_model.py`, `app/soc_cost_optimizer.py`, `app/kpnet_workflow.py`
+   - 対象: `energy_model_main.py`, `app/energy_plan/workflow.py`, `app/energy_plan/soc_cost.py`, `app/kpnet/workflow.py`
    - 成果: 入口、主要分岐、最終SOC/充電時刻への反映、根拠行。
 
 2. 制約分類担当
@@ -69,9 +69,9 @@
 
 2. 現行のSOC判断フローを整理する。
    - `energy_model_main.py`
-   - `app/energy_model.py`
-   - `app/soc_cost_optimizer.py`
-   - `app/kpnet_workflow.py`
+   - `app/energy_plan/workflow.py`
+   - `app/energy_plan/soc_cost.py`
+   - `app/kpnet/workflow.py`
    - 関連ドキュメント
    - 条件木は1画面で読める粒度にする。細部は表へ逃がす。
 

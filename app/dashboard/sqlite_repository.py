@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import sqlite3
 import json
-from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from app.dashboard.repositories import DashboardLoadRequest, DashboardQuerySnapshot
-from app.dashboard.models import DashboardSlice
 from app.dashboard.aggregation import _monitoring_history_start
-from app.dashboard.slice_assembler import build_slice_from_query_snapshot
 from app.dashboard.repository_support import pick_min_max_dates as _pick_min_max_dates, rows_to_dicts as _rows_to_dicts, to_date_or_none as _to_date_or_none
 
 
@@ -272,16 +269,3 @@ def load_sqlite_query_snapshot(db_path: Path, request: DashboardLoadRequest) -> 
         )
     finally:
         conn.close()
-
-
-def load_sqlite_slice(db_path: Path, *, end_date: str | None, window_days: int, include_static: bool) -> DashboardSlice:
-    request = DashboardLoadRequest(end_date=end_date, window_days=window_days, include_static=include_static)
-    return build_slice_from_query_snapshot(load_sqlite_query_snapshot(db_path, request), window_days=window_days, include_static=include_static)
-
-
-@dataclass(frozen=True)
-class SQLiteDashboardRepository:
-    db_path: Path
-
-    def load_dashboard(self, request: DashboardLoadRequest) -> DashboardSlice:
-        return load_sqlite_slice(self.db_path, end_date=request.end_date, window_days=request.window_days, include_static=request.include_static)

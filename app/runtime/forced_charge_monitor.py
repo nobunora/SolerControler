@@ -14,18 +14,6 @@ from app.kpnet.monitoring_history import iter_charge_soc_points
 PlanMeta = dict[str, float | str | None]
 
 
-def required_charge_percent_from_plan(plan_meta: PlanMeta) -> float:
-    target_soc = max(0.0, float(plan_meta.get("target_soc_7_percent", 0.0) or 0.0))
-    soc_now_raw = plan_meta.get("soc_now_percent")
-    if isinstance(soc_now_raw, (int, float)):
-        return max(0.0, target_soc - max(0.0, min(100.0, float(soc_now_raw))))
-    capacity_kwh = plan_meta.get("effective_capacity_kwh")
-    required_kwh = plan_meta.get("required_night_charge_kwh", 0.0)
-    if isinstance(capacity_kwh, (int, float)) and isinstance(required_kwh, (int, float)) and capacity_kwh > 0 and required_kwh > 0:
-        return max(0.0, 100.0 * float(required_kwh) / float(capacity_kwh))
-    return target_soc
-
-
 def _env_float_or_default(name: str, default: float) -> float:
     """Read optional estimator tuning without making control depend on it."""
     try:
@@ -132,13 +120,6 @@ def estimate_forced_charge_rate_percent_per_hour(csv_paths: list[Path]) -> dict[
         "lookback_days": 14, "degradation_trend_weight": 0.60, "ewma_weight": 0.40,
         "sample_min_charge_kwh": min_charge_kwh, "source": "csv-14d-degradation-trend-ewma-soc-rate",
     }
-
-
-def estimate_required_charge_percent_for_schedule(*, plan_meta: PlanMeta, latest_soc_percent: float | None) -> float:
-    target_soc = max(0.0, min(100.0, float(plan_meta.get("target_soc_7_percent", 0.0) or 0.0)))
-    if latest_soc_percent is not None:
-        return max(0.0, target_soc - max(0.0, min(100.0, latest_soc_percent)))
-    return required_charge_percent_from_plan(plan_meta)
 
 
 class ForcedChargeCompletionEstimator:

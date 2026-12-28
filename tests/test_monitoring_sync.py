@@ -5,10 +5,10 @@ from datetime import datetime, timezone
 import pytest
 
 from app.operations.monitoring_sync import (
+    _dedupe_rows,
     classify_monitoring_rows,
     earliest_changed_billing_period_start,
     monitoring_sync_window,
-    prepare_monitoring_rows,
     window_from_ingested_at,
 )
 
@@ -55,14 +55,15 @@ def test_window_from_ingested_at_converts_utc_to_jst() -> None:
 def test_prepare_monitoring_rows_filters_window_and_collapses_exact_duplicates() -> None:
     window = monitoring_sync_window(datetime(2026, 9, 20, 3, 0, tzinfo=timezone.utc))
     duplicate = _row("2026-09-20T14:30:00")
-    prepared = prepare_monitoring_rows(
+    prepared = _dedupe_rows(
         [
             _row("2026-09-16T23:30:00"),
             duplicate,
             dict(duplicate),
             _row("2026-09-20T15:00:00"),
         ],
-        window=window,
+        start_ts=window.start_ts,
+        end_ts=window.end_ts,
     )
 
     assert [row["ts"] for row in prepared.rows] == [
@@ -76,13 +77,13 @@ def test_prepare_monitoring_rows_filters_window_and_collapses_exact_duplicates()
 
 
 def test_conflicting_duplicate_is_removed_without_blocking_other_rows() -> None:
-    prepared = prepare_monitoring_rows(
+    prepared = _dedupe_rows(
         [
             _row("2026-09-20T14:30:00", pv=0.5),
             _row("2026-09-20T14:30:00", pv=0.6),
             _row("2026-09-20T15:00:00", pv=0.7),
         ],
-        window=None,
+        start_ts=None, end_ts=None,
     )
 
     assert [row["ts"] for row in prepared.rows] == ["2026-09-20T15:00:00"]
@@ -94,7 +95,7 @@ def test_classification_ignores_ingest_metadata_and_only_writes_real_changes() -
     same = _row("2026-09-20T14:00:00", _source_csv="new.csv")
     changed = _row("2026-09-20T14:30:00", soc=65.0, _source_csv="new.csv")
     inserted = _row("2026-09-20T15:00:00", _source_csv="new.csv")
-    prepared = prepare_monitoring_rows([same, changed, inserted], window=None)
+    prepared = _dedupe_rows([same, changed, inserted], start_ts=None, end_ts=None)
     existing = {
         "2026-09-20T14:00:00": {
             **_row("2026-09-20T14:00:00"),
@@ -127,18 +128,18 @@ def test_cost_recalculation_starts_at_the_billing_period(
     changed: str, expected: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SOC_MONTHLY_TIER_CLOSE_DAY", "14")
-    prepared = prepare_monitoring_rows([{"ts": changed, "load_kwh": 1.0}], window=None)
+    prepared = _dedupe_rows([{"ts": changed, "load_kwh": 1.0}], start_ts=None, end_ts=None)
     changes = classify_monitoring_rows(prepared, existing_by_ts={})
     assert earliest_changed_billing_period_start(changes) == expected
 
 
 def test_23_hour_change_affects_next_dashboard_day() -> None:
-    prepared = prepare_monitoring_rows(
+    prepared = _dedupe_rows(
         [
             _row("2026-09-20T22:30:00"),
             _row("2026-09-20T23:00:00"),
         ],
-        window=None,
+        start_ts=None, end_ts=None,
     )
     changes = classify_monitoring_rows(prepared, existing_by_ts={})
 

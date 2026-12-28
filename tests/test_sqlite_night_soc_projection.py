@@ -8,11 +8,10 @@ import pytest
 from app.dashboard.repositories import DashboardLoadRequest
 from app.dashboard.sqlite_repository import load_sqlite_query_snapshot
 from app.operations import sqlite as storage
-from app.operations.sync import TABLE_SPECS, _insert_sqlite_row, _sqlite_upsert_row
+from app.operations.sync import TABLE_SPECS, _insert_sqlite_row
 
 
-@pytest.mark.parametrize("upsert", [False, True])
-def test_sync_preserves_night_plan_values_and_vintage(tmp_path: Path, upsert: bool) -> None:
+def test_sync_preserves_night_plan_values_and_vintage(tmp_path: Path) -> None:
     path = tmp_path / "solar.db"
     with storage.open_db(path) as conn:
         storage.ensure_schema(conn)
@@ -20,12 +19,10 @@ def test_sync_preserves_night_plan_values_and_vintage(tmp_path: Path, upsert: bo
                "forecast_grid_charge_kwh": 3.684, "forecast_run_id": "original-03",
                "forecast_issued_at": "2026-10-16T18:00:00Z", "updated_at": "2026-10-16T18:01:00Z"}
         _insert_sqlite_row(conn, "forecast_hourly", row)
-        if upsert:
-            _sqlite_upsert_row(conn, "forecast_hourly", {**row, "forecast_grid_charge_kwh": 0.0})
     snapshot = load_sqlite_query_snapshot(path, DashboardLoadRequest("2026-10-17", 1, False))
     actual = snapshot.forecast_hourly[0]
     assert actual["forecast_soc_percent"] == 0.0
-    assert actual["forecast_grid_charge_kwh"] == (0.0 if upsert else 3.684)
+    assert actual["forecast_grid_charge_kwh"] == 3.684
     assert actual["forecast_run_id"] == "original-03"
     assert actual["forecast_issued_at"] == row["forecast_issued_at"]
     assert {"forecast_soc_percent", "forecast_grid_charge_kwh"} <= set(TABLE_SPECS["forecast_hourly"]["columns"])

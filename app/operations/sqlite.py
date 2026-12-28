@@ -14,13 +14,9 @@ from app.operations.domain import (
     extract_final_pv_source_from_plan as _extract_final_pv_source_from_plan,
     extract_final_pv_totals_from_plan as _extract_final_pv_totals_from_plan,
     extract_hourly_forecast_from_plan as _extract_hourly_forecast_from_plan,
-    is_within_window as _is_within_window,  # noqa: F401
-    iter_monitoring_rows as _iter_monitoring_rows,
-    parse_hhmm_to_minute as _parse_hhmm_to_minute,  # noqa: F401
     read_json_if_exists as _read_json_if_exists,
     read_summary as _read_summary,
     safe_json as _safe_json,
-    tiered_increment_cost as _tiered_day_increment_cost,  # noqa: F401
 )
 from app.operations.monitoring_sync import (
     MonitoringChangeSet,
@@ -344,44 +340,6 @@ def find_latest_csv_and_settings_runs(artifacts_dir: Path) -> tuple[Path | None,
     return latest_csv, latest_settings
 
 
-def ingest_monitoring_csvs(
-    conn: sqlite3.Connection,
-    *,
-    csv_paths: list[Path],
-    ingested_at: str,
-) -> int:
-    upserted = 0
-    for csv_path in csv_paths:
-        for row in _iter_monitoring_rows(csv_path):
-            conn.execute(
-                """
-                INSERT INTO monitoring_samples (
-                    ts, pv_kwh, load_kwh, sell_kwh, buy_kwh, charge_kwh, discharge_kwh, soc_percent, source_csv, ingested_at
-                ) VALUES (
-                    :ts, :pv_kwh, :load_kwh, :sell_kwh, :buy_kwh, :charge_kwh, :discharge_kwh, :soc_percent, :source_csv, :ingested_at
-                )
-                ON CONFLICT(ts) DO UPDATE SET
-                    pv_kwh=excluded.pv_kwh,
-                    load_kwh=excluded.load_kwh,
-                    sell_kwh=excluded.sell_kwh,
-                    buy_kwh=excluded.buy_kwh,
-                    charge_kwh=excluded.charge_kwh,
-                    discharge_kwh=excluded.discharge_kwh,
-                    soc_percent=excluded.soc_percent,
-                    source_csv=excluded.source_csv,
-                    ingested_at=excluded.ingested_at
-                """,
-                {
-                    **row,
-                    "source_csv": str(csv_path),
-                    "ingested_at": ingested_at,
-                },
-            )
-            upserted += 1
-    conn.commit()
-    return upserted
-
-
 def sync_monitoring_csvs(
     conn: sqlite3.Connection,
     *,
@@ -676,51 +634,6 @@ def ingest_settings_summary(
     conn.commit()
 
 
-def recalc_cost_daily(
-    conn: sqlite3.Connection,
-    *,
-    policy: DailyCostPolicy,
-    updated_at: str,
-) -> None:
-    sample_rows = conn.execute(
-        "SELECT ts, load_kwh, buy_kwh FROM monitoring_samples ORDER BY ts"
-    ).fetchall()
-    results = calculate_daily_costs(
-        [
-            EnergyInterval(
-                timestamp=str(row["ts"] or ""),
-                load_kwh=row["load_kwh"],
-                buy_kwh=row["buy_kwh"],
-            )
-            for row in sample_rows
-        ],
-        policy,
-    )
-    for result in results:
-        conn.execute(
-            """
-            INSERT INTO cost_daily (date, self_consumption_kwh, savings_yen, cumulative_kwh, cumulative_yen, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(date) DO UPDATE SET
-                self_consumption_kwh=excluded.self_consumption_kwh,
-                savings_yen=excluded.savings_yen,
-                cumulative_kwh=excluded.cumulative_kwh,
-                cumulative_yen=excluded.cumulative_yen,
-                updated_at=excluded.updated_at
-            """,
-            (
-                result.date,
-                result.self_consumption_kwh,
-                result.savings_yen,
-                result.cumulative_kwh,
-                result.cumulative_yen,
-                updated_at,
-            ),
-        )
-    conn.commit()
-    return
-
-
 def recalc_cost_daily_from(
     conn: sqlite3.Connection,
     *,
@@ -858,50 +771,6 @@ def upsert_battery_daily_metrics(
     conn.commit()
 
 
-def recalc_battery_pv_charge_end_soc(conn: sqlite3.Connection, *, updated_at: str) -> int:
-    rows = conn.execute(
-        """
-        SELECT day, ts, soc_percent
-        FROM (
-            SELECT
-                substr(ts, 1, 10) AS day,
-                ts,
-                soc_percent,
-                ROW_NUMBER() OVER (
-                    PARTITION BY substr(ts, 1, 10)
-                    ORDER BY ts DESC
-                ) AS rn
-            FROM monitoring_samples
-            WHERE soc_percent IS NOT NULL
-              AND COALESCE(pv_kwh, 0) > 0
-              AND COALESCE(charge_kwh, 0) > 0
-        ) ranked
-        WHERE rn = 1
-        """
-    ).fetchall()
-    if not rows:
-        return 0
-
-    updated = 0
-    for row in rows:
-        day = str(row["day"])
-        ts = str(row["ts"])
-        soc = to_float(row["soc_percent"])
-        if soc is None:
-            continue
-        cur = conn.execute(
-            """
-            UPDATE battery_daily_metrics
-            SET pv_charge_end_soc_percent = ?, pv_charge_end_at = ?, updated_at = ?
-            WHERE date = ?
-            """,
-            (soc, ts, updated_at, day),
-        )
-        updated += int(cur.rowcount or 0)
-    conn.commit()
-    return updated
-
-
 def recalc_battery_pv_charge_end_soc_for_dates(
     conn: sqlite3.Connection,
     *,
@@ -951,11 +820,6 @@ def recalc_battery_pv_charge_end_soc_for_dates(
     if updated:
         conn.commit()
     return updated
-
-
-def recalc_battery_end_of_day_soc(conn: sqlite3.Connection, *, updated_at: str) -> int:
-    # Backward-compatible wrapper. The metric is now PV-charge-end SOC.
-    return recalc_battery_pv_charge_end_soc(conn, updated_at=updated_at)
 
 
 def upsert_model_parameters_from_plan(conn: sqlite3.Connection, *, night_plan_path: Path, updated_at: str) -> None:

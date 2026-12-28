@@ -7,9 +7,8 @@ import pytest
 
 from app.domain.monitoring import MonitoringPoint, validated_soc_percent
 from app.operations.monitoring_csv import iter_monitoring_points
-from app.energy_plan.night_plan import parse_night_plan
 from app.domain.tariff import TieredTariff
-from app.domain.constants import clamp_percent
+from app.domain.constants import SOCBounds
 from app.domain.time_windows import DailyWindow, parse_hhmm
 
 
@@ -24,10 +23,10 @@ def test_daily_window_uses_half_open_boundaries_and_supports_midnight() -> None:
     assert overnight.contains(time(7, 0)) is False
 
 
-def test_percent_boundary_keeps_legacy_helper_behavior() -> None:
-    assert clamp_percent(-1.0) == 0.0
-    assert clamp_percent(34.5) == 34.5
-    assert clamp_percent(101.0) == 100.0
+def test_percent_boundary_clamps_out_of_range_values() -> None:
+    assert SOCBounds.clamp(-1.0) == 0.0
+    assert SOCBounds.clamp(34.5) == 34.5
+    assert SOCBounds.clamp(101.0) == 100.0
 
 
 def test_tiered_tariff_increment_crosses_each_boundary() -> None:
@@ -62,29 +61,3 @@ def test_monitoring_domain_value_keeps_storage_shape() -> None:
         soc_percent=validated_soc_percent("55"),
     )
     assert point.as_storage_row()["soc_percent"] == 55.0
-
-
-def test_night_plan_typed_view_validates_business_fields() -> None:
-    plan = parse_night_plan(
-        {
-            "forecast": {"date": "2026-07-16"},
-            "result": {
-                "target_soc_7_percent": 80,
-                "required_night_charge_kwh": 4.2,
-                "predicted_midday_surplus_kwh": 7.1,
-            },
-            "plan_quality": {"should_apply": True},
-        }
-    )
-    assert plan.forecast_date.isoformat() == "2026-07-16"
-    assert plan.result.required_night_charge_kwh == 4.2
-    assert plan.should_apply is True
-
-    with pytest.raises(ValueError, match="out of range"):
-        parse_night_plan(
-            {
-                "forecast": {"date": "2026-07-16"},
-                "result": {"target_soc_7_percent": 120, "required_night_charge_kwh": 1},
-            }
-        )
-

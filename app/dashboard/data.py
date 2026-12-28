@@ -15,8 +15,7 @@ from app.dashboard.slice_assembler import (
     merge_latest_plan_into_schedule as _merge_latest_plan_into_schedule,  # noqa: F401
     read_latest_pv_forecast_diagnostics as _read_latest_pv_forecast_diagnostics,
 )
-from app.dashboard.sqlite_repository import SQLiteDashboardRepository, load_sqlite_query_snapshot
-from app.dashboard.firestore_repository import FirestoreDashboardRepository
+from app.dashboard.sqlite_repository import load_sqlite_query_snapshot
 from app.dashboard.history_reconstruction import (
     firestore_forecast_hourly_with_reconstruction as _firestore_forecast_hourly_between,
     get_global_bounds_firestore_with_reconstruction as _get_global_bounds_firestore_with_reconstruction,
@@ -42,8 +41,6 @@ _FIRESTORE_DASHBOARD_CACHE_SECONDS = 120.0
 __all__ = [
     "DashboardData",
     "DashboardSlice",
-    "FirestoreDashboardRepository",
-    "SQLiteDashboardRepository",
     "clear_dashboard_cache",
     "load_dashboard_data",
     "load_dashboard_slice",

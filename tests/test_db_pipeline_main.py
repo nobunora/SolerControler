@@ -91,15 +91,8 @@ def test_firestore_actual_only_import_does_not_write_night_plan(monkeypatch) -> 
         ),
     )
     monkeypatch.setattr(
-        firestore_ops, "recalc_battery_pv_charge_end_soc", lambda *args, **kwargs: 0
-    )
-    monkeypatch.setattr(
-        firestore_ops, "recalc_dashboard_daily_metrics", lambda *args, **kwargs: 0
-    )
-    monkeypatch.setattr(
         firestore_ops, "recalc_model_hit_rates", lambda *args, **kwargs: None
     )
-    monkeypatch.setattr(firestore_ops, "recalc_cost_daily", lambda *args, **kwargs: None)
     monkeypatch.setattr(firestore_ops, "upsert_pipeline_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(workflow, "_refresh_dashboard_snapshots", lambda _cfg: None)
     monkeypatch.setattr(workflow, "refresh_actual_weather", lambda **_kwargs: [])

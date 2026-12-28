@@ -344,16 +344,6 @@ def _group_contributions(
     return {key: 100.0 * value / total for key, value in sorted(groups.items())}
 
 
-def _nested_r2(feature_rows: list[list[float]], targets: list[float], groups: dict[str, list[int]]) -> dict[str, float]:
-    results: dict[str, float] = {}
-    for name, indexes in groups.items():
-        reduced = [[row[i] for i in indexes] for row in feature_rows]
-        coef, mean, std = _ridge_fit(reduced, targets)
-        pred = _predict(coef, mean, std, reduced)
-        results[name] = _r2_score(targets, pred)
-    return results
-
-
 def _subset_r2(feature_rows: list[list[float]], targets: list[float], indexes: list[int]) -> float:
     if not indexes:
         return float("nan")

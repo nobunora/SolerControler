@@ -27,9 +27,6 @@ class _Clock:
     def now(self, _timezone: ZoneInfo) -> datetime:
         return self.at
 
-    def monotonic_seconds(self) -> float:
-        return self.elapsed
-
     def sleep(self, seconds: int) -> None:
         self.elapsed += seconds
         self.at += timedelta(seconds=seconds)

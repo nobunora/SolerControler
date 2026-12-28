@@ -46,7 +46,6 @@ from app.forecasting.occupancy import (
     load_occupancy_events_from_env,
 )
 from app.energy_plan.soc_cost import (
-    ForecastScenario,
     PvForecastUncertainty,
     optimize_soc_request,
 )
@@ -77,7 +76,6 @@ from app.energy_plan.plan_quality import (
     _annotate_pv_headroom_guard_policy,
     _decision_cost_breakdown as _decision_cost_breakdown,
     _selected_pv_uncertainty as _selected_pv_uncertainty,
-    _soc_cap_or_unbounded as _soc_cap_or_unbounded,
     _soc_cost_model_from_env as _soc_cost_model_from_env,
     _to_optional_float,
     _to_optional_int,
@@ -754,14 +752,6 @@ def _apply_uncertainty_floor(uncertainty: PvForecastUncertainty) -> PvForecastUn
     return apply_uncertainty_floor(uncertainty)
 
 
-def _load_scenarios_for_cost_optimizer(
-    forecast_correction: dict[str, object] | None = None,
-) -> tuple[ForecastScenario, ...] | None:
-    from app.energy_plan.optimization import load_scenarios
-
-    return load_scenarios(forecast_correction)
-
-
 def _load_execution_context(
     config: EnergyModelConfig,
     *,
@@ -923,14 +913,6 @@ def _build_consumption_forecasts(
         training_diagnostics=diagnostics,
         occupancy_adjustment=occupancy_adjustment,
     )
-
-
-def _paired_scenarios_for_cost_optimizer(
-    forecast_correction: dict[str, object] | None = None,
-) -> tuple[ForecastScenario, ...] | None:
-    from app.energy_plan.optimization import paired_scenarios
-
-    return paired_scenarios(forecast_correction)
 
 
 # readable-code-audit: skip STRUCT-04 — candidate selection and PV provenance must remain coupled in the generated plan

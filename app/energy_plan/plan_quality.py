@@ -16,11 +16,6 @@ def _to_optional_float(value: object) -> float | None:
         return None
 
 
-def _soc_cap_or_unbounded(value: object) -> float:
-    cap = _to_optional_float(value)
-    return 100.0 if cap is None else cap
-
-
 def _to_optional_int(value: object) -> int | None:
     as_float = _to_optional_float(value)
     if as_float is None:
@@ -233,5 +228,3 @@ def _decision_cost_breakdown(optimization_payload: dict[str, object] | None) -> 
         "terminal_energy_value_yen": -(_to_optional_float(optimization_payload.get("expected_terminal_energy_credit_yen")) or 0.0),
         "total_expected_yen": optimization_payload.get("total_expected_cost_yen"),
     }
-
-

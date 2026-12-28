@@ -23,7 +23,7 @@ from app.dashboard.slice_assembler import build_dashboard_slice
 from app.dashboard.warnings import build_dashboard_warnings
 from app.operations.historical_forecast_reconstruction import build_reconstructed_forecast_rows
 from app.operations import sqlite as sqlite_ops
-from app.operations.sync import _sqlite_upsert_row
+from app.operations.sync import _insert_sqlite_row
 from app.dashboard.data import load_dashboard_slice
 
 
@@ -352,7 +352,7 @@ def test_sqlite_validation_read_model_preserves_reconstruction_provenance(
             reconstruction_id="recon-sqlite",
         ):
             row["updated_at"] = row["forecast_reconstructed_at"]
-            _sqlite_upsert_row(conn, "forecast_hourly", row)
+            _insert_sqlite_row(conn, "forecast_hourly", row)
     conn.close()
     monkeypatch.setenv("DATA_BACKEND", "sqlite")
 

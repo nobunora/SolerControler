@@ -2,7 +2,7 @@
 
 この文書は、現行実装における消費電力量予測モデルの推定方程式と変数定義をまとめたものです。
 
-対象コードは主に `app/consumption_forecast.py` と `energy_model_main.py` です。
+対象コードは主に `app/forecasting/consumption.py` と `energy_model_main.py` です。
 
 ## 重要な前提
 

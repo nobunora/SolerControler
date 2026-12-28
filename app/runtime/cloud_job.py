@@ -25,7 +25,6 @@ from app.settings.forced_charge import ForcedChargeSettings
 
 
 class _SystemMonitorClock:
-    def monotonic_seconds(self) -> float: return time.monotonic()
     def now(self, timezone: ZoneInfo) -> datetime: return datetime.now(timezone)
     def sleep(self, seconds: int) -> None: time.sleep(seconds)
 
