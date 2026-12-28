@@ -61,12 +61,6 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = [
-    "app.utils",
-    "app.constants",
-    "app.time_windows",
-    "app.tariff",
-    "app.monitoring_csv",
-    "app.night_plan",
     "app.forced_charge.*",
     "app.kpnet.*",
     "app.dashboard.*",

@@ -8,7 +8,7 @@ from app.dashboard.aggregation import _monitoring_history_start
 from app.dashboard.firestore_repository import load_firestore_slice
 from app.dashboard.repositories import DashboardLoadRequest
 from app.dashboard.sqlite_repository import load_sqlite_query_snapshot
-from app.operations_db import ensure_schema, open_db
+from app.operations.sqlite import ensure_schema, open_db
 
 
 @pytest.mark.parametrize(

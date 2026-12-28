@@ -10,7 +10,7 @@ from app.dashboard import history_reconstruction
 from app.dashboard.repositories import DashboardLoadRequest
 from app.dashboard.service import merge_forecast_hourly_actuals
 from app.dashboard.sqlite_repository import load_sqlite_query_snapshot
-from app.operations_db import ensure_schema, open_db
+from app.operations.sqlite import ensure_schema, open_db
 
 DAY = "2026-10-06"
 

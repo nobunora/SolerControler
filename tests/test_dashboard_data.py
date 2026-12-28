@@ -29,7 +29,7 @@ from app.dashboard.firestore_repository import (
     _firestore_forecast_hourly_between,
     _firestore_monitoring_daily,
 )
-from app.operations_db import ensure_schema, open_db
+from app.operations.sqlite import ensure_schema, open_db
 
 
 @pytest.fixture(autouse=True)

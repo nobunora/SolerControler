@@ -5,18 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from app.utils import (
-    clamp_percent,
+from app.configuration.environment import (
     env,
     env_bool,
     env_float,
     env_float_clamped,
     env_int,
     load_dotenv_if_present,
-    parse_csv_float,
-    to_float,
-    to_int,
 )
+from app.domain.constants import clamp_percent
+from app.parsing.numbers import parse_csv_float, to_float, to_int
 
 
 def test_load_dotenv_if_present_sets_missing_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

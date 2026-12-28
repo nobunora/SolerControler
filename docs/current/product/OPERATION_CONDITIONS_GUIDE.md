@@ -4,7 +4,7 @@
 
 対象コード:
 
-- `app/kpnet_workflow.py`
+- `app/kpnet/workflow.py`
 - `cloud_job_runner.py`
 - `energy_model_main.py`
 - `config/operation_conditions.json`
@@ -202,7 +202,7 @@ KP-NETへ送る実機スケジュールは別契約で、外部機器の日付�
 ## 6. SOC目標の経済最適化
 
 7時SOC目標は `operation_conditions.json` では直接決めません。`energy_model_main.py` が
-PV予測・消費予測・蓄電池容量を集め、`app/soc_cost_optimizer.py` がSOC候補を比較します。
+PV予測・消費予測・蓄電池容量を集め、`app/energy_plan/soc_cost.py` がSOC候補を比較します。
 
 比較するコストは次の3つです。
 
