@@ -14,14 +14,15 @@ from google.api_core.exceptions import NotFound
 
 from app.dashboard.revision_changes import NativeRevisionChanges, RevisionResetRequired, RevisionState, SETTINGS_TAIL, SOURCES, age_seconds
 from app.dashboard.revision_manifest import ManifestClient, timestamp_key
-from app.dashboard.revision_reader import RevisionSnapshot
+from app.dashboard.revision_reader import RevisionReader, RevisionSnapshot
 from app.dashboard.revision_window import FULL_VERIFICATION_SECONDS, RESUME_SECONDS, RecentRevisionWindow
+from app.dashboard.verified_reads import VerifiedReadClient
 
 MAX_COMPRESSED_BYTES = 16 * 1024 * 1024
 MAX_RAW_BYTES = 128 * 1024 * 1024
 
 
-CHECKPOINT_SCHEMA = 2
+CHECKPOINT_SCHEMA = 3
 
 
 def encode_state(state: RevisionState, identity: str) -> bytes:
@@ -52,6 +53,8 @@ def decode_state(raw: bytes, identity: str) -> RevisionState:
         for key, row in rows.items():
             if not isinstance(key, str) or not key or "/" in key or not isinstance(row["fields"], dict):
                 raise ValueError("invalid revision checkpoint document")
+            if "value" in row and not isinstance(row["value"], dict):
+                raise ValueError("invalid revision checkpoint document value")
             if timestamp_key(row["updated"]) > read_time:
                 raise ValueError("revision checkpoint document is newer than its cursor")
     return RevisionState(value["rows"], value["read_time"], base64.b64decode(value["resume_token"], validate=True),
@@ -65,7 +68,9 @@ class IncrementalRevisionClient:
     Only the worker's known successful terminal receipt permits save_checkpoint.
     """
 
-    def __init__(self, native: Any):
+    def __init__(self, native: Any, *, allow_full_read: bool = True):
+        # Falseなら、保存済みの照合結果を進められないとき全件を読まずに例外で知らせる。
+        self.allow_full_read = allow_full_read
         self.native = native
         self.changes = NativeRevisionChanges(native)
         self.state: RevisionState | None = None
@@ -125,6 +130,7 @@ class IncrementalRevisionClient:
                 self.state, mode = self._advance_checkpoint(self.state, window)
                 reads = window.document_reads
             if self.state is None:
+                self._require_full_read_allowed()
                 self.state, bootstrap_reads = self.changes.bootstrap(deadline)
                 reads += bootstrap_reads
                 mode = "bootstrap"
@@ -139,6 +145,7 @@ class IncrementalRevisionClient:
                 # Existence mismatches/expired positions never certify a partial map.
                 print(json.dumps({"event": "dashboard_revision_checkpoint_rebuild", "reason": str(error)[:300],
                                   "error_type": type(error).__name__}), flush=True)
+                self._require_full_read_allowed()
                 self.state, bootstrap_reads = self.changes.bootstrap(deadline)
                 reads += bootstrap_reads
                 state, stats = self.changes.refresh(self.state, deadline)
@@ -155,6 +162,33 @@ class IncrementalRevisionClient:
         return ManifestClient(state.rows, state.read_time), {
             **stats, "mode": mode, "checkpoint_origin": origin, "full_verified_at": state.verified_at,
             "estimated_billed_reads": billed, "estimated_billed_reads_total": self.billed_reads_total}
+
+    def _require_full_read_allowed(self) -> None:
+        if not self.allow_full_read:
+            raise RevisionResetRequired("full verification is not allowed for this reader")
+
+    def verified_reads(self, purpose: str, *, seconds: float = 60.0) -> Any:
+        """今の時点まで照合した内容を返す読取り口。用意できなければFirestoreへ直接読むclientを返す。"""
+        try:
+            deadline = time.monotonic() + seconds
+            before = self.billed_reads_total
+            # 直前に自分が保存した内容まで必ず含めるため、保存より後の時刻を先に確定する。
+            anchor = RevisionReader(self.native, lambda: self.changes.timeout(deadline)).read_time
+            for _ in range(3):
+                view, stats = self.metadata_view(deadline)
+                if view.read_time >= anchor:
+                    break
+            else:
+                raise ValueError("verified reads are older than the last write")
+            assert self.state is not None
+            print(json.dumps({"event": "dashboard_verified_reads", "purpose": purpose, "mode": stats["mode"],
+                              "documents": sum(map(len, self.state.rows.values())), "full_verified_at": stats["full_verified_at"],
+                              "estimated_billed_reads": self.billed_reads_total - before + 1}), flush=True)
+            return VerifiedReadClient(self.native, self.state.rows)
+        except Exception as error:
+            print(json.dumps({"event": "dashboard_verified_reads_fallback", "purpose": purpose,
+                              "error_type": type(error).__name__}), flush=True)
+            return self.native
 
     def _advance_checkpoint(self, state: RevisionState, window: RecentRevisionWindow) -> tuple[RevisionState | None, str]:
         """保存済みの照合結果を安く進める。進められなければNoneを返し、全件照合に任せる。"""
@@ -246,3 +280,22 @@ class IncrementalRevisionClient:
         except Exception as error:
             print(json.dumps({"event": "dashboard_revision_missing_review_fallback", "error_type": type(error).__name__}), flush=True)
             return self.native
+
+
+_SHARED_READERS: dict[str, IncrementalRevisionClient] = {}
+
+
+def open_verified_reads(native: Any, purpose: str, *, allow_full_read: bool = False, seconds: float = 60.0) -> Any:
+    """保存済みの照合結果がある環境では、過去の行を読み直さない読取り口を返す。
+
+    同じ処理の中では1つの照合結果を使い回し、呼ぶたびに今の時点まで進める。
+    """
+    from app.dashboard.snapshots import dashboard_snapshot_prefix
+
+    if not dashboard_snapshot_prefix():
+        return native
+    key = f"{native._database_string}|{allow_full_read}"
+    reader = _SHARED_READERS.get(key)
+    if reader is None:
+        reader = _SHARED_READERS[key] = IncrementalRevisionClient(native, allow_full_read=allow_full_read)
+    return reader.verified_reads(purpose, seconds=seconds)

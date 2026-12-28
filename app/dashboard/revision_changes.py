@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import md5
 import json
+import math
 from threading import Event
 import time
 from typing import Any
@@ -32,6 +33,8 @@ SOURCES = {
     "monitoring_samples": (["ts"], 48 * 1096), "cost_daily": (["date"], 3660),
     "model_parameters": (["name"], 3660), "settings_events": (["recorded_at"], 40),
 }
+# 内容も保存して読取りに使い回す対象。計画は1件が大きいため、版だけを保存する。
+VALUE_SOURCES = frozenset(SOURCES) - {"night_charge_plans"}
 
 
 def _absent_names(names: list[str], bloom: BloomFilter) -> list[str]:
@@ -82,6 +85,23 @@ def projected_fields(name: str, values: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _plain(value: Any) -> bool:
+    """JSONで保存しても元の値と型がそのまま戻るか。"""
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _plain(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(map(_plain, value))
+    return value is None or type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value))
+
+
+def source_row(name: str, values: dict[str, Any], updated: str) -> dict[str, Any]:
+    """保存する1件。戻せない型を含む文書には内容を付けず、読取り側をFirestoreへ向かわせる。"""
+    row: dict[str, Any] = {"fields": projected_fields(name, values), "updated": updated}
+    if name in VALUE_SOURCES and _plain(values):
+        row["value"] = values
+    return row
+
+
 @dataclass
 class RevisionState:
     rows: dict[str, dict[str, Any]]
@@ -121,8 +141,10 @@ class RevisionResetRequired(ValueError):
 
 
 class NativeRevisionChanges:
-    def __init__(self, client: Any):
+    def __init__(self, client: Any, sources: tuple[str, ...] = tuple(SOURCES)):
         self.client = client
+        # 一部の対象だけで動作を確かめるときに絞る。それ以外の対象は空のまま扱う。
+        self.sources = sources
         self.observed_reads = 0
         # 課金される読取り件数の見積もり。受信件数とは別に数える。
         self.billed_reads = 0
@@ -143,10 +165,11 @@ class NativeRevisionChanges:
     def bootstrap(self, deadline: float) -> tuple[RevisionState, int]:
         """Initial/recovery scan only, with the existing stable-page semantics."""
         reader = RevisionReader(self.client, lambda: self.timeout(deadline))
-        rows: dict[str, dict[str, Any]] = {}
+        rows: dict[str, dict[str, Any]] = {name: {} for name in SOURCES}
         reads = 1
-        for name, (fields, maximum) in SOURCES.items():
-            query = self.query(name).select(fields)
+        for name in self.sources:
+            fields, maximum = SOURCES[name]
+            query = self.query(name) if name in VALUE_SOURCES else self.query(name).select(fields)
             values: dict[str, Any] = {}
             cursor = ""
             while True:
@@ -157,7 +180,7 @@ class NativeRevisionChanges:
                     if row.id in values or (name != "settings_events" and row.id <= cursor):
                         raise ValueError("revision bootstrap cursor did not advance")
                     cursor = row.id
-                    values[row.id] = {"fields": projected_fields(name, row.to_dict() or {}), "updated": timestamp(row.update_time)}
+                    values[row.id] = source_row(name, row.to_dict() or {}, timestamp(row.update_time))
                 if len(values) > maximum:
                     raise ValueError("revision bootstrap source exceeds its bounded limit")
                 if len(page) <= PAGE_SIZE:
@@ -190,7 +213,7 @@ class NativeRevisionChanges:
 
     def _watch_targets(self, state: RevisionState) -> tuple[WatchTarget, ...]:
         return state.watch or tuple(
-            WatchTarget(name, self.query(name), frozenset(state.rows[name])) for name in SOURCES)
+            WatchTarget(name, self.query(name), frozenset(state.rows[name])) for name in self.sources)
 
     def _listen(self, state: RevisionState, deadline: float) -> tuple[RevisionState, dict[str, int]]:
         rows = {name: dict(values) for name, values in state.rows.items()}
@@ -302,10 +325,11 @@ class NativeRevisionChanges:
                     if matched:
                         fields = message.document.fields
                         roots = {field.split(".")[0] for field in SOURCES[name][0]}
-                        values = _helpers.decode_dict({field: value for field, value in fields.items() if field in roots}, self.client)
+                        values = _helpers.decode_dict({field: value for field, value in fields.items()
+                                                       if name in VALUE_SOURCES or field in roots}, self.client)
                         if not isinstance(values, dict):
                             raise ValueError("revision document metadata is not a map")
-                        rows[name][key] = {"fields": projected_fields(name, values), "updated": timestamp(message.document.update_time)}
+                        rows[name][key] = source_row(name, values, timestamp(message.document.update_time))
                         for target_id in matched:
                             members[target_id].add(key)
                         for target_id in target_ids & set(message.removed_target_ids):

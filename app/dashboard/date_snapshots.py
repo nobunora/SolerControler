@@ -24,7 +24,7 @@ from app.dashboard.revision_reader import RevisionSnapshot
 from app.dashboard.snapshots import (
     BOOTSTRAP_KIND, HISTORY_KIND, _DAILY_SERIES, _parse_gs_uri,
     _payload_from_slice, _read_dashboard_source_epoch, _upload_artifact,
-    _validate_publication_payload, artifact_from_payload, snapshot_gcs_uri, write_dashboard_history_snapshot,
+    _validate_publication_payload, _verified_slice_source, artifact_from_payload, snapshot_gcs_uri, write_dashboard_history_snapshot,
 )
 from app.separated_runtime.plan import PublishedPlan
 
@@ -168,7 +168,7 @@ def publish_date_refresh(client: Any, target_date: str, captured: dict[str, Any]
         raise ValueError("another source date changed; no automatic multi-date regeneration")
     clear_dashboard_cache()
     fresh = _payload_from_slice(load_dashboard_slice(_DB_PATH, end_date=target_date,
-                                                    window_days=1, include_static=True))
+                                                    window_days=1, include_static=True, **_verified_slice_source(client)))
     payloads = {kind: merge_date_payload(previous, fresh, target_date)
                 for kind, previous in captured["payloads"].items()}
     # Keep every unselected history row byte-for-byte equivalent to its prior value.

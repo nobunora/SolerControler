@@ -393,6 +393,13 @@ def _upload_artifact(
     raise RuntimeError("concurrent dashboard publication did not converge")
 
 
+def _verified_slice_source(client: Any) -> dict[str, Any]:
+    """公開処理が照合済みの内容を持つときだけ、表示用の期間もそこから読ませる。"""
+    from app.dashboard.incremental_revisions import IncrementalRevisionClient
+
+    return {"client": client.verified_reads("dashboard_slice")} if isinstance(client, IncrementalRevisionClient) else {}
+
+
 def _write_dashboard_snapshots_once(
     db_path: Path,
     *,
@@ -482,6 +489,7 @@ def _write_dashboard_snapshots_once(
             end_date=None,
             window_days=31,
             include_static=True,
+            **_verified_slice_source(source_client),
         )
         payloads = {
             BOOTSTRAP_KIND: build_bootstrap_payload(bootstrap_slice),

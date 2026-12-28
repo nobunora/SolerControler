@@ -15,7 +15,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from app.dashboard.revision_changes import (
-    SETTINGS_TAIL, SOURCES, RevisionResetRequired, RevisionState, WatchTarget, projected_fields, timestamp,
+    SETTINGS_TAIL, SOURCES, VALUE_SOURCES, RevisionResetRequired, RevisionState, WatchTarget, source_row, timestamp,
 )
 from app.dashboard.revision_full_check import full_check_requested_after
 from app.dashboard.revision_manifest import parse_timestamp, timestamp_key
@@ -70,8 +70,8 @@ class RecentRevisionWindow:
         stamps = [(name, stamp_field, stamp_floor, STAMP_LIMIT) for name, stamp_field in STAMP_FIELDS.items()]
         ranges = (bounds if read_window else []) + stamps
         readers: list[Callable[[], Any]] = [partial(self._range, reader, *item) for item in ranges]
-        settings = self.client.collection("settings_events").select(["recorded_at"]).order_by("recorded_at")
-        readers.append(lambda: reader.query(self.client.collection("model_parameters").select(["name"]).limit(PAGE_SIZE + 1)))
+        settings = self.client.collection("settings_events").order_by("recorded_at")
+        readers.append(lambda: reader.query(self.client.collection("model_parameters").order_by("name").limit(PAGE_SIZE + 1)))
         readers.append((lambda: reader.query(settings.limit_to_last(SETTINGS_TAIL), last=True)) if read_window else
                        (lambda: reader.query(settings.where("recorded_at", ">=", stamp_floor).limit(PAGE_SIZE))))
         found = _run_all(readers)
@@ -128,9 +128,9 @@ class RecentRevisionWindow:
         self.counted_at = timestamp_key(state.read_time)
 
     def _range(self, reader: RevisionReader, name: str, bound_field: str, bound: str, limit: int) -> list[Any]:
-        fields = list(dict.fromkeys([*SOURCES[name][0], bound_field]))
-        query = (self.client.collection(name).where(bound_field, ">=", bound)
-                 .order_by(bound_field).order_by("__name__").select(fields))
+        query = self.client.collection(name).where(bound_field, ">=", bound).order_by(bound_field).order_by("__name__")
+        if name not in VALUE_SOURCES:
+            query = query.select(list(dict.fromkeys([*SOURCES[name][0], bound_field])))
         pages, repeated = reader.pages(query, bound_field, max_documents=limit, label=f"recent {name}")
         self.document_reads += repeated
         self.billed_reads += repeated
@@ -139,5 +139,4 @@ class RecentRevisionWindow:
     def _documents(self, name: str, snapshots: list[Any]) -> dict[str, dict[str, Any]]:
         self.document_reads += len(snapshots)
         self.billed_reads += max(1, len(snapshots))
-        return {snapshot.id: {"fields": projected_fields(name, snapshot.to_dict() or {}),
-                              "updated": timestamp(snapshot.update_time)} for snapshot in snapshots}
+        return {snapshot.id: source_row(name, snapshot.to_dict() or {}, timestamp(snapshot.update_time)) for snapshot in snapshots}

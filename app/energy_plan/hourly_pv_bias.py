@@ -115,9 +115,10 @@ def load_pv_bias_snapshots(*, target_date: str, earliest_date: date | None = Non
         if os.getenv("DATA_BACKEND", "").strip().lower() == "firestore":
             from google.cloud import firestore
             from google.cloud.firestore_v1.base_query import FieldFilter
+            from app.dashboard.incremental_revisions import open_verified_reads
 
-            client = firestore.Client(project=os.getenv("FIRESTORE_PROJECT_ID") or None,
-                                      database=os.getenv("FIRESTORE_DATABASE_ID", "(default)"))
+            client = open_verified_reads(firestore.Client(project=os.getenv("FIRESTORE_PROJECT_ID") or None,
+                                                          database=os.getenv("FIRESTORE_DATABASE_ID", "(default)")), "pv_bias_snapshots")
             rows = [doc.to_dict() or {} for doc in client.collection("forecast_hourly_snapshots")
                     .where(filter=FieldFilter("date", ">=", start))
                     .where(filter=FieldFilter("date", "<", target_date))
