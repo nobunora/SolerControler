@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.dashboard.incremental_revisions import open_verified_reads
 from app.operations.sync import _open_firestore_client
 from app.dashboard.history_reconstruction import firestore_forecast_hourly_with_reconstruction
 from app.dashboard.slice_assembler import merge_forecast_history_into_battery_daily
@@ -81,7 +82,9 @@ def project_forecast_plan_battery_rows(
                 """
             ).fetchall()
         ]
-        client = _open_firestore_client(project_id=project_id, database_id=database_id)
+        # 直前の同期と同じ照合結果を使う。直接読むと、同じ全期間をもう一度(約17,700件)読むことになる。
+        client = open_verified_reads(_open_firestore_client(project_id=project_id, database_id=database_id),
+                                     "validation_projection", allow_full_read=True, seconds=180.0)
         forecast_rows = firestore_forecast_hourly_with_reconstruction(
             client,
             start_date=str(bounds["min_date"]),

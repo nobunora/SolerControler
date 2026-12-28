@@ -14,6 +14,7 @@ from app.dashboard import snapshots
 from app.dashboard.incremental_revisions import IncrementalRevisionClient, open_verified_reads
 from app.dashboard.verified_reads import VerifiedReadClient
 from app.operations import firestore as firestore_ops
+from app.operations import dashboard_validation_projection as projection
 from app.operations import sync
 from app.operations.cost_daily import DailyCostPolicy
 from revision_world import OLD_DAY, world as world, write
@@ -119,6 +120,7 @@ def test_backup_contains_the_same_documents_without_rereading_history(world, mon
 def test_validation_sync_builds_the_same_sqlite_copy(world, monkeypatch, tmp_path):
     server, bucket = world
     monkeypatch.setattr(sync, "_open_firestore_client", lambda **_: server)
+    monkeypatch.setattr(projection, "_open_firestore_client", lambda **_: server)
     server.advance(minutes=45)
     generation = bucket.saved[2]
 
@@ -126,6 +128,8 @@ def test_validation_sync_builds_the_same_sqlite_copy(world, monkeypatch, tmp_pat
         path = tmp_path / name
         server.billed.clear()
         counts = sync.sync_firestore_to_sqlite(sqlite_path=path)
+        # 同じ全期間を使う後段の補完も、直接読み直さない。
+        projection.project_forecast_plan_battery_rows(sqlite_path=path)
         with sqlite3.connect(path) as connection:
             return counts, list(connection.iterdump()), server.total()
     verified = copy("verified.db")
