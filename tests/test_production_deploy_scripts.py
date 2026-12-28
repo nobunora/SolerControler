@@ -397,7 +397,6 @@ def test_production_adjust03_has_independent_time_ownership() -> None:
     # cron、timeout、再試行3回はtest_job_manifest_is_well_formed_and_keeps_protected_valuesで確認する。
     environment = {**job_manifest()["common_environment"], **_manifest_job("solar-battery-03")["environment"]}
     assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in environment
-    assert environment["ADJUST03_POST_CHARGE_HOLD_PROFILE"] == "standby"
     assert (FORCED_MONITOR_CUTOFF.hour, FORCED_MONITOR_CUTOFF.minute) == (6, 45)
     assert (FINAL_STANDBY_START_CUTOFF.hour, FINAL_STANDBY_START_CUTOFF.minute) == (6, 50)
     assert (CONTROL_HARD_CUTOFF.hour, CONTROL_HARD_CUTOFF.minute) == (6, 55)

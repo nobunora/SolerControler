@@ -2,7 +2,7 @@ param(
     [switch]$ValidateOnly
 )
 
-# Cloud Run ジョブと Cloud Scheduler の失敗をメールで知らせる設定を作る。
+# Cloud Run ジョブと Cloud Scheduler の失敗、Driveバックアップの作り直しをメールで知らせる設定を作る。
 # 通知だけを行う。ジョブや予定の停止・再実行・条件判定は一切しない。
 # 再実行しても同じ名前の設定を更新するだけで、増えない。
 # 実績取込みだけは、01:30の予測ジョブでも取り直せなかった場合に限って知らせる。
@@ -69,6 +69,15 @@ $alerts = @(
             "AND resource.labels.job_id=($schedulerList)"
         labels = @{ scheduler = 'EXTRACT(resource.labels.job_id)' }
         text = 'Cloud Scheduler がジョブを起動できませんでした。権限は scripts/check_scheduler_job_access_from_env.ps1 で確認してください。'
+    },
+    [ordered]@{
+        name = 'solar-controller-drive-backup-rebuilt'
+        # 累積ファイルが壊れていて作り直した場合、ジョブは成功で終わる(app/backup/drive.py の _log_event)。
+        # 標準出力の1行JSONは jsonPayload に入り、severity だけはログ自体の重要度へ移る。手動実行の一時ジョブも対象にする。
+        filter = 'resource.type="cloud_run_job" AND resource.labels.job_name=~"^solar-drive-backup" ' +
+            'AND severity>=ERROR AND jsonPayload.event="drive_backup_archive_corrupt"'
+        labels = @{ job = 'EXTRACT(resource.labels.job_name)' }
+        text = 'Driveバックアップの累積ファイルが壊れていたため、今回の1世代だけで作り直しました。バックアップは成功しています。過去の世代が必要なら30日以内に取り出してください。手順は docs/current/ops/TROUBLE_RESPONSE_JA.md の8章を参照してください。'
     },
     [ordered]@{
         name = 'solar-controller-actual-import-unrecovered'

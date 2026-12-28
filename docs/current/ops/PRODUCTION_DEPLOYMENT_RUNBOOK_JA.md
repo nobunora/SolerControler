@@ -105,7 +105,7 @@ pwsh -NoProfile -File scripts/check_job_manifest_from_env.ps1
 
 - 02:00充電Job(`solar-battery-03`)の最大再試行3回は保護値(`HISTORICAL_FAILURE_LOCK`)。差分が出ても一覧側を合わせて下げない。
 - Jobやスケジュールを変える変更では、スクリプトと一覧を同じ変更で直す。反映前は差分が出るのが正しい。
-- 料金単価など環境変数の値を変える場合も、一覧を直してから下の手順で反映する。本番だけを直すと差分として表示される。
+- 環境変数の値を変える場合も、一覧を直してから下の手順で反映する。本番だけを直すと差分として表示される。
 - 本番を直接変える検証(probe)の実行中は、`solar-battery-settings-roundtrip`が一時的に差分になる。
 
 一覧の内容を本番へ反映する命令は次の1つだけにする。imageの切替、Jobの実行、削除は行わない(imageは2節の正式入口が担当する)。
@@ -119,6 +119,9 @@ pwsh -NoProfile -File scripts/apply_job_manifest_from_env.ps1 -ReviewedPlanSha25
 
 - 反映するのは`PLAN`と表示した差分だけ。`MANUAL`は理由を表示して触らない(image roleの違い、一覧にない資源、余分な環境変数、
   `solar-actual-import`と`solar-charge-deadline`の新規作成)。新規作成の後2つは専用の設定スクリプトが担当する。
+- 使わなくなった環境変数は、一覧の値から消して`retired_environment`へ名前を1件ずつ書く。本番に残っていれば
+  `PLAN ... expected=<removed> actual=<present>`と表示し、承認後の反映で消す。ここに名前がない余分な環境変数は`MANUAL`のままで消さない。
+  載せる前に、HEADと、各Jobで稼働中のimageのcommitの両方で読まれていないことを確かめる(制御用imageは計算用より古いことがある)。
 - 計画SHAが違う、作業ツリーがcleanでない、07:15〜22:29 JSTの外、対象Jobが実行中のいずれかなら、変更前に終了する。条件が満たされれば再実行できる。
 - 結果は`artifacts/deployment_state/job-manifest-*.json`へ記録し、読み戻した値が一覧と一致したときだけ`success`になる。
   失敗時は自動で繰り返さない。`-ValidateOnly`で残った差分を確認してから次を判断する。
@@ -221,7 +224,7 @@ pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
   -StatePath artifacts/deployment_state/production-<開始時刻>.json
 ```
 
-`-DeploymentScope forecast` は計算用imageを1回buildし、`solar-forecast-daily`だけを新しいimageへ更新する正式な非制御経路です。23/03/07 Job revision、dashboard、Scheduler、KP-NET import、Drive backup、機器settingsを更新しません。合格判定ではdeploy前後の23/03/07 Schedulerのschedule/time-zone/targetをread-only比較し、**実効変更が0**であることを必須とします。
+`-DeploymentScope forecast` は計算用imageを1回buildし、`solar-forecast-daily`を新しいimageへ更新し、検証の成功後に`solar-drive-backup`のimageだけを同じdigestへ合わせる正式な非制御経路です。23/03/07 Job revision、dashboard、Scheduler、KP-NET import、機器settingsを更新しません。Drive backupは実行しません。合格判定ではdeploy前後の23/03/07 Schedulerのschedule/time-zone/targetをread-only比較し、**実効変更が0**であることを必須とします。
 
 ```powershell
 pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
@@ -233,7 +236,7 @@ pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
 
 この`forecast` scopeは明示指定専用です。`auto`は全体反映なので、レビューで変更がforecast-only ownerに限定され、23/03/07を更新しないことが証明できる場合にのみ使用します。
 
-正式入口は明示`forecast`を`deploy_separated_forecast_from_env.ps1`へ渡す。最終merged commitの全必須preflight成功と、そのcommitに固定した`AdapterProofFixturePath`、明示`StatePath`を要求する。`cloudbuild.planner.yaml`で`Dockerfile.planner`だけを一度buildし、固定digestの既存SDK proofを成功・cleanup・専用検証Job復元まで確認してから、`solar-forecast-daily`のimageと既存の`PLAN_SOURCE_REVISION`/`PLAN_IMAGE_DIGEST`だけを更新する。23/03/07、backup、Scheduler、web、IAM、secret、計算条件は変更しない。SDK proofは専用settings-roundtrip Jobのテストcommandを一時更新・復元するため、そのJobのrevisionは変わり得るが設定specの前後一致を必須とする。機器SETは実行しない。通常制御Jobのrevisionは維持する。画像buildとSDK proofを別stageで記録し、SDK失敗を理由に成功済みimageを再buildしない。running/unknownからのblind Resumeは禁止する。
+正式入口は明示`forecast`を`deploy_separated_forecast_from_env.ps1`へ渡す。最終merged commitの全必須preflight成功と、そのcommitに固定した`AdapterProofFixturePath`、明示`StatePath`を要求する。`cloudbuild.planner.yaml`で`Dockerfile.planner`だけを一度buildし、固定digestの既存SDK proofを成功・cleanup・専用検証Job復元まで確認してから、`solar-forecast-daily`のimageと既存の`PLAN_SOURCE_REVISION`/`PLAN_IMAGE_DIGEST`だけを更新する。23/03/07、Scheduler、web、IAM、secret、計算条件は変更しない。`solar-drive-backup`は`verification`工程まで不変を必須とし、その成功後の`backup_image`工程でimageだけを合わせる(下記「Driveバックアップ用Jobのimageの付け替え」)。SDK proofは専用settings-roundtrip Jobのテストcommandを一時更新・復元するため、そのJobのrevisionは変わり得るが設定specの前後一致を必須とする。機器SETは実行しない。通常制御Jobのrevisionは維持する。画像buildとSDK proofを別stageで記録し、SDK失敗を理由に成功済みimageを再buildしない。running/unknownからのblind Resumeは禁止する。
 
 計算側と画面の共通表示ロジックを修正した場合は、同じcommitで明示`forecast`と明示`dashboard`を別StatePathで実行する。計算Job実行・表示データ再生成は既存`run_cloud_job_from_env.ps1 -Slot forecast -ExecutionReceiptPath ...`で終端と失敗task 0まで確認する。bootstrapに加え、既存のbounded `/api/dashboard?end_date=...&window_days=...`で請求境界を検証する。機器試験や通常制御Jobの手動実行を追加しない。
 
@@ -427,8 +430,10 @@ Schedulerの呼び出し先がDriveバックアップJobでない場合は、権
 
 ### Driveバックアップ用Jobのimageの付け替え
 
-明示`forecast`の反映は`solar-drive-backup`を変更しない。バックアップの処理(`app/backup/`、`scripts/backup_drive.py`)を
-直したときは、予測の反映が成功した後に、同じ検証済みimageへこのJobのimageだけを合わせる(本番の変更なので利用者の承認を得てから行う)。
+明示`forecast`の反映は、検証に成功した後の最後の`backup_image`工程で、同じ検証済みimageへ`solar-drive-backup`のimageだけを自動で合わせる。
+`forecast`の反映の承認にはこの付け替えを含む。バックアップが実行中、または付け替えに失敗した場合も、予測の反映は成功のまま戻さない。
+stateの`backup_image`を`deferred`とし、理由とやり直しの命令を警告で表示する。やり直しは、元の命令に`-Resume`を付けて再実行する
+(この工程だけが動く。同じcommitの作業ツリーが必要)か、下の命令を直接実行する。直接実行は本番の変更なので利用者の承認を得てから行う。
 command、args、memory、環境変数、secret参照、service account、Schedulerは変更しない。
 
 ```powershell
@@ -458,7 +463,7 @@ pwsh -NoProfile -File scripts/apply_storage_policies_from_env.ps1 -Apply
 
 ### 失敗のメール通知の設定
 
-Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
+Cloud Run ジョブの実行失敗、Cloud Scheduler の起動失敗、Driveバックアップの累積ファイルの作り直し(ジョブは成功)をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
 実績取込み(`solar-actual-import`)だけは、その後の01:30の予測ジョブが成功しなかった場合に限り、
 02:00(JST)に知らせる(Cloud Run標準の指標を使うPromQL条件。ログ指標は作らない)。
 取込みジョブの成功は、実績がまだない場合の正常終了を含むので、回復に数えない。
@@ -500,7 +505,8 @@ pwsh -NoProfile -File scripts/run_cloud_job_from_env.ps1 -Slot 07 -DryRun
 
 - stateの `jobs.status=success`
 - stateの `settings_roundtrip.status=skipped_not_applicable`
-- `solar-forecast-daily`だけが今回buildした計算用imageへ更新されている
+- `solar-forecast-daily`が今回buildした計算用imageへ更新されている
+- stateの `backup_image.status=success`(`solar-drive-backup`も同じdigest)。`deferred`なら予測の反映は成功しているが、付け替えが残っている。`reason`を確認して後でやり直す
 - 23/03/07 Job revisionがdeploy前後で不変。settings-roundtrip JobはSDK proof後の設定specの復元一致
 - forecast Schedulerを明示skipした場合、そのschedule/time-zone/targetが不変
 - 23/03/07 Schedulerはdeploy前後のschedule/time-zone/targetが一致し、実効変更0
