@@ -865,13 +865,18 @@
           .some((value) => displayFinite(value) !== null);
     }
 
+    // 横軸の同じ位置にある系列を、まとめてtooltipに出す。
+    function indexInteraction() {
+      return { mode: "index", intersect: false };
+    }
+
     function commonOptions({ legend = { labels: { usePointStyle: true } } } = {}) {
       return {
         responsive: true,
         maintainAspectRatio: false,
         animation: false,
         normalized: true,
-        interaction: { mode: "index", intersect: false },
+        interaction: indexInteraction(),
         plugins: {
           legend,
           tooltip: {
@@ -1244,6 +1249,9 @@
       const dataset = chart.data.datasets[HOURLY.actualSoc];
       if (!timeAligned) {
         Object.assign(dataset, { data: actualSoc, parsing: true, showLine: false, label: "実績SOC（元CSVラベル・測定時刻未連携）(%)" });
+        // 時刻付きの日から切り替えたときに、位置を時刻とみなす見出しを残さない。
+        chart.options.interaction = indexInteraction();
+        delete chart.options.plugins.tooltip.callbacks.title;
         return;
       }
       // Recreate the controller when changing from indexed to timestamped data.

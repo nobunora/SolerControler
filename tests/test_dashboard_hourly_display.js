@@ -303,7 +303,10 @@ async function tests() {
   assert.equal(gapChart.data.datasets[4].data[23], 99, "saved SOC stays at its own hour");
   assert.deepEqual([5, 6].map((hour) => gapChart.data.datasets[4].data[hour]), [null, null], "missing hours stay missing");
   assert.match(summaryText(gapView), /全日発電予測 未完 22\/24/);
+  assert.equal(alignedChart.options.interaction.mode, "nearest");
   await alignedView.replace(fixture());
+  assert.equal(alignedChart.options.interaction.mode, "index");
+  assert.equal(alignedChart.options.plugins.tooltip.callbacks.title, undefined, "indexed days use their own hour labels as tooltip titles");
   assert.equal(alignedChart.data.datasets[5].parsing, true);
   assert.equal(alignedChart.data.datasets[9].parsing, true);
   for (let lastHour = 0; lastHour < 24; lastHour += 1) {
