@@ -92,7 +92,8 @@ class RecentRevisionWindow:
         watch.extend(WatchTarget(name, self.client.collection(name).where(stamp_field, ">=", bound),
                                  frozenset(snapshot.id for snapshot in snapshots))
                      for (name, stamp_field, bound, _), snapshots in zip(stamps, found[len(ranges) - len(stamps):]))
-        watch.append(WatchTarget("model_parameters", self.client.collection("model_parameters"), frozenset(rows["model_parameters"])))
+        # 監視へ渡せるのは問い合わせだけ。コレクションのままでは変換できず、毎回全件照合へ戻っていた。
+        watch.append(WatchTarget("model_parameters", self.client.collection("model_parameters").order_by("name"), frozenset(rows["model_parameters"])))
         oldest = min((str(row["fields"]["recorded_at"]) for row in rows["settings_events"].values()), default="")
         watch.append(WatchTarget("settings_events", self.client.collection("settings_events").where("recorded_at", ">=", oldest),
                                  frozenset(rows["settings_events"])))
