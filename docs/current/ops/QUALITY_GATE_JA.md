@@ -9,13 +9,15 @@
 | mypy | app/scripts全体。pyproject.tomlのstrict対象を維持し、テスト前に実行 |
 | Oxlint / node --check | Git管理下の全JavaScriptのlint・構文 |
 | compileall | 既存のアプリ・起動入口のPython構文 |
-| pytest | 全体回帰・歴史的障害保護契約 |
+| pytest | 全体回帰・歴史的障害保護契約（pytest-xdistで4並列） |
 | Node tests | dashboardの計算・モジュール・bootstrap動作・時間別表示（00〜06時SOCの必須回帰を含む） |
 | security_check | 秘密情報と設定のセキュリティ検査 |
 
 過去障害の保護契約テストは全体pytestに含まれる。`pre_release_integration.ps1`は同じファイルを再実行せず、クラウドの読み取り同期とbackend照合だけを追加する。
 
 `-CheckPrerequisites` は必要コマンドと分離PythonのAsia/Tokyoロードを確認し、再発防止ルールを表示する早期診断で、リリース合格ではない。`-SkipInstall` は依存インストールだけを省略する。失敗を許容するモードは設けない。正規pytestは子プロセスのWindows handleを維持する`--capture=sys`で実行し、全テスト選択を維持する。
+
+pytestは固定の`-n 4`で並列実行する。`pytest-xdist`は`requirements-dev.txt`だけのテスト用依存で、実行用イメージには入れない。未導入の場合は`-CheckPrerequisites`と本実行の両方がテスト開始前に停止し、直列へは切り替えない。`auto`にしないのは、pwshを起動するテストが多く、並列数を増やすと混んだ端末で120秒の打切りに近づくためである。順序や実行プロセスに依存する失敗を切り分けるときは、同じコマンドから`-n 4`を外して直列で実行する。テストは固定のパス・ポート・リポジトリ内ファイルへ書き込まず、`tmp_path`と空きポートを使う。
 
 ## 通常リリースから除外する探索的チェック
 
