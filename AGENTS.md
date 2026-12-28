@@ -48,6 +48,7 @@ For dashboard, API, reporting, history, and other user-facing read paths:
 - For dashboard/read-path PRs, add or update regression tests for the relevant performance contract. At minimum, test initial request count and lazy history behavior when those paths are changed; test ETag/cache behavior when caching is changed; test that precomputed fast paths do not hit the database when an artifact is present.
 - In the PR description, report the before/after request path and identify expected changes in request count, compressed transfer size, backend reads, and cache hits. If production-only measurements are required, record them as a deployment validation task rather than guessing.
 - If historical or bulk source data can be rewritten outside the normal recent-data window, document how the materialized history is invalidated or rebuilt. Incremental snapshots must not silently make older corrected data permanently stale.
+- Before adding or changing a dashboard card, read `docs/current/architecture/DASHBOARD_CARD_FORMAT_JA.md`.
 
 ## Historical Failure Protected Regions (Mandatory)
 
