@@ -114,6 +114,9 @@ class Query:
         return Reference(self.server, self.name, key)
 
     def _to_protobuf(self):
+        if not self.filters and not self.orders and self.cap is None:
+            # 実SDKのCollectionReferenceは問い合わせではなく、この変換を持たない。
+            raise AttributeError("'CollectionReference' object has no attribute '_to_protobuf'")
         filters = [{"field_filter": {"field": {"field_path": path}, "op": OPERATORS[op], "value": {"string_value": value}}}
                    for path, op, value in self.filters]
         return {"from_": [{"collection_id": self.name}], **({"where": filters[0]} if filters else {}),
