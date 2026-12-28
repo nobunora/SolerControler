@@ -3,9 +3,15 @@
     const CHUNK_DAYS = 120;
     // バックエンドと同じ既定締め日を使い、集計月の境界が画面ごとにずれないようにする。
     const DEFAULT_AGGREGATION_CLOSE_DAY = 14;
+    // バックエンドと同じ昼夜の境界（07:00と23:00）。設定の時刻がない場合に使う。
+    const DAY_START_MINUTE = 7 * 60;
+    const NIGHT_START_MINUTE = 23 * 60;
     const { plannedBatteryValues, forecastSocFromLatestActual } = window.DashboardCalculations;
     const dashboardDates = window.DashboardDates;
     const dashboardApi = window.DashboardApi;
+
+    // グラフの上下に残す余白の割合。
+    const AXIS_PADDING_RATIO = 0.1;
 
     function n(v, d = 0) {
       const x = Number(v);
@@ -31,7 +37,6 @@
 
     function minMaxBounds(values, options = {}) {
       const intervals = Math.max(2, Math.round(n(options.intervals, 5)));
-      const paddingRatio = Math.max(0, n(options.paddingRatio, 0.1));
       const candidates = options.compact && options.minZero ? [...values, 0] : values;
       const finite = candidates.filter((value) => !options.compact || value != null).map(Number).filter(Number.isFinite);
       const minZero = options.minZero === true && (!options.compact || finite.every((value) => value >= 0));
@@ -42,12 +47,12 @@
       let paddedMin;
       let paddedMax;
       if (dataMin === dataMax) {
-        const padding = options.compact ? (Math.abs(dataMax) || 1) * paddingRatio
-          : Math.max(1, Math.abs(dataMax) * paddingRatio);
+        const padding = options.compact ? (Math.abs(dataMax) || 1) * AXIS_PADDING_RATIO
+          : Math.max(1, Math.abs(dataMax) * AXIS_PADDING_RATIO);
         paddedMin = minZero ? 0 : dataMin - padding;
         paddedMax = dataMax + padding;
       } else {
-        const padding = (dataMax - dataMin) * paddingRatio;
+        const padding = (dataMax - dataMin) * AXIS_PADDING_RATIO;
         paddedMin = minZero ? 0 : dataMin - padding;
         paddedMax = dataMax + padding;
       }
@@ -89,21 +94,9 @@
       const rightUnit = options.rightUnit || "";
       const intervals = Math.max(2, Math.round(n(options.intervals, 5)));
       const fixedBounds = (max) => ({ min: 0, max, stepSize: cleanAxisNumber(max / intervals), intervals });
-      const leftBounds = options.leftMax == null
-        ? minMaxBounds(leftValues, {
-            intervals,
-            minZero: options.minZero === true || options.leftMinZero === true,
-            paddingRatio: options.paddingRatio,
-            compact: true,
-          })
-        : fixedBounds(n(options.leftMax));
+      const leftBounds = minMaxBounds(leftValues, { intervals, minZero: options.leftMinZero === true, compact: true });
       const rightBounds = options.rightMax == null
-        ? minMaxBounds(rightValues, {
-            intervals,
-            minZero: options.minZero === true || options.rightMinZero === true,
-            paddingRatio: options.paddingRatio,
-            compact: true,
-          })
+        ? minMaxBounds(rightValues, { intervals, compact: true })
         : fixedBounds(n(options.rightMax));
       return {
         y: {
@@ -349,12 +342,10 @@
         store.dailyReview = store.selectedReviewDate
           ? store.dailyReviews.get(store.selectedReviewDate) || { date: store.selectedReviewDate }
           : defaultReview;
-        if (payload.daily_review && payload.daily_review.date) {
-          store.latestReviewDate = String(payload.daily_review.date);
-        }
+        if (defaultReview.date) store.latestReviewDate = String(defaultReview.date);
       }
       const previousMeta = store.meta || {};
-      store.meta = { ...previousMeta, ...(payload.meta || {}) };
+      store.meta = { ...previousMeta, ...payload.meta };
       if (!includeStatic) {
         // History may be older than bootstrap. Its rows must not shorten the
         // available range or replace the current billing configuration.
@@ -395,24 +386,22 @@
       if (!root) return;
       const sch = store.latestSchedule || {};
       const chargeStart = minuteOf(sch.charge_start_time, null);
-      // All fallback times mirror the backend's 23:00-07:00 night and 07:00-23:00 day windows.
-      const chargeEnd = minuteOf(sch.charge_end_time, minuteOf("07:00", 420));
-      const dayStart = minuteOf(sch.day_discharge_window_start, minuteOf("07:00", 420));
-      const dayEnd = minuteOf(sch.day_discharge_window_end, minuteOf("23:00", 1380));
-      const nightStart = minuteOf(sch.night_window_start, minuteOf("23:00", 1380));
-      const nightEnd = minuteOf(sch.night_window_end, minuteOf("07:00", 420));
+      const chargeEnd = minuteOf(sch.charge_end_time, DAY_START_MINUTE);
+      const dayStart = minuteOf(sch.day_discharge_window_start, DAY_START_MINUTE);
+      const dayEnd = minuteOf(sch.day_discharge_window_end, NIGHT_START_MINUTE);
+      const nightStart = minuteOf(sch.night_window_start, NIGHT_START_MINUTE);
+      const nightEnd = minuteOf(sch.night_window_end, DAY_START_MINUTE);
       const planTimed = sch.charge_time_source === "plan_projection" || sch.charge_time_source === "plan_cutoff";
 
       const planSegments = [];
-      if (chargeStart != null && chargeEnd != null) {
-        pushRange(
-          planSegments,
-          chargeStart,
-          chargeEnd,
-          "bar-plan-night",
-          `夜間充電${planTimed ? "（計画）" : ""} ${sch.charge_start_time || "--:--"}-${sch.charge_end_time || "--:--"}`
-        );
-      }
+      // 開始時刻が未記録なら pushRange が何も追加しない。
+      pushRange(
+        planSegments,
+        chargeStart,
+        chargeEnd,
+        "bar-plan-night",
+        `夜間充電${planTimed ? "（計画）" : ""} ${sch.charge_start_time || "--:--"}-${sch.charge_end_time || "--:--"}`
+      );
       pushRange(
         planSegments,
         dayStart,
@@ -640,6 +629,7 @@
       }
       renderDailyReview();
       renderHourlyForecast();
+      if (!pending) return;
       try {
         await pending;
       } catch {
@@ -882,17 +872,17 @@
         data: {
           labels: [],
           datasets: [
-            { label: "予想発電量(kWh/h)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", tension: 0.25, pointRadius: 0, pointHoverRadius: 0 },
-            { label: "PV余剰充電予測(kWh/h)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f", tension: 0.25, pointRadius: 0, pointHoverRadius: 0 },
-            { label: "家の消費予測(kWh/h)", data: [], borderColor: "#e6504f", backgroundColor: "#e6504f", tension: 0.25, pointRadius: 0, pointHoverRadius: 0 },
+            { label: "予想発電量(kWh/h)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", pointRadius: 0, pointHoverRadius: 0 },
+            { label: "PV余剰充電予測(kWh/h)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f", pointRadius: 0, pointHoverRadius: 0 },
+            { label: "家の消費予測(kWh/h)", data: [], borderColor: "#e6504f", backgroundColor: "#e6504f", pointRadius: 0, pointHoverRadius: 0 },
             { type: "line", label: "夜間系統充電予測(kWh/h)", data: [], borderColor: "#6f7782", backgroundColor: "#6f778288", borderWidth: 1, pointRadius: 0, pointHoverRadius: 0 },
-            { label: "予想SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", backgroundColor: "#9a7a00", tension: 0.25, pointRadius: 0, pointHoverRadius: 0, borderWidth: 2.5, spanGaps: false },
-            { label: "実績SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", backgroundColor: "#9a7a00", tension: 0, pointRadius: 3, borderWidth: 2, spanGaps: false },
-            { label: "保存済み夜間予測SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", borderDash: [2, 4], tension: 0, pointRadius: 0, pointHoverRadius: 0, spanGaps: false },
-            { label: "保存済み夜間系統充電予測(kWh/h)", data: [], borderColor: "#6f7782", borderDash: [2, 4], tension: 0, pointRadius: 0, pointHoverRadius: 0, spanGaps: false },
-            { label: "発電実績(kWh/h)", data: [], borderColor: "#147efb", borderDash: [], tension: 0, pointRadius: 0, pointHoverRadius: 0, spanGaps: false },
-            { label: "家の消費実績(kWh/h)", data: [], borderColor: "#e6504f", borderDash: [], tension: 0, pointRadius: 0, pointHoverRadius: 0, spanGaps: false },
-            { label: "6→7時の予測接続（別計画）", data: [], yAxisID: "y2", borderColor: "#9a7a00", borderDash: [2, 4], tension: 0, pointRadius: 0, pointHoverRadius: 0, borderWidth: 2.5, spanGaps: false },
+            { label: "予想SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", backgroundColor: "#9a7a00", pointRadius: 0, pointHoverRadius: 0, borderWidth: 2.5 },
+            { label: "実績SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", backgroundColor: "#9a7a00", pointRadius: 3, borderWidth: 2 },
+            { label: "保存済み夜間予測SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", borderDash: [2, 4], pointRadius: 0, pointHoverRadius: 0 },
+            { label: "保存済み夜間系統充電予測(kWh/h)", data: [], borderColor: "#6f7782", borderDash: [2, 4], pointRadius: 0, pointHoverRadius: 0 },
+            { label: "発電実績(kWh/h)", data: [], borderColor: "#147efb", borderDash: [], pointRadius: 0, pointHoverRadius: 0 },
+            { label: "家の消費実績(kWh/h)", data: [], borderColor: "#e6504f", borderDash: [], pointRadius: 0, pointHoverRadius: 0 },
+            { label: "6→7時の予測接続（別計画）", data: [], yAxisID: "y2", borderColor: "#9a7a00", borderDash: [2, 4], pointRadius: 0, pointHoverRadius: 0, borderWidth: 2.5 },
           ],
         },
         options: {
@@ -945,8 +935,8 @@
         data: {
           labels: [],
           datasets: [
-            { type: "line", label: "予測(kWh)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", borderDash: [2, 4], tension: 0.25 },
-            { type: "line", label: "実績(kWh)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f", tension: 0.25 },
+            { type: "line", label: "予測(kWh)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", borderDash: [2, 4] },
+            { type: "line", label: "実績(kWh)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f" },
             { type: "bar", label: "差分(kWh)", data: [], backgroundColor: "#ef8e1d66", borderColor: "#ef8e1d" },
           ],
         },
@@ -960,8 +950,8 @@
         data: {
           labels: [],
           datasets: [
-            { type: "line", label: "予測(kWh)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", borderDash: [2, 4], tension: 0.25 },
-            { type: "line", label: "実績(kWh)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f", tension: 0.25 },
+            { type: "line", label: "予測(kWh)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", borderDash: [2, 4] },
+            { type: "line", label: "実績(kWh)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f" },
             { type: "bar", label: "差分(kWh)", data: [], backgroundColor: "#ef8e1d66", borderColor: "#ef8e1d" },
           ],
         },
@@ -975,7 +965,7 @@
         type: "bar",
         data: { labels: [], datasets: [
           { type: "bar", label: "日次 自家消費(kWh)", data: [], yAxisID: "y", backgroundColor: "#147efb66", borderColor: "#147efb", borderWidth: 1.2 },
-          { type: "line", label: "累計 自家消費(kWh)", data: [], yAxisID: "y2", borderColor: "#14b86f", backgroundColor: "#14b86f", tension: 0.25 },
+          { type: "line", label: "累計 自家消費(kWh)", data: [], yAxisID: "y2", borderColor: "#14b86f", backgroundColor: "#14b86f" },
         ]},
         options: { ...commonOptions(), scales: { y: { min: 0, max: 1 }, y2: { min: 0, max: 1, position: "right", grid: { drawOnChartArea: false } } } },
       });
@@ -984,7 +974,7 @@
         type: "bar",
         data: { labels: [], datasets: [
           { type: "bar", label: "日次 節約額(円)", data: [], yAxisID: "y", backgroundColor: "#ef8e1d66", borderColor: "#ef8e1d", borderWidth: 1.2 },
-          { type: "line", label: "累計 節約額(円)", data: [], yAxisID: "y2", borderColor: "#e6504f", backgroundColor: "#e6504f", tension: 0.25 },
+          { type: "line", label: "累計 節約額(円)", data: [], yAxisID: "y2", borderColor: "#e6504f", backgroundColor: "#e6504f" },
         ]},
         options: { ...commonOptions(), scales: { y: { min: 0, max: 1 }, y2: { min: 0, max: 1, position: "right", grid: { drawOnChartArea: false } } } },
       });
@@ -992,8 +982,8 @@
       charts.monthly = new Chart(document.getElementById("monthlyCostChart"), {
         type: "line",
         data: { labels: [], datasets: [
-          { label: "月間 自家消費(kWh)", data: [], borderColor: "#147efb", yAxisID: "y", tension: 0.25 },
-          { label: "月間 節約額(円)", data: [], borderColor: "#ef8e1d", yAxisID: "y2", tension: 0.25 },
+          { label: "月間 自家消費(kWh)", data: [], borderColor: "#147efb", yAxisID: "y" },
+          { label: "月間 節約額(円)", data: [], borderColor: "#ef8e1d", yAxisID: "y2" },
         ]},
         options: { ...commonOptions(), scales: { y: { min: 0, max: 1 }, y2: { min: 0, max: 1, position: "right", grid: { drawOnChartArea: false } } } },
       });
@@ -1001,8 +991,8 @@
       charts.battery = new Chart(document.getElementById("batteryChart"), {
         type: "line",
         data: { labels: [], datasets: [
-          { label: "夜間充電計画(kWh/日)", data: [], yAxisID: "y", borderColor: "#ef8e1d", backgroundColor: "#ef8e1d", tension: 0.25 },
-          { label: "太陽光充電終了時SOC(%)", data: [], yAxisID: "y2", borderColor: "#147efb", backgroundColor: "#147efb", tension: 0.25, pointStyle: "triangle", pointRadius: 4, pointHoverRadius: 6, borderWidth: 3, spanGaps: true },
+          { label: "夜間充電計画(kWh/日)", data: [], yAxisID: "y", borderColor: "#ef8e1d", backgroundColor: "#ef8e1d" },
+          { label: "太陽光充電終了時SOC(%)", data: [], yAxisID: "y2", borderColor: "#147efb", backgroundColor: "#147efb", pointStyle: "triangle", pointRadius: 4, pointHoverRadius: 6, borderWidth: 3 },
         ]},
         options: {
           ...commonOptions(),
@@ -1265,8 +1255,6 @@
       chart.data.datasets[4].data = soc;
       chart.data.datasets[4].label = `${socKind === "SOC未連携" ? "計画SOC（未連携）" : socKind}(%)`;
       chart.data.datasets[5].data = actualSoc;
-      chart.data.datasets[5].label = rows.some((row) => Object.prototype.hasOwnProperty.call(row, "actual_soc_at_hour_start_percent"))
-        ? "実績SOC（時間開始）(%)" : "実績SOC（時間内最終値）(%)";
       if (timeAligned) {
         const measuredPoints = rows.flatMap((row) => (row.actual_soc_points || []).map((point) => {
           const at = String(point.at || "");
@@ -1302,7 +1290,7 @@
         const hidden = chart.isDatasetVisible ? !chart.isDatasetVisible(index) : Boolean(dataset.hidden);
         if (timeAligned) {
           // Both edges belong to this interval, even if the next one is missing.
-          chart.data.datasets[index] = { ...dataset, hidden, parsing: false, hourlyIntervals: true, stepped: "after", tension: 0, spanGaps: false,
+          chart.data.datasets[index] = { ...dataset, hidden, parsing: false, hourlyIntervals: true, stepped: "after",
             data: dataset.data.flatMap((value, hour) => [{ x: hour, y: value }, { x: hour + 1, y: value }]) };
         } else if (dataset.parsing === false) {
           chart.data.datasets[index] = { ...dataset, hidden, parsing: true, hourlyIntervals: false };
@@ -1317,7 +1305,6 @@
         && state.pointSources[seven] === "saved_plan" && soc[seven] !== null;
       chart.data.datasets[10].data = rows.map((_, index) => connectNight && index === six
         ? chart.data.datasets[6].data[six] : connectNight && index === seven ? soc[seven] : null);
-      chart.data.datasets[4].spanGaps = false;
       chart.options.scales.y = {
         min: 0,
         max: 5,
@@ -1523,8 +1510,6 @@
         ? "-"
         : String(new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() + Math.ceil(monthsTo80), 1)).getUTCFullYear());
 
-      setLifeText("lifeTotalCharge", totalCharge.toFixed(1), "kWh");
-      setLifeText("lifeTotalDischarge", totalDischarge.toFixed(1), "kWh");
       setLifeText("lifeEquivalentCycles", equivalentCycles.toFixed(1), "回");
       setLifeText("lifeEstimatedCapacity", `${currentCapacity.toFixed(2)} kWh / ${currentSoh.toFixed(1)}`, "%");
       setLifeText("lifeEightyPercentYear", year80 === "-" ? "-" : `${year80}年`, "ごろ");
@@ -1613,7 +1598,6 @@
         rightUnit: "kWh",
         leftMinZero: true,
         intervals: 6,
-        paddingRatio: 0.1,
       });
       charts.dailyKwh.options.scales.y = {
         ...dailyKwhDual.y,
@@ -1645,7 +1629,6 @@
         rightUnit: "円",
         leftMinZero: true,
         intervals: 6,
-        paddingRatio: 0.1,
       });
       charts.dailyYen.options.scales.y = {
         ...dailyYenDual.y,
@@ -1685,7 +1668,6 @@
         rightUnit: "%",
         rightMax: 100,
         intervals: 5,
-        paddingRatio: 0.1,
       });
       charts.battery.options.scales.y = {
         ...batteryDual.y,
@@ -1727,7 +1709,6 @@
         leftUnit: "kWh",
         rightUnit: "円",
         intervals: 4,
-        paddingRatio: 0.1,
       });
       charts.monthly.options.scales.y = {
         ...scales.y,
@@ -1769,10 +1750,7 @@
           periodState.year = Number(periodState.month.slice(0, 4));
         }
         if (mode === "month" && previousMode === "year" && Number.isFinite(periodState.year)) {
-          const latest = latestAvailableDate();
-          const latestMonth = latest ? accountingMonthLabel(latest) : null;
-          const candidate = `${String(periodState.year).padStart(4, "0")}-12`;
-          periodState.month = clampAccountingMonth(latestMonth && candidate > latestMonth ? latestMonth : candidate);
+          periodState.month = clampAccountingMonth(`${String(periodState.year).padStart(4, "0")}-12`);
         }
         periodState.mode = mode;
         await refreshDashboard();
@@ -1823,25 +1801,17 @@
       bindActualImport();
 
       const initialPayload = window.__DASHBOARD_DATA__ || {};
-      const hasInitialRows = dashboardApi.hasBootstrapRows(initialPayload);
-      if (hasInitialRows) {
+      if (dashboardApi.hasBootstrapRows(initialPayload)) {
         absorbSlice(initialPayload, true);
-      }
-
-      if (!hasInitialRows) {
+      } else {
         try {
-          const bootstrap = await dashboardApi.fetchBootstrap();
-          absorbSlice(bootstrap, true);
+          absorbSlice(await dashboardApi.fetchBootstrap(), true);
         } catch {
-          if (!store.dates.length) {
-            setStatus("データ読込に失敗しました（認証の再確認をお願いします）", "#e6504f");
-            return;
-          }
-          setStatus("最新データの取得に失敗したため、取得済みデータで表示しています。", "#ef8e1d");
+          setStatus("データ読込に失敗しました（認証の再確認をお願いします）", "#e6504f");
+          return;
         }
       }
 
-      fillLearningParams();
       await refreshDashboard();
 
       // Local date rollover only: no import, history fetch or invented forecast.
