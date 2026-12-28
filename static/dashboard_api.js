@@ -1,8 +1,5 @@
-(function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  if (root) root.DashboardApi = api;
-})(typeof window !== "undefined" ? window : globalThis, function () {
+// サーバーとの通信。応答の中身は解釈しない。
+(function (Dashboard) {
   function queryString(params) {
     const output = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
@@ -62,5 +59,5 @@
     return await response.json();
   }
 
-  return { queryString, fetchJson, fetchBootstrap, preloadBootstrap, hasBootstrapRows, fetchHistory, fetchSlice };
-});
+  Dashboard.api = { queryString, fetchJson, fetchBootstrap, preloadBootstrap, hasBootstrapRows, fetchHistory, fetchSlice };
+})(globalThis.Dashboard ??= {});

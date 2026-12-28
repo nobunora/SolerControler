@@ -1,10 +1,11 @@
 """Bounded Firestore metadata bootstrap and resumable native change reads."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import md5
 import json
+import math
 from threading import Event
 import time
 from typing import Any
@@ -15,8 +16,11 @@ from google.cloud.firestore_v1 import _helpers
 from google.cloud.firestore_v1.types import BloomFilter, ListenRequest, Target
 
 from app.dashboard.revision_reader import PAGE_SIZE, RevisionReader
-from app.dashboard.revision_manifest import timestamp_key, wire_timestamp
+from app.dashboard.revision_manifest import parse_timestamp, timestamp_key, wire_timestamp
 
+# 切断から30分を超えて再開したListenは、対象全件を新しく読んだ場合と同じ件数で課金される。
+LISTEN_REBILL_SECONDS = 30 * 60
+SETTINGS_TAIL = 40
 
 SOURCES = {
     "sunshine_daily": (["date"], 3660), "battery_daily_metrics": (["date"], 3660),
@@ -29,6 +33,8 @@ SOURCES = {
     "monitoring_samples": (["ts"], 48 * 1096), "cost_daily": (["date"], 3660),
     "model_parameters": (["name"], 3660), "settings_events": (["recorded_at"], 40),
 }
+# 内容も保存して読取りに使い回す対象。計画は1件が大きいため、版だけを保存する。
+VALUE_SOURCES = frozenset(SOURCES) - {"night_charge_plans"}
 
 
 def _absent_names(names: list[str], bloom: BloomFilter) -> list[str]:
@@ -79,11 +85,55 @@ def projected_fields(name: str, values: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _plain(value: Any) -> bool:
+    """JSONで保存しても元の値と型がそのまま戻るか。"""
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _plain(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(map(_plain, value))
+    return value is None or type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value))
+
+
+def source_row(name: str, values: dict[str, Any], updated: str) -> dict[str, Any]:
+    """保存する1件。戻せない型を含む文書には内容を付けず、読取り側をFirestoreへ向かわせる。"""
+    row: dict[str, Any] = {"fields": projected_fields(name, values), "updated": updated}
+    if name in VALUE_SOURCES and _plain(values):
+        row["value"] = values
+    return row
+
+
 @dataclass
 class RevisionState:
     rows: dict[str, dict[str, Any]]
     read_time: str
     resume_token: bytes = b""
+    # 全件を最後に照合した時点。空なら、read_timeの時点で全件を照合済み。
+    full_read_time: str = ""
+    # 最近の範囲を最後に読み直した時点。空なら、全件を最後に照合した時点と同じ。
+    window_read_time: str = ""
+    # 空なら全コレクションを監視する。値があれば、その範囲だけを監視している(保存しない)。
+    watch: tuple[WatchTarget, ...] = ()
+
+    @property
+    def verified_at(self) -> str:
+        return self.full_read_time or self.read_time
+
+    @property
+    def window_verified_at(self) -> str:
+        return self.window_read_time or self.verified_at
+
+
+@dataclass(frozen=True)
+class WatchTarget:
+    """監視する1つの範囲と、その範囲に入っている文書ID。"""
+
+    name: str
+    query: Any
+    members: frozenset[str] = field(default_factory=frozenset)
+
+
+def age_seconds(value: str) -> float:
+    return (datetime.now(timezone.utc) - parse_timestamp(value)).total_seconds()
 
 
 class RevisionResetRequired(ValueError):
@@ -91,14 +141,18 @@ class RevisionResetRequired(ValueError):
 
 
 class NativeRevisionChanges:
-    def __init__(self, client: Any):
+    def __init__(self, client: Any, sources: tuple[str, ...] = tuple(SOURCES)):
         self.client = client
+        # 一部の対象だけで動作を確かめるときに絞る。それ以外の対象は空のまま扱う。
+        self.sources = sources
         self.observed_reads = 0
+        # 課金される読取り件数の見積もり。受信件数とは別に数える。
+        self.billed_reads = 0
 
     def query(self, name: str) -> Any:
         query = self.client.collection(name)
         # A bounded native target tracks tail replacements as removals/additions.
-        return (query.order_by("recorded_at", direction="DESCENDING").limit(40) if name == "settings_events"
+        return (query.order_by("recorded_at", direction="DESCENDING").limit(SETTINGS_TAIL) if name == "settings_events"
                 else query.order_by("__name__"))
 
     @staticmethod
@@ -111,10 +165,11 @@ class NativeRevisionChanges:
     def bootstrap(self, deadline: float) -> tuple[RevisionState, int]:
         """Initial/recovery scan only, with the existing stable-page semantics."""
         reader = RevisionReader(self.client, lambda: self.timeout(deadline))
-        rows: dict[str, dict[str, Any]] = {}
+        rows: dict[str, dict[str, Any]] = {name: {} for name in SOURCES}
         reads = 1
-        for name, (fields, maximum) in SOURCES.items():
-            query = self.query(name).select(fields)
+        for name in self.sources:
+            fields, maximum = SOURCES[name]
+            query = self.query(name) if name in VALUE_SOURCES else self.query(name).select(fields)
             values: dict[str, Any] = {}
             cursor = ""
             while True:
@@ -125,18 +180,21 @@ class NativeRevisionChanges:
                     if row.id in values or (name != "settings_events" and row.id <= cursor):
                         raise ValueError("revision bootstrap cursor did not advance")
                     cursor = row.id
-                    values[row.id] = {"fields": projected_fields(name, row.to_dict() or {}), "updated": timestamp(row.update_time)}
+                    values[row.id] = source_row(name, row.to_dict() or {}, timestamp(row.update_time))
                 if len(values) > maximum:
                     raise ValueError("revision bootstrap source exceeds its bounded limit")
                 if len(page) <= PAGE_SIZE:
                     break
                 query = query.start_after(accepted[-1])
             rows[name] = values
+        self.billed_reads += reads
         return RevisionState(rows, timestamp(reader.read_time)), reads
 
     def refresh(self, state: RevisionState, deadline: float) -> tuple[RevisionState, dict[str, int]]:
         # A failed/partial stream never changes the caller's manifest or cursor.
         self.observed_reads = 0
+        if age_seconds(state.read_time) > LISTEN_REBILL_SECONDS:
+            self.billed_reads += sum(max(1, len(target.members)) for target in self._watch_targets(state))
         for attempt in range(3):
             try:
                 result, stats = self._listen(state, deadline)
@@ -153,9 +211,23 @@ class NativeRevisionChanges:
                 time.sleep(min(0.1 * 2 ** attempt, self.timeout(deadline)))
         raise AssertionError("unreachable revision change retry")
 
+    def _watch_targets(self, state: RevisionState) -> tuple[WatchTarget, ...]:
+        return state.watch or tuple(
+            WatchTarget(name, self.query(name), frozenset(state.rows[name])) for name in self.sources)
+
     def _listen(self, state: RevisionState, deadline: float) -> tuple[RevisionState, dict[str, int]]:
         rows = {name: dict(values) for name, values in state.rows.items()}
-        targets = {index: name for index, name in enumerate(SOURCES, 1)}
+        watch = self._watch_targets(state)
+        targets = {index: target.name for index, target in enumerate(watch, 1)}
+        members = {index: set(target.members) for index, target in enumerate(watch, 1)}
+
+        def leave(name: str, key: str, target_ids: set[int]) -> None:
+            """範囲から外れた文書を除く。同じ集まりの別の範囲に残る文書は保持する。"""
+            for target_id in target_ids:
+                members[target_id].discard(key)
+            if not any(key in members[index] for index, value in targets.items() if value == name):
+                rows[name].pop(key, None)
+
         current: set[int] = set()
         stopped = Event()
         stats = {"document_reads": 0, "deleted_documents": 0, "removed_documents": 0,
@@ -163,10 +235,10 @@ class NativeRevisionChanges:
                  "reset_targets": 0, "bounded_reset_targets": 0, "settings_document_reads": 0,
                  "listen_targets": len(targets)}
         requests = []
-        for target_id, name in targets.items():
+        for target_id, value in enumerate(watch, 1):
             target = Target(query={"parent": self.client._database_string + "/documents",
-                                   "structured_query": self.query(name)._to_protobuf()}, target_id=target_id,
-                            expected_count={"value": len(rows[name])})
+                                   "structured_query": value.query._to_protobuf()}, target_id=target_id,
+                            expected_count={"value": len(members[target_id])})
             if state.resume_token:
                 target.resume_token = state.resume_token
             else:
@@ -195,7 +267,8 @@ class NativeRevisionChanges:
                         raise RevisionResetRequired("revision target was removed before consistency")
                     if change.target_change_type == 4:
                         for target_id in ids:
-                            rows[targets[target_id]] = {}
+                            for key in list(members[target_id]):
+                                leave(targets[target_id], key, {target_id})
                         current -= ids
                         stats["bounded_reset_targets"] += sum(targets[target_id] == "settings_events" for target_id in ids)
                         stats["reset_targets"] += sum(targets[target_id] != "settings_events" for target_id in ids)
@@ -205,26 +278,33 @@ class NativeRevisionChanges:
                         read_time = timestamp(change.read_time)
                         if timestamp_key(read_time) < timestamp_key(state.read_time):
                             raise ValueError("revision cursor moved backwards")
-                        return RevisionState(rows, read_time, bytes(change.resume_token)), stats
+                        if state.watch and len(rows["settings_events"]) < min(SETTINGS_TAIL, len(state.rows["settings_events"])):
+                            # 最新40件から削除された分は、範囲の外にある古い行で補う必要がある。
+                            raise RevisionResetRequired("settings tail needs an older document")
+                        next_watch = tuple(WatchTarget(target.name, target.query, frozenset(members[index]))
+                                           for index, target in enumerate(watch, 1)) if state.watch else ()
+                        return RevisionState(rows, read_time, bytes(change.resume_token), state.full_read_time,
+                                             state.window_read_time, next_watch), stats
                 elif kind == "filter":
-                    filtered_name = targets.get(event.filter.target_id)
-                    if filtered_name is not None and event.filter.count != len(rows[filtered_name]):
+                    filter_id = event.filter.target_id
+                    filtered_name = targets.get(filter_id)
+                    if filtered_name is not None and event.filter.count != len(members[filter_id]):
                         prefix = self.client._database_string + "/documents/" + filtered_name + "/"
-                        names = [prefix + key for key in rows[filtered_name]]
+                        names = [prefix + key for key in members[filter_id]]
                         absent = (names if event.filter.count == 0 else
                                   _absent_names(names, event.filter.unchanged_names)
                                   if event.filter._pb.HasField("unchanged_names") else [])
                         # Accept only a completely reconciled set. Missing filters
                         # or false positives retain the existing rebuild boundary.
-                        if len(rows[filtered_name]) - len(absent) == event.filter.count:
+                        if len(members[filter_id]) - len(absent) == event.filter.count:
                             for document_name in absent:
-                                rows[filtered_name].pop(document_name[len(prefix):])
+                                leave(filtered_name, document_name[len(prefix):], {filter_id})
                             stats["removed_documents"] += len(absent)
                             stats["bloom_removed_documents"] += len(absent)
-                    if filtered_name is None or event.filter.count != len(rows[filtered_name]):
+                    if filtered_name is None or event.filter.count != len(members[filter_id]):
                         print(json.dumps({"event": "dashboard_revision_existence_mismatch", "source": filtered_name,
                                           "observed": event.filter.count,
-                                          "cached": len(rows[filtered_name]) if filtered_name else None}), flush=True)
+                                          "cached": len(members[filter_id]) if filtered_name else None}), flush=True)
                         raise RevisionResetRequired("revision existence count mismatch")
                 elif kind in ("document_change", "document_delete", "document_remove"):
                     if kind != "document_delete":
@@ -238,21 +318,32 @@ class NativeRevisionChanges:
                     if len(parts) != 2 or parts[0] not in SOURCES:
                         raise ValueError("revision document is outside its target")
                     name, key = parts
-                    target_id = next(index for index, value in targets.items() if value == name)
-                    if kind == "document_change" and target_id in message.target_ids:
+                    target_ids = {index for index, value in targets.items() if value == name}
+                    matched = target_ids & set(message.target_ids) if kind == "document_change" else set()
+                    # 同じ文書が複数の範囲に入る場合は、範囲ごとに課金される。
+                    self.billed_reads += 0 if kind == "document_delete" else max(1, len(matched))
+                    if matched:
                         fields = message.document.fields
                         roots = {field.split(".")[0] for field in SOURCES[name][0]}
-                        values = _helpers.decode_dict({field: value for field, value in fields.items() if field in roots}, self.client)
+                        values = _helpers.decode_dict({field: value for field, value in fields.items()
+                                                       if name in VALUE_SOURCES or field in roots}, self.client)
                         if not isinstance(values, dict):
                             raise ValueError("revision document metadata is not a map")
-                        rows[name][key] = {"fields": projected_fields(name, values), "updated": timestamp(message.document.update_time)}
+                        rows[name][key] = source_row(name, values, timestamp(message.document.update_time))
+                        for target_id in matched:
+                            members[target_id].add(key)
+                        for target_id in target_ids & set(message.removed_target_ids):
+                            members[target_id].discard(key)
                         stats["document_reads"] += 1
                         if name == "settings_events":
                             stats["settings_document_reads"] += 1
                     else:
-                        rows[name].pop(key, None)
+                        # 削除、または外れた範囲の指定がない通知では、すべての範囲から外す。
+                        removed = target_ids & set(message.removed_target_ids) if kind == "document_remove" else set()
+                        leave(name, key, removed or target_ids)
                         stats["deleted_documents" if kind == "document_delete" else "removed_documents"] += 1
-                    if len(rows[name]) > SOURCES[name][1]:
+                    # 範囲だけの監視では、設定の新しい行が40件を超えて増えてもよい(保存時に40件へ絞る)。
+                    if len(rows[name]) > SOURCES[name][1] and not (state.watch and name == "settings_events"):
                         raise ValueError("revision change source exceeds its bounded limit")
                 else:
                     raise ValueError("unknown revision stream response")

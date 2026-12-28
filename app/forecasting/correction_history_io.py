@@ -149,6 +149,7 @@ def load_forecast_hourly_history_from_firestore(*, target_date: str) -> dict[str
     start_date = _forecast_history_start_date(target_date=target_date)
     try:
         from google.cloud import firestore
+        from app.dashboard.incremental_revisions import open_verified_reads
 
         project_id = os.getenv("FIRESTORE_PROJECT_ID", "").strip() or None
         database_id = os.getenv("FIRESTORE_DATABASE_ID", "(default)").strip() or "(default)"
@@ -156,6 +157,7 @@ def load_forecast_hourly_history_from_firestore(*, target_date: str) -> dict[str
             firestore.Client(project=project_id, database=database_id)
             if project_id else firestore.Client(database=database_id)
         )
+        client = open_verified_reads(client, "forecast_correction_history")
         docs = list(
             client.collection("forecast_hourly")
             .where("date", ">=", start_date)

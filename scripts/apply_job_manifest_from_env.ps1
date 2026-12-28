@@ -3,7 +3,8 @@
 #   1. -ValidateOnly で差分と計画SHAを表示する(本番は変更しない)。
 #   2. 利用者の承認後、同じcommitで -ReviewedPlanSha256 <計画SHA> を付けて実行する。
 #
-# 反映するのは表示した差分だけ。imageの切替・削除・実行はしない(imageは正式な本番反映の担当)。
+# 反映するのは表示した差分だけ。imageの切替、Job・Schedulerの削除・実行はしない(imageは正式な本番反映の担当)。
+# 環境変数を消すのは、一覧のretired_environmentに名前がある場合だけ。それ以外の余分な値は表示だけで触らない。
 # 途中で失敗したら止めて記録を残し、同じ操作を自動では繰り返さない。残った差分は -ValidateOnly で確認する。
 [CmdletBinding()]
 param(
@@ -233,6 +234,8 @@ function Get-JobFlags($Entry) {
     $verb = if ($create) { 'set' } else { 'update' }
     if ($values.Count) { $flags["--$verb-env-vars"] = $values }
     if ($references.Count) { $flags["--$verb-secrets"] = $references }
+    $removed = @($Entry.Fields | Where-Object { $_ -like 'retired_env:*' } | ForEach-Object { $_.Substring('retired_env:'.Length) })
+    if ($removed.Count) { $flags['--remove-env-vars'] = $removed }
     return $flags
 }
 

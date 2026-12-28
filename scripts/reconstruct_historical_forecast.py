@@ -9,6 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.dashboard.revision_full_check import rewriting_old_sources
 from app.operations.firestore import open_firestore
 from app.operations.historical_forecast_reconstruction import (
     ALLOWED_RECONSTRUCTION_BASES,
@@ -60,15 +61,17 @@ def main() -> int:
     if not args.apply:
         return 0
 
-    inserted = persist_reconstructed_forecast_plan(
-        open_firestore(),
-        plan_path=args.plan,
-        target_date=args.target_date,
-        reconstruction_model_version=args.model_version,
-        reconstruction_basis=args.basis,
-        input_provenance=args.input_provenance,
-        reconstructed_at=summary["forecast_reconstructed_at"],
-    )
+    client = open_firestore()
+    with rewriting_old_sources(client, "reconstruct_historical_forecast"):
+        inserted = persist_reconstructed_forecast_plan(
+            client,
+            plan_path=args.plan,
+            target_date=args.target_date,
+            reconstruction_model_version=args.model_version,
+            reconstruction_basis=args.basis,
+            input_provenance=args.input_provenance,
+            reconstructed_at=summary["forecast_reconstructed_at"],
+        )
     print(
         json.dumps(
             {

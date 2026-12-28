@@ -1,7 +1,9 @@
 const assert = require("node:assert/strict");
-const dates = require("../static/dashboard_dates.js");
-const api = require("../static/dashboard_api.js");
-const store = require("../static/dashboard_store.js");
+const vm = require("node:vm");
+for (const { filename, source } of require("./dashboard_sources.js").sources) {
+  if (/^dashboard_(format|dates|api|store|period)\.js$/.test(filename)) vm.runInThisContext(source, { filename });
+}
+const { dates, api, store, period } = globalThis.Dashboard;
 
 assert.equal(dates.isoDateAdd("2026-07-31", 1), "2026-08-01");
 assert.equal(dates.isoDateAdd("2026-03-01", -1), "2026-02-28");
@@ -10,11 +12,15 @@ assert.equal(dates.isoDateAdd("2026-07-16", Number.NaN), "2026-07-16");
 assert.equal(dates.todayIsoJst(new Date("2026-07-15T15:30:00Z")), "2026-07-16");
 assert.equal(api.queryString({ window_days: 31, end_date: "", include_static: "1" }), "window_days=31&include_static=1");
 
+// 未定義の色変数は無視され、周囲の文字色のまま表示される。
+const css = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/dashboard.css"), "utf8");
+for (const [, name] of css.matchAll(/var\((--[\w-]+)\)/g)) assert.ok(css.includes(`${name}:`), `${name} is not defined`);
+
 const first = store.createStore();
 const second = store.createStore();
 first.pvDaily.set("2026-07-16", {});
 assert.equal(second.pvDaily.size, 0);
-assert.deepEqual(store.createPeriodState(), { mode: "month", month: null, year: null, initialized: false });
+assert.deepEqual(period.createPeriodState(), { mode: "month", month: null, year: null });
 
 (async () => {
   let request = null;
@@ -84,6 +90,8 @@ assert.deepEqual(store.createPeriodState(), { mode: "month", month: null, year: 
     () => api.fetchSlice({}, async () => ({ ok: false, status: 503 })),
     /api_error_503/,
   );
+  // 通常ゲートでカードの書き方も照合する。
+  await require("./test_dashboard_card_format.js").run();
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

@@ -1,5 +1,6 @@
 # Driveバックアップ用Job(solar-drive-backup)のimageを、稼働中の予測Jobと同じ検証済みimageへ合わせる。
-# 予測だけの反映(-DeploymentScope forecast)はこのJobを変更しないため、バックアップの修正を届けるときに使う。
+# 予測だけの反映(-DeploymentScope forecast)が、検証に成功した後の最後の工程として -Apply で呼ぶ。
+# その工程が見送り(deferred)になったときは、このスクリプトを直接実行する。
 # 変更するのはimageだけ。command、args、memory、環境変数、secret参照、service account、Schedulerは変更しない。
 # 既定と -ValidateOnly は読み取りだけ。変更するには -Apply を指定する。
 param(

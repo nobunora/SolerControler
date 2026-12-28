@@ -393,6 +393,13 @@ def _upload_artifact(
     raise RuntimeError("concurrent dashboard publication did not converge")
 
 
+def _verified_slice_source(client: Any) -> dict[str, Any]:
+    """公開処理が照合済みの内容を持つときだけ、表示用の期間もそこから読ませる。"""
+    from app.dashboard.incremental_revisions import IncrementalRevisionClient
+
+    return {"client": client.verified_reads("dashboard_slice")} if isinstance(client, IncrementalRevisionClient) else {}
+
+
 def _write_dashboard_snapshots_once(
     db_path: Path,
     *,
@@ -482,6 +489,7 @@ def _write_dashboard_snapshots_once(
             end_date=None,
             window_days=31,
             include_static=True,
+            **_verified_slice_source(source_client),
         )
         payloads = {
             BOOTSTRAP_KIND: build_bootstrap_payload(bootstrap_slice),
@@ -549,20 +557,37 @@ def write_dashboard_snapshots(
     source_client: Any | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Publish, with one rematerialization on detected post-upload source drift."""
-    for attempt in range(2):
+    from app.dashboard.incremental_revisions import IncrementalRevisionClient
+
+    incremental: IncrementalRevisionClient | None = None
+    if (source_client is None and source_epoch is None and published_plan is not None and dashboard_snapshot_prefix()
+            and os.getenv("DATA_BACKEND", "sqlite").lower() == "firestore"):
+        # 予測ジョブの公開。公開前後の4回の照合で、実績取込みと同じ保存済みの照合結果を使う。
+        from app.dashboard.firestore_repository import _open_dashboard_firestore_client
+        source_client = incremental = IncrementalRevisionClient(_open_dashboard_firestore_client())
+    attempt = 0
+    while attempt < 2:
         try:
-            return _write_dashboard_snapshots_once(
+            results = _write_dashboard_snapshots_once(
                 db_path, storage_client=storage_client, update_history=update_history,
                 full_history_rebuild=full_history_rebuild, published_plan=published_plan,
                 source_epoch=source_epoch, source_client=source_client,
             )
+            if incremental is not None:
+                incremental.save_checkpoint()
+            return results
         except ValueError as exc:
+            if (str(exc) != "dashboard source revisions changed after upload" and incremental is not None
+                    and incremental.require_full_verification("publication_rejected")):
+                # 全件照合の後はFalseが返るため、やり直しは1回で終わる。
+                continue
             if str(exc) != "dashboard source revisions changed after upload" or attempt:
                 raise
             # A supplied epoch is a binding, not permission to replace it.
             if source_epoch is not None:
                 raise
             print(json.dumps({"event": "dashboard_publication_rematerializing", "reason_code": "post_upload_source_drift"}), flush=True)
+            attempt += 1
     raise RuntimeError("dashboard publication did not converge")
 
 

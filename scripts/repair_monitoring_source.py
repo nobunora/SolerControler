@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.dashboard.revision_full_check import rewriting_old_sources  # noqa: E402
 from app.operations.firestore import open_firestore  # noqa: E402
 from app.operations.monitoring_repair import (  # noqa: E402
     _journal, _load, _save_stage, apply_source_repair, prepare_source_repair, regenerate_derived,
@@ -49,11 +50,12 @@ def main(argv: list[str] | None = None) -> int:
             state = _load(args.state_path, client)
             if args.reviewed_state_sha256 != state["reviewed_state_sha256"]:
                 raise ValueError("Write requires the reviewed immutable manifest SHA")
-            if args.stage == "source":
-                result = apply_source_repair(client=client, state_path=args.state_path,
-                    reviewed_state_sha256=args.reviewed_state_sha256)
-            else:
-                result = regenerate_derived(client=client, cfg=cfg, state_path=args.state_path, stage=args.stage)
+            with rewriting_old_sources(client, f"repair_monitoring_source:{args.stage}"):
+                if args.stage == "source":
+                    result = apply_source_repair(client=client, state_path=args.state_path,
+                        reviewed_state_sha256=args.reviewed_state_sha256)
+                else:
+                    result = regenerate_derived(client=client, cfg=cfg, state_path=args.state_path, stage=args.stage)
         safe_keys = ("status", "reason_code", "target_dates", "candidate_count", "reviewed_state_sha256",
                      "verified_count", "attempted_count", "raw_writes", "elapsed_ms", "source_status")
         print(json.dumps({key: result[key] for key in safe_keys if key in result}, sort_keys=True), flush=True)

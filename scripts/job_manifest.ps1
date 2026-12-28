@@ -7,6 +7,18 @@ function Read-JobManifest([string]$Path) {
     if ($manifest.schema_version -ne 2 -or $manifest.layout -ne 'separated') {
         throw 'Job manifest must be schema_version 2 for the separated layout.'
     }
+    # 廃止した環境変数は1件ずつ名前で書く。使用中・管理対象の値を誤って消さないように、重複は読込みの時点で拒否する。
+    foreach ($key in @(Get-TableValue $manifest 'retired_environment' @())) {
+        if ($key -cnotmatch '^[A-Z][A-Z0-9_]*$') { throw "retired_environment must list exact environment names: $key" }
+        $owned = $manifest.common_environment.Contains($key) -or $manifest.secret_environment.Contains($key) -or
+            $key -in @($manifest.release_managed_environment)
+        foreach ($job in $manifest.jobs) {
+            $owned = $owned -or (Get-TableValue $job 'environment' @{}).Contains($key) -or
+                (Get-TableValue $job 'secret_environment' @{}).Contains($key) -or
+                @(Get-TableValue $job 'externally_managed_environment' @() | Where-Object { $key -clike $_ }).Count
+        }
+        if ($owned) { throw "retired_environment must not list an environment variable that is still managed: $key" }
+    }
     return $manifest
 }
 
@@ -127,9 +139,15 @@ function Get-JobManifestDifferences($Manifest, $Snapshot) {
             }
         }
         $allowed = @($Manifest.release_managed_environment) + @(Get-TableValue $expected 'externally_managed_environment' @())
+        $retired = @(Get-TableValue $Manifest 'retired_environment' @())
         foreach ($key in @($actualEnvironment.Keys) + @($actualSecrets.Keys) | Sort-Object) {
             if ($environment.Contains($key) -or $secrets.Contains($key)) { continue }
             if (@($allowed | Where-Object { $key -clike $_ }).Count) { continue }
+            # 消してよいと明記した通常の環境変数だけを削除の対象にする。同じ名前でもsecret参照は対象にしない。
+            if ($key -cin $retired -and $actualEnvironment.ContainsKey($key)) {
+                Add-Difference 'job' $name "retired_env:$key" "env:$key expected=<removed> actual=<present>"
+                continue
+            }
             Add-Difference 'job' $name "unmanaged_env:$key" "env:$(Format-Shown $key) exists in production but not in the manifest"
         }
     }

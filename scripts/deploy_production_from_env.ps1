@@ -72,11 +72,21 @@ if ($ValidateOnly) {
 if ($EnableDashboardActualImport -and $DeploymentScope -ne 'dashboard') {
     throw 'Actual import provisioning requires the explicit separated dashboard scope.'
 }
+function Invoke-ImageCleanup {
+    # 反映が成功した後の片付け。失敗しても反映の結果は変えず、警告だけを出す。
+    try {
+        & (Join-Path $PSScriptRoot 'cleanup_container_images_from_env.ps1') -Apply
+    } catch {
+        Write-Warning "Old images were not cleaned up: $($_.Exception.Message) Run: pwsh -NoProfile -File scripts/cleanup_container_images_from_env.ps1 -ValidateOnly"
+    }
+    $global:LASTEXITCODE = 0
+}
 if ($DeploymentScope -eq 'forecast') {
     if (-not $StatePath -or -not $AdapterProofFixturePath) {
         throw 'Separated forecast release requires StatePath and AdapterProofFixturePath.'
     }
     & (Join-Path $PSScriptRoot 'deploy_separated_forecast_from_env.ps1') -StatePath $StatePath -Resume:$Resume -AdapterProofFixturePath $AdapterProofFixturePath
+    Invoke-ImageCleanup
     return
 }
 if ($DeploymentScope -ne 'dashboard') {
@@ -309,3 +319,4 @@ if ($resolvedScope -in @('dashboard', 'forecast', 'control-readonly')) {
 $state.status = 'complete'
 Save-DeploymentState
 Write-Host "Production dashboard deployment completed. State: $StatePath"
+Invoke-ImageCleanup

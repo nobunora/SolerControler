@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import re
 import pytest
 from pathlib import Path
 
@@ -283,6 +284,51 @@ def test_corrupt_archive_is_pinned_then_replaced_and_next_run_is_clean(tmp_path,
     assert _recovery_events(capsys) == []
     assert list(files.pinned) == ['r1']
     _assert_archive_matches_manifest(files, 2)
+
+
+def _cloud_run_log_entry(line, job_name):
+    """Cloud Runが標準出力の1行JSONを取り込んだ形。severityは本文から外れ、ログ自体の重要度になる。"""
+    payload = json.loads(line)
+    severity = payload.pop('severity')
+    return {'resource': {'type': 'cloud_run_job', 'labels': {'job_name': job_name}}, 'severity': severity, 'jsonPayload': payload}
+
+
+def _matches_log_filter(log_filter, entry):
+    levels = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+    for term in log_filter.split(' AND '):
+        parsed = re.fullmatch(r'([\w.]+)(=~|>=|=)"?([^"]*)"?', term.strip())
+        assert parsed, term
+        value = entry
+        for part in parsed[1].split('.'):
+            value = value.get(part) if isinstance(value, dict) else None
+        if value is None:
+            return False
+        matched = {'=': lambda: value == parsed[3], '=~': lambda: re.search(parsed[3], value) is not None,
+                   '>=': lambda: levels.index(value) >= levels.index(parsed[3])}[parsed[2]]()
+        if not matched:
+            return False
+    return True
+
+
+def test_rebuild_alert_filter_matches_the_record_the_backup_emits(tmp_path, capsys):
+    script = (Path(__file__).resolve().parents[1] / 'scripts/setup_failure_alerts_from_env.ps1').read_text(encoding='utf-8')
+    policy = script[script.index("name = 'solar-controller-drive-backup-rebuilt'"):]
+    log_filter = ''.join(re.findall(r"'([^']*)'", policy[policy.index('filter = '):policy.index('labels = ')]))
+
+    # 実際の作り直しの処理が標準出力へ書いた行を、そのまま照合する。
+    _run_cumulative(_ExistingDriveFiles(b'broken-gzip', {}), tmp_path / 'corrupt')
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith('{"event"')]
+    matched = [line for line in lines if _matches_log_filter(log_filter, _cloud_run_log_entry(line, 'solar-drive-backup'))]
+    assert [json.loads(line)['event'] for line in matched] == ['drive_backup_archive_corrupt']
+    assert _matches_log_filter(log_filter, _cloud_run_log_entry(matched[0], 'solar-drive-backup-manual-20261228000000-1'))
+    assert not _matches_log_filter(log_filter, _cloud_run_log_entry(matched[0], 'solar-forecast-daily'))
+
+    # 自動で復旧したmanifestの食い違い(WARNING)では知らせない。
+    archive = gzip.compress(json.dumps({'backup_type': 'data_generations', 'generations': []}).encode())
+    _run_cumulative(_ExistingDriveFiles(archive, {'archive_sha256': 'wrong'}), tmp_path / 'mismatch')
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith('{"event"')]
+    assert 'drive_backup_manifest_mismatch_recovered' in [json.loads(line)['event'] for line in lines]
+    assert not any(_matches_log_filter(log_filter, _cloud_run_log_entry(line, 'solar-drive-backup')) for line in lines)
 
 
 def test_corrupt_archive_recovers_even_when_the_revision_cannot_be_pinned(monkeypatch, tmp_path, capsys):

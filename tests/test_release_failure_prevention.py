@@ -100,3 +100,13 @@ def test_ci_installs_dependencies_before_import_prerequisites() -> None:
     workflow = (ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8")
     assert workflow.index("pip install -r requirements-dev.txt") < workflow.index("-CheckPrerequisites")
     assert workflow.index("-CheckPrerequisites") < workflow.index("-SkipInstall")
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_prerequisites_report_missing_parallel_plugin(missing: bool) -> None:
+    # pytest-xdistの有無だけを偽装し、実scriptの事前診断が理由を示して止まることを確かめる。
+    fake = ("function global:python { $global:LASTEXITCODE = "
+            f"[int]({'$true' if missing else '$false'} -and ($args -join ' ') -like '*find_spec*') }}; ")
+    result = run_pwsh(fake + "& ./scripts/pre_release_local.ps1 -CheckPrerequisites", ROOT)
+    assert (result.returncode != 0) is missing
+    assert ("pytest-xdist is not installed" in result.stderr) is missing

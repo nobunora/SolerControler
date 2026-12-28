@@ -153,7 +153,7 @@ async function tests() {
     row.forecast_charge_kwh = null;
     row.actual_soc_percent = row.hour < 7 ? [0, 5, null, 25, 50, null, 100][row.hour] : null;
   });
-  h.run("store.latestSchedule=null");
+  h.run("Dashboard.app.store.latestSchedule=null");
   await h.replace(observationsOnly);
   assert.deepEqual(Array.from(chart.data.datasets[5].data.slice(0, 7)), [0, 5, null, 25, 50, null, 100]);
   assert.ok(soc.data.every((value) => value === null));
@@ -201,7 +201,7 @@ async function tests() {
   assert.equal(chart.data.datasets[5].data[0], 100);
   assert.equal(summaryText(h).includes("100% 00:00"), false);
   legacy.latest_schedule = null;
-  h.run("store.latestSchedule=null");
+  h.run("Dashboard.app.store.latestSchedule=null");
   await h.replace(legacy);
   assert.match(chart.data.datasets[4].label, /最新実測起点の参考SOC/);
   assert.ok(chart.data.datasets[4].data.slice(7).some((value) => value !== null));
@@ -210,7 +210,7 @@ async function tests() {
   const unknown = fixture();
   unknown.forecast_hourly.forEach((row) => { row.forecast_soc_percent = null; row.forecast_capacity_kwh = null; });
   unknown.latest_schedule = null;
-  h.run("store.latestSchedule=null");
+  h.run("Dashboard.app.store.latestSchedule=null");
   await h.replace(unknown);
   assert.deepEqual(Array.from(chart.data.datasets[5].data.slice(0, 7)), Array(7).fill(40));
   assert.ok(chart.data.datasets[4].data.slice(7).every((value) => value === null));
@@ -235,7 +235,7 @@ async function tests() {
   assert.match(h.elements.get("hourlyForecastGrid").innerHTML, /&lt;img/);
   const noRows = fixture();
   noRows.forecast_hourly = [];
-  h.run("store.hourly.clear()");
+  h.run("Dashboard.app.store.hourly.clear()");
   await h.replace(noRows);
   assert.equal(h.elements.get("hourlyForecastGrid").innerHTML, "", "missing hourly data clears stale summary cards");
 
@@ -286,7 +286,30 @@ async function tests() {
     dataset: alignedChart.data.datasets[9], dataIndex: 37, parsed: { y: 1.183 }, chart: alignedChart,
   }), /18:00〜19:00/, "the ending edge identifies its actual interval, rather than inventing a 19:00 value");
   assert.doesNotMatch(alignedView.elements.get("hourlyForecastNote").textContent, /正時・半時の合計|共通時刻契約|メーカー仕様|請求対象買電/);
+  // 実績SOCを凡例で隠した後の再描画（日付変更・画面サイズ変更）で、勝手に再表示しない。
+  alignedChart.isDatasetVisible = (index) => index !== 5;
+  alignedView.run("Dashboard.app.redraw('review')");
+  assert.equal(alignedChart.data.datasets[5].hidden, true, "a hidden measured SOC series stays hidden");
+  assert.equal(alignedChart.data.datasets[8].hidden, false);
+  delete alignedChart.isDatasetVisible;
+  // 途中の時間が保存されていない日も、後ろの時間を前へ詰めずに実際の時刻へ描く。
+  const gap = JSON.parse(JSON.stringify(aligned));
+  gap.forecast_hourly = gap.forecast_hourly.filter((row) => row.hour !== 5 && row.hour !== 6);
+  const gapView = await harness(gap);
+  const gapChart = gapView.chart("hourlyForecastChart");
+  assert.equal(gapChart.data.labels.length, 25);
+  assert.equal(gapChart.data.labels[18], "18:00");
+  assert.deepEqual(JSON.parse(JSON.stringify(gapChart.data.datasets[9].data.filter((p) => p.y !== null))), [{ x: 18, y: 1.183 }, { x: 19, y: 1.183 }]);
+  assert.equal(gapChart.data.datasets[4].data[23], 99, "saved SOC stays at its own hour");
+  assert.deepEqual([5, 6].map((hour) => gapChart.data.datasets[4].data[hour]), [null, null], "missing hours stay missing");
+  assert.match(summaryText(gapView), /全日発電予測 未完 22\/24/);
+  assert.equal(alignedChart.options.interaction.mode, "nearest");
+  const timestampedSoc = alignedChart.data.datasets[5];
   await alignedView.replace(fixture());
+  assert.notEqual(alignedChart.data.datasets[5], timestampedSoc,
+    "Chart.js keeps the timestamped points, and the indexed ones disappear, unless the series is recreated");
+  assert.equal(alignedChart.options.interaction.mode, "index");
+  assert.equal(alignedChart.options.plugins.tooltip.callbacks.title, undefined, "indexed days use their own hour labels as tooltip titles");
   assert.equal(alignedChart.data.datasets[5].parsing, true);
   assert.equal(alignedChart.data.datasets[9].parsing, true);
   for (let lastHour = 0; lastHour < 24; lastHour += 1) {
@@ -322,7 +345,7 @@ async function tests() {
     };
     const input = importView.elements.get("importActualsDate");
     if (explicit) { input.value = "2026-07-19"; input.listeners.change(); }
-    importView.run("todayIsoJst = () => '2026-07-21'"); // Page remained open across JST midnight.
+    importView.setNow("2026-07-20T15:00:00Z"); // Page remained open across JST midnight.
     const button = importView.elements.get("importActualsBtn");
     button.listeners.click();
     await new Promise(setImmediate);
@@ -354,8 +377,25 @@ async function tests() {
       rejectedBeforeSubmission ? /開始されていません/ : /重複実行/);
   }
   await reviewNavigationTests();
+  await midnightFollowsLoadedDataTests();
   await calendarBoundaryTests();
   console.log("dashboard hourly display: PASS");
+}
+async function midnightFollowsLoadedDataTests() {
+  const payload = fixture();
+  payload.daily_review = { date: "2026-07-19", complete_day: true };
+  payload.forecast_hourly.push(...payload.forecast_hourly.map((row) => ({ ...row, date: "2026-07-21", forecast_run_id: "run-2" })));
+  Object.assign(payload.pv_forecast_diagnostics.pv_model, { plan_date: "2026-07-21", forecast_run_id: "run-2" });
+  const h = await harness(payload);
+  const input = h.elements.get("dailyReviewDate");
+  const next = h.elements.get("dailyReviewNextBtn");
+  assert.deepEqual([input.max, next.disabled], ["2026-07-19", true]);
+  assert.match(h.elements.get("pvModelName").textContent, /未確認/);
+  h.setNow("2026-07-20T15:00:00Z");
+  assert.deepEqual([input.max, next.disabled], ["2026-07-20", false], "yesterday becomes selectable right after midnight");
+  assert.equal(input.value, "2026-07-19", "the displayed review itself does not jump");
+  assert.match(h.elements.get("pvModelName").textContent, /NEW100/, "the bottom table follows the plan already loaded for the new day");
+  assert.equal(h.requests.length, 0);
 }
 async function calendarBoundaryTests() {
   for (const [day, next] of [["2026-12-05", "2026-12-06"], ["2026-12-31", "2027-01-01"],
@@ -376,7 +416,7 @@ async function calendarBoundaryTests() {
     await h.replace(payload);
     assert.equal(h.chart("hourlyForecastChart").data.datasets[4].data[23], 99,
       "a new publication becomes visible on the matching calendar day");
-    h.run(`store.selectedReviewDate = '${day}'`);
+    h.run(`Dashboard.app.store.selectedReviewDate = '${day}'`);
     h.setNow(`${next}T03:00:00+09:00`);
     await h.replace(payload);
     assert.match(h.elements.get("hourlyForecastTitle").textContent, new RegExp(day),
@@ -410,7 +450,7 @@ async function reviewNavigationTests() {
   assert.equal(note.textContent, "2026-07-19 の時間別表示。");
   assert.ok(chart.data.datasets[0].data.some((point) => (typeof point === "number" ? point : point?.y) === 0.75));
   assert.match(title.textContent, /2026-07-19/);
-  const frontier = h.run("store.meta.oldest_loaded_date");
+  const frontier = h.run("Dashboard.app.store.meta.oldest_loaded_date");
   const deferred = new Map();
   let failOnce = true;
   h.context.fetch = async (url) => {
@@ -430,9 +470,9 @@ async function reviewNavigationTests() {
   assert.equal(h.requests.length, 1);
   assert.match(h.requests[0], /window_days=1&end_date=2026-07-18&include_static=0/);
   assert.equal(note.textContent, "2026-07-18 の時間別表示。");
-  assert.equal(h.run("store.latestSchedule.plan_date"), "2026-07-20");
-  assert.equal(h.run("store.meta.oldest_loaded_date"), frontier, "single-day loading must not move the history frontier");
-  assert.equal(h.run("store.hourly.get('2026-07-20')[9].forecast_pv_kwh"), 0.2, "ignore unrelated response dates");
+  assert.equal(h.run("Dashboard.app.store.latestSchedule.plan_date"), "2026-07-20");
+  assert.equal(h.run("Dashboard.app.store.meta.oldest_loaded_date"), frontier, "single-day loading must not move the history frontier");
+  assert.equal(h.run("Dashboard.app.store.hourly.get('2026-07-20')[9].forecast_pv_kwh"), 0.2, "ignore unrelated response dates");
   await select(oldDate);
   await select("2026-07-18");
   assert.equal(h.requests.length, 1, "revisiting a loaded day does not transfer it again");

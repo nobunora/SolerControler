@@ -4,11 +4,13 @@ import argparse
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.dashboard.revision_full_check import rewriting_old_sources
 from app.operations.firestore import open_firestore
 from app.backup.night_plan_archive import (
     build_night_plan_firestore_document,
@@ -29,6 +31,14 @@ def main() -> int:
     args = parser.parse_args()
 
     client = open_firestore()
+    if args.apply:
+        # 元の更新時刻を残したまま書き換えるため、差分では見つけられない。
+        with rewriting_old_sources(client, "archive_night_charge_plans"):
+            return _archive(client, args)
+    return _archive(client, args)
+
+
+def _archive(client: Any, args: argparse.Namespace) -> int:
     docs = list(client.collection("night_charge_plans").stream())
     processed = 0
     changed = 0

@@ -37,11 +37,11 @@ async function tests() {
   // 個別値だけの軸は-50〜75で止まるため、積み上げ合計±80を見落とすと必ず失敗する。
   stacked.data.datasets.forEach((dataset, index) => { dataset.data = [index % 2 ? -40 : 40]; });
   h.context.__chart = stacked;
-  h.run("ensureVisibleChartRanges(__chart)");
+  h.run("Dashboard.charts.ensureVisibleChartRanges(__chart)");
   assert.ok(stacked.options.scales.y.max >= 80, "positive stack sum must fit");
   assert.ok(stacked.options.scales.y.min <= -80, "negative stack sum must fit");
   const snapshot = stacked.data.datasets.map((dataset) => dataset.data.slice());
-  h.run("ensureVisibleChartRanges(__chart)");
+  h.run("Dashboard.charts.ensureVisibleChartRanges(__chart)");
   assert.deepEqual(stacked.data.datasets.map((dataset) => dataset.data), snapshot, "axis changes do not clip values");
   assert.equal(h.requests.length, 0);
   console.log("dashboard axis ranges: PASS");

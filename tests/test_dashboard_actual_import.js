@@ -1,13 +1,10 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 
 const storageKey = "dashboardActualImport";
 const execution = "solar-actual-import-abc12";
 const completedAt = "2026-11-05T06:00:00Z";
-const sources = ["dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard_variables_table.js", "dashboard_actual_import.js", "dashboard.js"]
-  .map((filename) => [filename, fs.readFileSync(path.join(__dirname, "..", "static", filename), "utf8")]);
+const { startDashboard } = require("./dashboard_sources.js");
 
 function browserGroup() {
   return { storage: new Map(), listeners: [], held: false, now: Date.parse("2026-11-05T07:00:00Z") };
@@ -102,7 +99,7 @@ function openPage(storage = new Map(), statuses = [], postStatus = 200, group = 
     };
   }
   vm.createContext(context);
-  for (const [filename, source] of sources) vm.runInContext(source, context, { filename });
+  startDashboard(context);
   return {
     elements, requests, timers, navigations, storage, bodies, context,
     button: element("importActualsBtn"), status: element("importActualsStatus"),

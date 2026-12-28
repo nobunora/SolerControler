@@ -397,7 +397,6 @@ def test_production_adjust03_has_independent_time_ownership() -> None:
     # cron、timeout、再試行3回はtest_job_manifest_is_well_formed_and_keeps_protected_valuesで確認する。
     environment = {**job_manifest()["common_environment"], **_manifest_job("solar-battery-03")["environment"]}
     assert "ADJUST03_FORCE_MONITOR_CUTOFF_HHMM" not in environment
-    assert environment["ADJUST03_POST_CHARGE_HOLD_PROFILE"] == "standby"
     assert (FORCED_MONITOR_CUTOFF.hour, FORCED_MONITOR_CUTOFF.minute) == (6, 45)
     assert (FINAL_STANDBY_START_CUTOFF.hour, FINAL_STANDBY_START_CUTOFF.minute) == (6, 50)
     assert (CONTROL_HARD_CUTOFF.hour, CONTROL_HARD_CUTOFF.minute) == (6, 55)
@@ -680,8 +679,8 @@ def test_production_env_loader_rejects_a_missing_required_value(tmp_path: Path) 
 
 def test_scheduled_and_manual_backups_have_explicit_memory_for_plan_generations() -> None:
     backup = (ROOT / "scripts" / "run_drive_backup_cloud_from_env.ps1").read_text(encoding="utf-8")
-    assert _manifest_job("solar-drive-backup")["memory"] == "2Gi"
-    assert "$backupMemory = '2Gi'" in backup
+    assert _manifest_job("solar-drive-backup")["memory"] == "1Gi"
+    assert "$backupMemory = '1Gi'" in backup
     assert "'--memory', $backupMemory" in backup
     assert "if ($UpdateScheduledJobMemory)" in backup
     assert "--memory $backupMemory" in backup

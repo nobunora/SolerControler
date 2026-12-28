@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { startDashboard } = require("./dashboard_sources.js");
 
 function fixture() {
   const date = "2026-07-20";
@@ -65,8 +66,8 @@ async function harness(payload = fixture(), { now = "2026-07-20T12:00:00Z" } = {
   for (const id of ids) element(id);
   let created = 0;
   class Chart {
-    constructor(target, config) { this.target = target; this.data = config.data; this.options = config.options; Chart.instances.push(this); }
-    update() {}
+    constructor(target, config) { this.target = target; this.data = config.data; this.options = config.options; this.updates = 0; Chart.instances.push(this); }
+    update() { this.updates += 1; }
     resize() {}
   }
   Chart.instances = [];
@@ -77,7 +78,9 @@ async function harness(payload = fixture(), { now = "2026-07-20T12:00:00Z" } = {
   const requests = [];
   const session = new Map();
   const context = {
-    console, URLSearchParams, Intl, Date: Clock, Chart, setTimeout: () => 0, clearTimeout() {},
+    // カードの失敗はほかのカードを止めずに記録だけされる。テストでは見逃さないように失敗させる。
+    console: { ...console, error: (...details) => { throw new Error(details.map((item) => item?.stack || item).join(" ")); } },
+    URLSearchParams, Intl, Date: Clock, Chart, setTimeout: () => 0, clearTimeout() {},
     fetch: async (url) => { requests.push(String(url)); throw new Error("unexpected HTTP"); },
     sessionStorage: {
       getItem: (key) => session.get(key) ?? null,
@@ -96,17 +99,16 @@ async function harness(payload = fixture(), { now = "2026-07-20T12:00:00Z" } = {
   const events = new Map();
   context.addEventListener = (name, callback) => events.set(name, callback);
   vm.createContext(context);
-  for (const filename of ["dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js", "dashboard_variables_table.js", "dashboard_actual_import.js", "dashboard.js"]) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", filename), "utf8"), context, { filename });
-  }
+  startDashboard(context);
   await new Promise(setImmediate);
   const run = (code) => vm.runInContext(code, context);
   return {
     context, run, elements, requests, template,
     setNow(value) { now = value; events.get("pageshow")?.(); },
+    fire(name) { events.get(name)?.(); },
     chart: (id) => Chart.instances.find((chart) => chart.target.id === id),
     table: () => element("#learningParamsTable tbody").children.map((row) => row.children.map((cell) => cell.textContent)),
-    async replace(next) { context.__replacement = next; run("absorbSlice(__replacement, true)"); await run("refreshDashboard()"); },
+    async replace(next) { context.__replacement = next; run("Dashboard.loader.absorb(Dashboard.app.store, __replacement, true)"); await run("Dashboard.app.refresh('data')"); },
   };
 }
 
@@ -135,13 +137,13 @@ async function tests() {
   for (const [id, number] of [["dailyKwhTitle", 5], ["dailyYenTitle", 6], ["batteryTitle", 8]]) {
     assert.ok(h.elements.get(id).textContent.startsWith(`${number}. `));
   }
-  h.run("periodState.mode = 'year'");
-  await h.run("refreshDashboard()");
+  h.run("Dashboard.app.period.mode = 'year'");
+  await h.run("Dashboard.app.refresh()");
   for (const [id, number] of [["dailyKwhTitle", 5], ["dailyYenTitle", 6], ["batteryTitle", 8]]) {
     assert.ok(h.elements.get(id).textContent.startsWith(`${number}. `));
   }
-  h.run("periodState.mode = 'month'");
-  await h.run("refreshDashboard()");
+  h.run("Dashboard.app.period.mode = 'month'");
+  await h.run("Dashboard.app.refresh()");
 
   const changed = fixture();
   changed.forecast_hourly[8].forecast_run_id = "run-2";
@@ -178,7 +180,7 @@ async function tests() {
     forecast_pv_kwh: null, forecast_load_kwh: null, forecast_soc_percent: null }]);
   h.context.__rows = extra;
   h.context.__summary = fixture().pv_forecast_diagnostics.pv_model;
-  assert.equal(h.run("bindPvModelToForecast(__summary,__rows,'2026-07-20').status"), "valid");
+  assert.equal(h.run("Dashboard.pvModel.bindPvModelToForecast(__summary,__rows,'2026-07-20').status"), "valid");
 
   const native = fixture();
   native.pv_forecast_diagnostics.pv_model = {
@@ -325,6 +327,13 @@ async function tests() {
   Object.assign(planned.latest_schedule, { recorded_at: "2026-07-19T17:01:00Z", settings_completed: true });
   await d.replace(planned);
   assert.match(gantt(), /設定正常完了.*完了確認/);
+  // 保存された文字は、他のカードと同じく記号のまま表示する。
+  const marked = JSON.parse(JSON.stringify(planned));
+  Object.assign(marked.latest_schedule, { profile: "<img src=x>", soc_charge_mode: "<b>",
+    constraints: { fixed: [{ id: "<i>", description: "SOC < 20 & 停止" }] } });
+  await d.replace(marked);
+  assert.doesNotMatch(gantt(), /<img|<b>|<i>/);
+  assert.match(gantt(), /&lt;img src=x&gt;.*<code>&lt;i&gt;<\/code> SOC &lt; 20 &amp; 停止/s);
   // 計画の時刻がない保存データでは、従来の表示を変えない。
   const unplanned = JSON.parse(JSON.stringify(decided));
   Object.assign(unplanned.latest_schedule, { charge_start_time: null, charge_end_time: "06:45", status: "fallback-default" });
@@ -332,6 +341,8 @@ async function tests() {
   assert.doesNotMatch(gantt(), /bar-plan-night/);
   assert.match(gantt(), /! 設定未確認.*開始時刻は未記録/s);
   assert.equal(d.requests.length, 0);
+  // 通常ゲートで描画結果の固定値も照合する。
+  await require("./test_dashboard_render_characterization.js").run({ harness, fixture });
   console.log("dashboard model display: PASS");
 }
 
