@@ -577,6 +577,8 @@
   "monthlyCostChart.updates": 0,
   "batteryChart.updates": 0,
   "batteryLifeChart.updates": 0,
+  "dailyReviewDate": {"value":"2026-07-19","min":"2026-04-20","max":"2026-07-20"},
+  "dailyReviewNextBtn": null,
   "hourlyForecastTitle": {"textContent":"2. 時間別予測（2026-07-21・当日）"},
   "hourlyForecastNote": {"textContent":"2026-07-21 の予測は未生成です。前日の予測は転用しません。"},
   "hourlyForecastGrid": null

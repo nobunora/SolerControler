@@ -374,8 +374,25 @@ async function tests() {
       rejectedBeforeSubmission ? /開始されていません/ : /重複実行/);
   }
   await reviewNavigationTests();
+  await midnightFollowsLoadedDataTests();
   await calendarBoundaryTests();
   console.log("dashboard hourly display: PASS");
+}
+async function midnightFollowsLoadedDataTests() {
+  const payload = fixture();
+  payload.daily_review = { date: "2026-07-19", complete_day: true };
+  payload.forecast_hourly.push(...payload.forecast_hourly.map((row) => ({ ...row, date: "2026-07-21", forecast_run_id: "run-2" })));
+  Object.assign(payload.pv_forecast_diagnostics.pv_model, { plan_date: "2026-07-21", forecast_run_id: "run-2" });
+  const h = await harness(payload);
+  const input = h.elements.get("dailyReviewDate");
+  const next = h.elements.get("dailyReviewNextBtn");
+  assert.deepEqual([input.max, next.disabled], ["2026-07-19", true]);
+  assert.match(h.elements.get("pvModelName").textContent, /未確認/);
+  h.setNow("2026-07-20T15:00:00Z");
+  assert.deepEqual([input.max, next.disabled], ["2026-07-20", false], "yesterday becomes selectable right after midnight");
+  assert.equal(input.value, "2026-07-19", "the displayed review itself does not jump");
+  assert.match(h.elements.get("pvModelName").textContent, /NEW100/, "the bottom table follows the plan already loaded for the new day");
+  assert.equal(h.requests.length, 0);
 }
 async function calendarBoundaryTests() {
   for (const [day, next] of [["2026-12-05", "2026-12-06"], ["2026-12-31", "2027-01-01"],

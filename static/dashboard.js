@@ -1751,7 +1751,7 @@
       });
     }
 
-    // Local date rollover only: no import, history fetch or invented forecast.
+    // Local date rollover only (review limits, hourly card, bottom table): no import, history fetch or invented forecast.
     function watchCalendarDay() {
       let displayedDay = todayIsoJst();
       const updateCalendarDay = () => {
@@ -1759,7 +1759,9 @@
         if (day !== displayedDay) {
           displayedDay = day;
           rebuildDateIndex();
+          renderDailyReview();
           renderHourlyForecast();
+          fillLearningParams();
         }
       };
       const checkCalendarDay = () => {
