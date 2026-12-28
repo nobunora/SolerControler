@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from app.dashboard.incremental_revisions import open_verified_reads
 from app.dashboard.revision_full_check import rewriting_old_sources
 from app.operations import sqlite as sqlite_ops
 from app.operations.firestore import open_firestore
@@ -309,7 +310,9 @@ def _sqlite_upsert_row(conn: sqlite3.Connection, table: str, row: dict[str, Any]
 
 def sync_firestore_to_sqlite(*, sqlite_path: Path | None = None, project_id: str | None = None, database_id: str = "(default)") -> dict[str, int]:
     path = _sqlite_path(sqlite_path)
-    client = _open_firestore_client(project_id=project_id, database_id=database_id)
+    # 検証用の写し。過去の全件を毎回読み直さず、本番の照合結果へ差分だけを加える(保存はしない)。
+    client = open_verified_reads(_open_firestore_client(project_id=project_id, database_id=database_id),
+                                 "validation_sync", allow_full_read=True, seconds=180.0)
     conn = sqlite_ops.open_db(path)
     sqlite_ops.ensure_schema(conn)
     counts: dict[str, int] = {}

@@ -193,7 +193,9 @@ result=b.commit(timeout=4,retry=None);print(json.dumps({"writes":len(result)}),f
         client._firestore_api_internal = recorder.transport
         from app.dashboard.revision_changes import NativeRevisionChanges, timestamp
         from app.dashboard.incremental_revisions import encode_state, decode_state
-        changes = NativeRevisionChanges(client)
+        # 書き込む集まりと、件数上限付き・小さな集まりだけで確かめる。全履歴は読まない。
+        sources = (paths[0].split('/')[0], 'model_parameters', 'settings_events')
+        changes = NativeRevisionChanges(client, sources)
         delta_deadline = time.monotonic() + 60
         state, bootstrap_reads = changes.bootstrap(delta_deadline)
         state, _ = changes.refresh(state, delta_deadline)
@@ -205,7 +207,7 @@ result=b.commit(timeout=4,retry=None);print(json.dumps({"writes":len(result)}),f
         versions[references[0].path] = result.update_time
         # Simulate another process loading the prior successful position.
         state = decode_state(encode_state(state, 'owned-native-proof'), 'owned-native-proof')
-        state, updated = NativeRevisionChanges(client).refresh(state, delta_deadline)
+        state, updated = NativeRevisionChanges(client, sources).refresh(state, delta_deadline)
         assert state.rows[collection][first_key]['updated'] == timestamp(result.update_time)
         assert state.rows[collection][first_key]['updated'] != previous_revision
         references[1].delete(option=client.write_option(last_update_time=versions[references[1].path]), timeout=4, retry=None)
