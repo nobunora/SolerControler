@@ -286,6 +286,12 @@ async function tests() {
     dataset: alignedChart.data.datasets[9], dataIndex: 37, parsed: { y: 1.183 }, chart: alignedChart,
   }), /18:00〜19:00/, "the ending edge identifies its actual interval, rather than inventing a 19:00 value");
   assert.doesNotMatch(alignedView.elements.get("hourlyForecastNote").textContent, /正時・半時の合計|共通時刻契約|メーカー仕様|請求対象買電/);
+  // 実績SOCを凡例で隠した後の再描画（日付変更・画面サイズ変更）で、勝手に再表示しない。
+  alignedChart.isDatasetVisible = (index) => index !== 5;
+  alignedView.run("renderHourlyForecast()");
+  assert.equal(alignedChart.data.datasets[5].hidden, true, "a hidden measured SOC series stays hidden");
+  assert.equal(alignedChart.data.datasets[8].hidden, false);
+  delete alignedChart.isDatasetVisible;
   // 途中の時間が保存されていない日も、後ろの時間を前へ詰めずに実際の時刻へ描く。
   const gap = JSON.parse(JSON.stringify(aligned));
   gap.forecast_hourly = gap.forecast_hourly.filter((row) => row.hour !== 5 && row.hour !== 6);

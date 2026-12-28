@@ -1235,6 +1235,11 @@
       }));
     }
 
+    // 凡例で隠した系列は、データを入れ替えても隠したままにする。
+    function isSeriesHidden(chart, index) {
+      return chart.isDatasetVisible ? !chart.isDatasetVisible(index) : Boolean(chart.data.datasets[index].hidden);
+    }
+
     function setActualSocSeries(chart, rows, date, actualSoc, timeAligned) {
       const dataset = chart.data.datasets[HOURLY.actualSoc];
       if (!timeAligned) {
@@ -1242,7 +1247,8 @@
         return;
       }
       // Recreate the controller when changing from indexed to timestamped data.
-      chart.data.datasets[HOURLY.actualSoc] = { ...dataset, data: measuredSocPoints(rows, date), parsing: false, showLine: true,
+      chart.data.datasets[HOURLY.actualSoc] = { ...dataset, hidden: isSeriesHidden(chart, HOURLY.actualSoc),
+        data: measuredSocPoints(rows, date), parsing: false, showLine: true,
         label: "実績SOC（CSV区間末換算・暫定）(%)" };
       chart.options.interaction = { mode: "nearest", axis: "x", intersect: false };
       chart.options.plugins.tooltip.callbacks.title = (items) => {
@@ -1257,7 +1263,7 @@
         const index = HOURLY[key];
         const dataset = chart.data.datasets[index];
         dataset.data = values;
-        const hidden = chart.isDatasetVisible ? !chart.isDatasetVisible(index) : Boolean(dataset.hidden);
+        const hidden = isSeriesHidden(chart, index);
         if (timeAligned) {
           // Both edges belong to this interval, even if the next one is missing.
           chart.data.datasets[index] = { ...dataset, hidden, parsing: false, hourlyIntervals: true, stepped: "after",
