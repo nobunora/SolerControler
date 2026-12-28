@@ -680,8 +680,8 @@ def test_production_env_loader_rejects_a_missing_required_value(tmp_path: Path) 
 
 def test_scheduled_and_manual_backups_have_explicit_memory_for_plan_generations() -> None:
     backup = (ROOT / "scripts" / "run_drive_backup_cloud_from_env.ps1").read_text(encoding="utf-8")
-    assert _manifest_job("solar-drive-backup")["memory"] == "2Gi"
-    assert "$backupMemory = '2Gi'" in backup
+    assert _manifest_job("solar-drive-backup")["memory"] == "1Gi"
+    assert "$backupMemory = '1Gi'" in backup
     assert "'--memory', $backupMemory" in backup
     assert "if ($UpdateScheduledJobMemory)" in backup
     assert "--memory $backupMemory" in backup

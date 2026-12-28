@@ -133,7 +133,7 @@ def test_apply_changes_only_the_listed_fields_and_records_the_read_back(tmp_path
     assert [call["line"].split(" --")[0] for call in changes] == [
         "run jobs update solar-battery-03", "run jobs update solar-drive-backup", "scheduler jobs resume solar-drive-backup-daily"]
     assert changes[0]["flags"] == {"--max-retries": 3}
-    assert changes[1]["flags"] == {"--memory": "2Gi", "--update-env-vars": {"DRIVE_BACKUP_FOLDER_ID": "private-folder"}}
+    assert changes[1]["flags"] == {"--memory": "1Gi", "--update-env-vars": {"DRIVE_BACKUP_FOLDER_ID": "private-folder"}}
     state = _state(repo)
     assert state["status"] == "success" and state["remaining"] == []
     assert {item["status"] for item in state["resources"]} == {"verified"}

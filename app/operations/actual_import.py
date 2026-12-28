@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from time import sleep
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from google.api_core.exceptions import DeadlineExceeded, ServiceUnavailable
 from google.cloud import firestore
 from dataclasses import replace
 
@@ -67,6 +69,24 @@ def _month_not_yet_listed(target_date: str, directory: Path) -> bool:
     return bool(summary.get("reason_code") == MONTH_NOT_LISTED_YET)
 
 
+def _write_record(document: Any, value: dict[str, Any]) -> None:
+    """実行記録を書く。同じ内容の上書きなので、一時的な障害だけ1秒・2秒待って再試行する。
+
+    2026-12-28 03:07、実績の保存前に503が1回返っただけで取込み全体が失敗した。
+    実績の保存や表示の公開は、ここでは再試行しない。
+    """
+    for wait_seconds in (1, 2, None):
+        try:
+            document.set(value, timeout=4, retry=None)
+            return
+        except (DeadlineExceeded, ServiceUnavailable) as error:
+            if wait_seconds is None:
+                raise
+            print(json.dumps({"event": "actual_import_record_retry", "severity": "WARNING",
+                              "error_type": type(error).__name__, "wait_seconds": wait_seconds}), flush=True)
+            sleep(wait_seconds)
+
+
 def _claim(client: Any, execution: str) -> bool | str:
     lock = client.collection("dashboard_actual_import_runs").document("active")
 
@@ -114,9 +134,9 @@ def main() -> int:
     receipt = client.collection("dashboard_actual_import_runs").document(execution)
     claimed = _claim(client, execution)
     if not claimed:
-        receipt.set({"status": "busy", "reason": "another_import_is_unresolved"}, timeout=4, retry=None)
+        _write_record(receipt, {"status": "busy", "reason": "another_import_is_unresolved"})
         return 1
-    receipt.set({"status": "running", "target_date": target_date}, timeout=4, retry=None)
+    _write_record(receipt, {"status": "running", "target_date": target_date})
     status = "failed"
     stage = "baseline_verification"
     actuals_saved: bool | None = False
@@ -136,14 +156,14 @@ def main() -> int:
             captured["storage"] = storage.Client()
             pending_dates = previous.get("pending_dates", [])
             missing_review = previous.get("missing_review", {"status": "not_run"})
-            receipt.set({"status": "running", "target_date": target_date, "stage": stage,
-                         "actuals_saved": True, "publication_resume": checkpoint}, timeout=4, retry=None)
+            _write_record(receipt, {"status": "running", "target_date": target_date, "stage": stage,
+                                    "actuals_saved": True, "publication_resume": checkpoint})
             publish_date_refresh(client, target_date, captured)
             status = "partial" if pending_dates else "succeeded"
             return 0
         captured = capture_date_refresh(client, target_date)
         checkpoint = encode_checkpoint(captured, target_date)
-        receipt.set({"status": "running", "target_date": target_date, "publication_resume": checkpoint}, timeout=4, retry=None)
+        _write_record(receipt, {"status": "running", "target_date": target_date, "publication_resume": checkpoint})
         stage = "actual_download"
         root = Path(os.getenv("ARTIFACTS_DIR", "artifacts"))
         root.mkdir(parents=True, exist_ok=True)
@@ -167,11 +187,11 @@ def main() -> int:
                 missing_review = {"status": "unavailable"}
             stage = "actual_save"
             actuals_saved = None
-            receipt.set({"status": "running", "stage": stage, "actuals_saved": None}, timeout=4, retry=None)
+            _write_record(receipt, {"status": "running", "stage": stage, "actuals_saved": None})
             pending_dates = save_date_actuals(client, target_date, Path(directory))
             actuals_saved = True
         stage = "display_publication"
-        receipt.set({"status": "running", "stage": stage, "actuals_saved": True}, timeout=4, retry=None)
+        _write_record(receipt, {"status": "running", "stage": stage, "actuals_saved": True})
         publish_date_refresh(client, target_date, captured)
         status = "partial" if pending_dates else "succeeded"
         return 0
@@ -189,9 +209,12 @@ def main() -> int:
                   "completed_at": datetime.now(timezone.utc).isoformat()}
         if isinstance(claimed, str):
             result["resume_from"] = claimed
-        receipt.set({**result, **({"publication_resume": checkpoint} if checkpoint is not None else {})}, timeout=4, retry=None)
-        client.collection("dashboard_actual_import_runs").document("active").set(
-            {"execution": execution, **result}, timeout=4, retry=None)
+        # 約60KBの控えは、保存済みで表示の公開だけが失敗した実行の再開にしか使わない。
+        # それ以外は残さない(1日約20件ずつ増え続けていた)。
+        resumable = status == "failed" and stage == "display_publication" and actuals_saved is True
+        _write_record(receipt, {**result, **({"publication_resume": checkpoint} if resumable and checkpoint is not None else {})})
+        _write_record(client.collection("dashboard_actual_import_runs").document("active"),
+                      {"execution": execution, **result})
         if status in ("succeeded", "partial"):
             client.save_checkpoint()
 

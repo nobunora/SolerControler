@@ -116,6 +116,39 @@ def test_committed_actuals_resume_publication_without_download_or_save(monkeypat
     assert rows['solar-actual-import-first']['status'] == 'failed'
     assert rows['solar-actual-import-second']['status'] == 'succeeded'
     assert 'publication_resume' not in rows['active']
+    # 控えは再開に使う失敗だけに残し、成功した実行には残さない。
+    assert 'publication_resume' in rows['solar-actual-import-first']
+    assert 'publication_resume' not in rows['solar-actual-import-second']
+
+
+def test_import_record_write_retries_only_transient_failures(monkeypatch):
+    from google.api_core.exceptions import PermissionDenied, ServiceUnavailable
+    from app.operations import actual_import as worker
+
+    waits = []
+    monkeypatch.setattr(worker, 'sleep', waits.append)
+
+    def document(errors):
+        calls = []
+
+        def write(value, **_):
+            calls.append(value)
+            if errors:
+                raise errors.pop(0)
+        return SimpleNamespace(set=write, calls=calls)
+
+    recovered = document([ServiceUnavailable('overload')])
+    worker._write_record(recovered, {'status': 'running'})
+    assert recovered.calls == [{'status': 'running'}] * 2 and waits == [1]
+    waits.clear()
+    permanent = document([ServiceUnavailable('overload')] * 5)
+    with pytest.raises(ServiceUnavailable):
+        worker._write_record(permanent, {'status': 'running'})
+    assert len(permanent.calls) == 3 and waits == [1, 2]
+    denied = document([PermissionDenied('no')])
+    with pytest.raises(PermissionDenied):
+        worker._write_record(denied, {'status': 'running'})
+    assert len(denied.calls) == 1
 
 
 def test_unknown_actual_commit_blocks_claim_even_after_worker_failure(monkeypatch):

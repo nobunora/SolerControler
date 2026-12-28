@@ -1,6 +1,7 @@
 """運用スクリプト(失敗通知、予定の起動権限)の契約。"""
 
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -167,3 +168,21 @@ def test_drive_backup_repin_changes_only_the_image_and_is_opt_in() -> None:
     assert script.index("completionTime") < update
     assert "Rerun after it ends." in script
     assert script.index("Get-ComparableSpec $before") > update
+
+
+def test_storage_policies_never_unindex_a_queried_field_and_are_opt_in() -> None:
+    script = _read("scripts/apply_storage_policies_from_env.ps1")
+    fields = re.findall(r"^    '([a-z_]+)/([a-z_]+)',?$", script, re.MULTILINE)
+    assert len(fields) == 6
+    sources = [path.read_text(encoding="utf-8") for folder in ("app", "scripts") for path in (ROOT / folder).rglob("*.py")]
+    queried = {name for text in sources
+               for name in re.findall(r"(?:\.where\(|\.order_by\(|FieldFilter\()\s*[\"']([A-Za-z_]+)", text)}
+    assert {"date", "ts", "recorded_at", "target_date"} <= queried
+    assert not {name for _, name in fields} & queried
+    # 既定は読み取りだけ。変更は計画を表示して戻る行より後にしかない。
+    plan_exit = script.index("No production resource was changed.")
+    assert script.index("Invoke-CloudChange $field") > plan_exit
+    assert script.index("'set-cleanup-policies'") > plan_exit
+    assert "$keepVersions = 5" in script
+    for forbidden in ("documents delete", "images delete", "storage rm", "databases delete"):
+        assert forbidden not in script

@@ -46,9 +46,9 @@ $expectedPackage = "$region-docker.pkg.dev/$projectId/$repository/${imageName}@s
 if ($LASTEXITCODE -ne 0 -or -not $image.StartsWith($expectedPackage) -or $image -notmatch '@sha256:[0-9a-f]{64}$') {
     throw 'Scheduled backup does not reference a verified immutable planner image.'
 }
-# Detailed plans and the 14-generation quota fallback exceed the default 512Mi.
-# This is the same bounded allocation used by the scheduled backup job.
-$backupMemory = '2Gi'
+# 定時のバックアップJob(separated_job_manifest.json)と同じ値にする。
+# 1世代ずつ読む方式の実測は約490MiB(2026-12-28)。根拠はPLAN_SNAPSHOT_RECOVERY_JA.md。
+$backupMemory = '1Gi'
 if ($UpdateScheduledJobMemory) {
     & $gcloud run jobs update $ScheduledJobName --project $projectId --region $region --memory $backupMemory
     if ($LASTEXITCODE -ne 0) { throw 'Scheduled Drive backup memory update failed.' }

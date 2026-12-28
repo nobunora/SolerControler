@@ -441,6 +441,21 @@ pwsh -NoProfile -File scripts/repin_drive_backup_image_from_env.ps1 -Apply
 - 読み戻してimageの一致とそれ以外の設定の不変を確かめ、結果を`artifacts/deployment_state/drive-backup-image-*.json`へ残す。
 - 反映後は`scripts/run_drive_backup_cloud_from_env.ps1`で1回実行し、成功を確認する。
 
+### クラウドの保存量を抑える設定
+
+Firestoreの索引から外す項目と、古いimageの自動整理を、次の1つのスクリプトで設定する。既定は読み取りだけである。
+
+```powershell
+pwsh -NoProfile -File scripts/apply_storage_policies_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/apply_storage_policies_from_env.ps1 -Apply
+```
+
+- 索引から外すのは、検索に使わない夜間計画の詳細と天気予報の本文だけ。データは消えず、文書単位の読み取りも変わらない。
+  これらの項目を検索条件に使う変更をする場合は、先に一覧から外して索引を戻す。
+- imageは30日を過ぎると自動で消える。使用中かどうかに関係なく、各imageの新しい5版は残る。
+  それより古い版へ戻す必要がある場合は、該当commitから作り直す。
+- 途中で失敗しても、済んだ項目は次回に飛ばす。
+
 ### 失敗のメール通知の設定
 
 Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
