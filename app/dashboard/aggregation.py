@@ -94,6 +94,12 @@ def _monitoring_history_start(start: date, *, include_static: bool) -> str:
     return history_start.isoformat()
 
 
+def battery_flow_row(row: dict[str, Any], full_discharge_kwh: float | None) -> dict[str, Any]:
+    """蓄電池の日別行。満充電から空まで使い切った日だけ、取り出せた量を付ける。"""
+    flow = {"date": row.get("date"), "charge_kwh": row.get("charge_kwh"), "discharge_kwh": row.get("discharge_kwh")}
+    return flow if full_discharge_kwh is None else {**flow, "full_discharge_kwh": full_discharge_kwh}
+
+
 def _build_cost_monthly(cost_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     close_day = _aggregation_close_day()
     by_month: dict[str, dict[str, float]] = {}

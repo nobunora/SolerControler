@@ -22,7 +22,7 @@ from app.dashboard.data import clear_dashboard_cache, load_dashboard_slice
 from app.dashboard.incremental_revisions import IncrementalRevisionClient
 from app.dashboard.revision_reader import RevisionSnapshot
 from app.dashboard.snapshots import (
-    BOOTSTRAP_KIND, HISTORY_KIND, _DAILY_SERIES, _parse_gs_uri,
+    BOOTSTRAP_KIND, HISTORY_KIND, _DAILY_SERIES, _battery_health, _parse_gs_uri,
     _payload_from_slice, _read_dashboard_source_epoch, _upload_artifact,
     _validate_publication_payload, _verified_slice_source, artifact_from_payload, snapshot_gcs_uri, write_dashboard_history_snapshot,
 )
@@ -178,6 +178,7 @@ def publish_date_refresh(client: Any, target_date: str, captured: dict[str, Any]
     # roll back monthly totals after the scheduled job refreshed recent days.
     costs.update({row["date"]: row for row in payloads[BOOTSTRAP_KIND].get("cost_daily", [])})
     payloads[BOOTSTRAP_KIND]["cost_monthly"] = _build_cost_monthly([costs[day] for day in sorted(costs)])
+    payloads[BOOTSTRAP_KIND]["battery_health"] = _battery_health(history, payloads[BOOTSTRAP_KIND])
     identity = captured["identity"]
     saved = client.collection("control_plan_versions").document(identity["control_version_id"]).get(timeout=4, retry=None).to_dict() or {}
     plan = PublishedPlan.from_document(json.loads(saved["payload"]), target_date=identity["target_date"])

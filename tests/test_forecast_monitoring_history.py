@@ -126,7 +126,7 @@ def test_default_context_uses_stored_previous_month_and_seven_days_for_fitting(t
 
     def fit(rows):
         fitted.extend(rows)
-        return EnergyModelCoefficients(10, 10, 0, 0.9, 9, 0.9, 0.5, 0.4, 1.45, -0.0035, -0.005, 0.0003)
+        return EnergyModelCoefficients(10, 10, 0, 0.9, 9, 0.9, 0.5, 0.4, 1.45, -0.0035, -0.005)
 
     monkeypatch.setattr("app.energy_plan.workflow.fit_coefficients_from_rows", fit)
     context = _load_execution_context(EnergyModelConfig.from_env())
@@ -242,7 +242,7 @@ def _build_plan(monkeypatch, tmp_path, rows):
     monkeypatch.setattr(workflow, "load_occupancy_events_from_env", lambda: [])
     monkeypatch.setattr(battery_calibration_state, "load_previous_battery_calibration", lambda **_: {})
     monkeypatch.setattr(workflow, "fit_coefficients_from_rows", lambda _: EnergyModelCoefficients(
-        10., 10., 0., .9, 10., .7, .5, .2, 2., -.01, -.01, .001))
+        10., 10., 0., .9, 10., .7, .5, .2, 2., -.01, -.01))
     daily = ConsumptionForecast(date(2026, 10, 15), .6, 8., "synthetic", 7, [])
     monkeypatch.setattr(workflow, "_build_consumption_forecasts", lambda context: workflow.ConsumptionForecastBundle(
         daily, daily, {"history_selection": context.history_selection}, None))

@@ -61,6 +61,7 @@
       store.latestSchedule = payload.latest_schedule || store.latestSchedule;
       store.dashboardWarnings = payload.dashboard_warnings || [];
       store.pvForecastDiagnostics = payload.pv_forecast_diagnostics || {};
+      store.batteryHealth = payload.battery_health || {};
       mergeReviews(store, payload);
     }
     mergeMeta(store, payload.meta, includeStatic);

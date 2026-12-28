@@ -94,7 +94,6 @@ class EnergyModelConfig:
     consumption_min_training_days: int
     consumption_fallback_window_days: int
     reserve_soc_percent: float
-    cycle_count: float
     battery_temp_c: float | None
     pv_midday_load_fraction: float
     daytime_soc_step_percent: float
@@ -129,7 +128,6 @@ class EnergyModelConfig:
             consumption_min_training_days=historical_settings.min_training_days,
             consumption_fallback_window_days=historical_settings.fallback_window_days,
             reserve_soc_percent=float(os.getenv("NIGHT_RESERVE_SOC_PERCENT", "0")),
-            cycle_count=float(os.getenv("BATTERY_CYCLE_COUNT", "0")),
             battery_temp_c=battery_temp,
             pv_midday_load_fraction=(
                 _to_optional_float(os.getenv("PV_MIDDAY_LOAD_FRACTION", "").strip())

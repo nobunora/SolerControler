@@ -96,7 +96,6 @@ def _coeff() -> EnergyModelCoefficients:
         pv_kwh_per_sunhour=2.0,
         pv_temp_coeff_per_deg=-0.01,
         battery_temp_coeff_per_deg=-0.01,
-        battery_cycle_capacity_fade_per_cycle=0.001,
     )
 
 
@@ -338,29 +337,11 @@ def test_forecast_pv_energy_applies_temperature_coeff() -> None:
     assert forecast_pv_energy_kwh(5.0, 35.0, coeff) == pytest.approx(9.0)
 
 
-def test_effective_capacity_includes_degradation_and_temperature() -> None:
+def test_effective_capacity_never_subtracts_wear_from_the_measured_capacity() -> None:
     coeff = _coeff()
-    # cycle=100, temp=35 => 10*(1-0.1)*(1-0.1) = 8.1
-    assert effective_capacity_kwh(coeff, cycle_count=100.0, battery_temp_c=35.0) == pytest.approx(8.1)
-
-
-@pytest.mark.parametrize("temperature", [0.0, 19.5, 25.0, 35.0])
-def test_effective_capacity_decreases_with_age_at_the_same_temperature(temperature: float) -> None:
-    coeff = _coeff()
-    capacities = [effective_capacity_kwh(coeff, cycle_count=cycles, battery_temp_c=temperature)
-                  for cycles in (0.0, 100.0, 200.0)]
-
-    assert capacities == sorted(capacities, reverse=True)
-    assert capacities[1] == pytest.approx(capacities[0] * 0.9)
-    if temperature < 25.0:
-        assert capacities[0] > coeff.battery_usable_capacity_kwh
-
-
-def test_negative_cycle_count_does_not_increase_capacity() -> None:
-    coeff = _coeff()
-    assert effective_capacity_kwh(coeff, cycle_count=-100.0, battery_temp_c=19.5) == pytest.approx(
-        effective_capacity_kwh(coeff, cycle_count=0.0, battery_temp_c=19.5)
-    )
+    # 25℃基準、35℃では10%低下。容量は実測なので、サイクル数による低下は重ねない。
+    assert effective_capacity_kwh(coeff, battery_temp_c=25.0) == pytest.approx(coeff.battery_usable_capacity_kwh)
+    assert effective_capacity_kwh(coeff, battery_temp_c=35.0) == pytest.approx(coeff.battery_usable_capacity_kwh * 0.9)
 
 
 def test_monthly_day_buy_uses_billing_close_day(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -486,7 +467,6 @@ def test_compute_night_charge_target() -> None:
         morning_pv_ratio=0.2,
         midday_surplus_ratio=0.3,
         reserve_soc_percent=10.0,
-        cycle_count=0.0,
         battery_temp_c=25.0,
     )
     result = compute_night_charge_target(coeff, inp)
@@ -510,7 +490,6 @@ def test_compute_night_charge_target_accepts_hourly_pv_overrides() -> None:
         morning_pv_ratio=0.2,
         midday_surplus_ratio=0.3,
         reserve_soc_percent=10.0,
-        cycle_count=0.0,
         battery_temp_c=25.0,
         predicted_pv_kwh_override=12.0,
         predicted_morning_pv_kwh_override=3.0,
@@ -536,7 +515,6 @@ def test_compute_night_charge_target_uses_daytime_deficit_for_low_pv_days() -> N
         morning_pv_ratio=0.2,
         midday_surplus_ratio=0.3,
         reserve_soc_percent=10.0,
-        cycle_count=0.0,
         battery_temp_c=25.0,
     )
     result = compute_night_charge_target(coeff, inp)
@@ -559,7 +537,6 @@ def test_compute_night_charge_target_includes_remaining_overnight_discharge() ->
         morning_pv_ratio=0.2,
         midday_surplus_ratio=0.3,
         reserve_soc_percent=30.0,
-        cycle_count=0.0,
         battery_temp_c=25.0,
         expected_overnight_discharge_kwh=1.8,
     )

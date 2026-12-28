@@ -228,7 +228,7 @@ def test_weather_outage_completes_pv_soc_cost_and_serialization(monkeypatch, set
              'buy': .1, 'sell': 0., 'soc': 50.}
             for hour in range(24) for minute in (0, 30)] if history_available else []
     context = workflow.EnergyModelContext(config=config, csv_paths=[], rows=rows,
-        coefficients=EnergyModelCoefficients(10., 10., 0., .9, 10., .7, .5, .2, 2., -.01, -.01, .001),
+        coefficients=EnergyModelCoefficients(10., 10., 0., .9, 10., .7, .5, .2, 2., -.01, -.01),
         historical_profile={'morning_pv_ratio': .25, 'midday_surplus_ratio': .375},
         forecast=forecast, target_date='2026-11-18', latest_soc_percent=50., occupancy_events=[])
     daily = ConsumptionForecast(target_date=datetime(2026, 11, 18).date(), morning_load_kwh=2.,

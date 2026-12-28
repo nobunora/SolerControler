@@ -92,15 +92,15 @@
       </article>
 
       <article class="card">
-        <h2>9. 蓄電池容量推定（実績）</h2>
-        <p class="desc">表示期間の実測充放電量と実績気温から、月別の推定容量内訳を表示します。未来予測ではなく、制御には使わない可視化用の推定です。</p>
+        <h2>9. 蓄電池の残り容量（実測）</h2>
+        <p class="desc">満充電から空まで実際に取り出せた電力量の、月ごとの中央値です（20℃相当）。使い始めからの値で、表示期間を変えても変わりません。使い切った日がない月は空けます。</p>
         <div class="battery-life-card">
-          <div class="battery-life-kpis" aria-label="蓄電池容量予測サマリー">
+          <div class="battery-life-kpis" aria-label="蓄電池の残り容量サマリー">
             <div class="battery-life-kpi"><span class="battery-life-label">累計充電</span><span id="lifeTotalCharge" class="battery-life-value">-</span></div>
             <div class="battery-life-kpi"><span class="battery-life-label">累計放電</span><span id="lifeTotalDischarge" class="battery-life-value">-</span></div>
             <div class="battery-life-kpi"><span class="battery-life-label">等価サイクル</span><span id="lifeEquivalentCycles" class="battery-life-value">-</span></div>
-            <div class="battery-life-kpi"><span class="battery-life-label">推定容量</span><span id="lifeEstimatedCapacity" class="battery-life-value">-</span></div>
-            <div class="battery-life-kpi"><span class="battery-life-label">80%到達予測</span><span id="lifeEightyPercentYear" class="battery-life-value">-</span></div>
+            <div class="battery-life-kpi"><span class="battery-life-label">実測の残り容量</span><span id="lifeEstimatedCapacity" class="battery-life-value">-</span></div>
+            <div class="battery-life-kpi"><span class="battery-life-label">80%到達（参考）</span><span id="lifeEightyPercentYear" class="battery-life-value">-</span></div>
             <div class="battery-life-kpi"><span class="battery-life-label">月平均Eqサイクル</span><span id="lifeMonthlyCycles" class="battery-life-value">-</span></div>
           </div>
           <div class="chart-box battery-life-chart"><canvas id="batteryLifeChart"></canvas></div>

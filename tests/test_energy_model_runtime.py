@@ -40,7 +40,6 @@ def _coefficients() -> EnergyModelCoefficients:
         pv_kwh_per_sunhour=2.0,
         pv_temp_coeff_per_deg=-0.01,
         battery_temp_coeff_per_deg=-0.01,
-        battery_cycle_capacity_fade_per_cycle=0.001,
     )
 
 
