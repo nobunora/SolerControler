@@ -19,6 +19,7 @@ from google.cloud import storage
 
 from app.dashboard.aggregation import _build_cost_monthly
 from app.dashboard.data import clear_dashboard_cache, load_dashboard_slice
+from app.dashboard.incremental_revisions import IncrementalRevisionClient
 from app.dashboard.revision_reader import RevisionSnapshot
 from app.dashboard.snapshots import (
     BOOTSTRAP_KIND, HISTORY_KIND, _DAILY_SERIES, _parse_gs_uri,
@@ -102,10 +103,14 @@ def capture_date_refresh(client: Any, target_date: str, *, history_rebuilt: bool
     observed = _read_dashboard_source_epoch(client, history_scope=bool(baseline.get("history_retained_before")),
                                             history_compare_before=baseline.get("history_compare_before"),
                                             revision_snapshot=revision_snapshot)
-    if observed != baseline:
-        raise ValueError("existing bootstrap is stale; reconcile dates explicitly before import")
     old = {key.removeprefix("retained/"): value for key, value in history.items() if key.startswith("retained/")}
     current = {key.removeprefix("compare_retained/"): value for key, value in full.items() if key.startswith("compare_retained/")}
+    if ((observed != baseline or old != current) and isinstance(client, IncrementalRevisionClient)
+            and client.require_full_verification("published_baseline_differs")):
+        # 公開側だけが古い日付の書換えを先に見た場合がある。全件照合の結果で判断し直す。
+        return capture_date_refresh(client, target_date, history_rebuilt=history_rebuilt)
+    if observed != baseline:
+        raise ValueError("existing bootstrap is stale; reconcile dates explicitly before import")
     if old != current:
         if history_rebuilt:
             raise ValueError("history changed again after its rebuild; no repeated rebuild")

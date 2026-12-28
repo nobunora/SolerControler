@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from contextlib import nullcontext
 
+from app.dashboard.revision_full_check import rewriting_old_sources
 from app.operations.dashboard_plan_soc_replay import replay_missing_plan_soc_firestore
 
 
@@ -29,12 +31,13 @@ def main() -> int:
         if project_id
         else firestore.Client(database=database_id)
     )
-    report = replay_missing_plan_soc_firestore(
-        client,
-        start_date=args.start_date,
-        end_date=args.end_date,
-        apply=bool(args.apply),
-    )
+    with rewriting_old_sources(client, "replay_dashboard_plan_soc") if args.apply else nullcontext():
+        report = replay_missing_plan_soc_firestore(
+            client,
+            start_date=args.start_date,
+            end_date=args.end_date,
+            apply=bool(args.apply),
+        )
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     return 0
 

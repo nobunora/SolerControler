@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from app.dashboard.revision_full_check import rewriting_old_sources
 from app.operations import sqlite as sqlite_ops
 from app.operations.firestore import open_firestore
 
@@ -383,7 +384,8 @@ def sync_sqlite_to_firestore(*, sqlite_path: Path | None = None, project_id: str
     sqlite_ops.ensure_schema(conn)
     counts: dict[str, int] = {}
     try:
-        with conn:
+        # 保存済みの古い更新時刻のまま書き戻すため、差分では見つけられない。
+        with conn, rewriting_old_sources(client, "sync_sqlite_to_firestore"):
             for table_name, spec in TABLE_SPECS.items():
                 rows = [dict(r) for r in conn.execute(f"SELECT * FROM {table_name}").fetchall()]
                 batch = client.batch()
