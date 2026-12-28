@@ -89,32 +89,30 @@
       return x.toFixed(2);
     }
 
-    function dualScales(leftValues, rightValues, options = {}) {
-      const leftUnit = options.leftUnit || "";
-      const rightUnit = options.rightUnit || "";
-      const intervals = Math.max(2, Math.round(n(options.intervals, 5)));
-      const fixedBounds = (max) => ({ min: 0, max, stepSize: cleanAxisNumber(max / intervals), intervals });
-      const leftBounds = minMaxBounds(leftValues, { intervals, minZero: options.leftMinZero === true, compact: true });
-      const rightBounds = options.rightMax == null
-        ? minMaxBounds(rightValues, { intervals, compact: true })
-        : fixedBounds(n(options.rightMax));
+    // 片側の縦軸。fixedMax を渡すと0からその値までに固定する。
+    function valueAxis(values, { unit, title, color, minZero = false, fixedMax = null }, intervals) {
+      const bounds = fixedMax === null ? minMaxBounds(values, { intervals, minZero, compact: true })
+        : { min: 0, max: fixedMax, stepSize: cleanAxisNumber(fixedMax / intervals) };
       return {
-        y: {
-          min: leftBounds.min,
-          max: leftBounds.max,
-          ticks: { stepSize: leftBounds.stepSize, callback: (v) => `${cleanAxisNumber(v)}${leftUnit}` },
-          title: { display: !!leftUnit, text: leftUnit.replace(/[()]/g, "") },
-          grid: { color: "#d8e6f2" },
-        },
-        y2: {
-          min: rightBounds.min,
-          max: rightBounds.max,
-          position: "right",
-          ticks: { stepSize: rightBounds.stepSize, callback: (v) => `${cleanAxisNumber(v)}${rightUnit}` },
-          title: { display: !!rightUnit, text: rightUnit.replace(/[()]/g, "") },
-          grid: { drawOnChartArea: false },
-        },
+        min: bounds.min,
+        max: bounds.max,
+        ticks: { stepSize: bounds.stepSize, color, callback: (v) => `${cleanAxisNumber(v)}${unit}` },
+        title: { display: true, text: title, color },
+        border: { color },
       };
+    }
+
+    // 左右の軸を、先頭2系列の値と系列の色に合わせて作り直す。
+    function applyDualAxes(chart, left, right, intervals) {
+      const [leftData, rightData] = chart.data.datasets;
+      chart.options.scales.y = { ...valueAxis(leftData.data, left, intervals), grid: { color: "#d8e6f2" } };
+      chart.options.scales.y2 = { ...valueAxis(rightData.data, right, intervals), position: "right", grid: { drawOnChartArea: false } };
+    }
+
+    // 値の代入が済んだグラフの表示範囲を確かめて1回だけ描く。
+    function drawChart(chart) {
+      ensureVisibleChartRanges(chart);
+      chart.update("none");
     }
 
     function setStatus(msg, color = "#5a6f85") {
@@ -128,7 +126,54 @@
       return typeof value === "number" && Number.isFinite(value) ? value : null;
     }
 
+    // 1本の縦軸に載る値。積み上げ軸では、正負それぞれの合計も含める。
+    function axisValues(chart, axisName, stacked) {
+      const values = [];
+      const stacks = new Map();
+      for (const dataset of chart.data.datasets) {
+        if ((dataset.yAxisID || "y") !== axisName) continue;
+        const stack = dataset.stack || "default";
+        const totals = stacks.get(stack) || [];
+        dataset.data.forEach((point, index) => {
+          const value = displayFinite(point && typeof point === "object" ? point.y : point);
+          if (value === null) return;
+          values.push(value);
+          if (!stacked) return;
+          const total = totals[index] || { positive: 0, negative: 0 };
+          if (value >= 0) total.positive += value;
+          else total.negative += value;
+          totals[index] = total;
+        });
+        stacks.set(stack, totals);
+      }
+      for (const totals of stacks.values()) {
+        for (const total of totals) {
+          if (total) values.push(total.positive, total.negative);
+        }
+      }
+      return values;
+    }
+
+    // 指定済みの範囲から値がはみ出す場合だけ、範囲を含めて広げる。
+    function widenAxis(axis, values) {
+      const minimum = Math.min(...values);
+      const maximum = Math.max(...values);
+      const limits = [axis.min, axis.max].filter(Number.isFinite);
+      if (limits.length === 2 && axis.min <= minimum && axis.max >= maximum) return;
+      const intervals = Number.isInteger(axis.ticks?.count) && axis.ticks.count >= 3 ? axis.ticks.count - 1 : 5;
+      const bounds = minMaxBounds([...values, ...limits], { intervals });
+      axis.min = bounds.min;
+      axis.max = bounds.max;
+      axis.ticks = { ...axis.ticks, count: intervals + 1, stepSize: bounds.stepSize };
+      if (!Number.isFinite(axis.min) || !Number.isFinite(axis.max) || !Number.isFinite(axis.ticks.stepSize)) {
+        axis.min = minimum;
+        axis.max = maximum;
+        axis.ticks.stepSize = maximum / intervals - minimum / intervals;
+      }
+    }
+
     function ensureVisibleChartRanges(chart) {
+      // 欠損をまたぐ線や、実測にない曲線の山を描かない。
       for (const dataset of chart.data.datasets) {
         dataset.spanGaps = false;
         dataset.tension = 0;
@@ -140,47 +185,8 @@
           axis.max = 100;
           continue;
         }
-        const values = [];
-        const stacks = new Map();
-        for (const dataset of chart.data.datasets) {
-          if ((dataset.yAxisID || "y") !== axisName) continue;
-          const stack = dataset.stack || "default";
-          const totals = stacks.get(stack) || [];
-          dataset.data.forEach((point, index) => {
-            const value = displayFinite(point && typeof point === "object" ? point.y : point);
-            if (value === null) return;
-            values.push(value);
-            if (axis.stacked) {
-              const total = totals[index] || { positive: 0, negative: 0 };
-              if (value >= 0) total.positive += value;
-              else total.negative += value;
-              totals[index] = total;
-            }
-          });
-          stacks.set(stack, totals);
-        }
-        if (axis.stacked) {
-          for (const totals of stacks.values()) {
-            for (const total of totals) {
-              if (total) values.push(total.positive, total.negative);
-            }
-          }
-        }
-        if (!values.length) continue;
-        const minimum = Math.min(...values);
-        const maximum = Math.max(...values);
-        if (Number.isFinite(axis.min) && Number.isFinite(axis.max) && axis.min <= minimum && axis.max >= maximum) continue;
-        const intervals = Number.isInteger(axis.ticks?.count) && axis.ticks.count >= 3 ? axis.ticks.count - 1 : 5;
-        const bounds = minMaxBounds([...values, ...(Number.isFinite(axis.min) ? [axis.min] : []),
-          ...(Number.isFinite(axis.max) ? [axis.max] : [])], { intervals });
-        axis.min = bounds.min;
-        axis.max = bounds.max;
-        axis.ticks = { ...axis.ticks, count: intervals + 1, stepSize: bounds.stepSize };
-        if (!Number.isFinite(axis.min) || !Number.isFinite(axis.max) || !Number.isFinite(axis.ticks.stepSize)) {
-          axis.min = minimum;
-          axis.max = maximum;
-          axis.ticks.stepSize = maximum / intervals - minimum / intervals;
-        }
+        const values = axisValues(chart, axisName, axis.stacked);
+        if (values.length) widenAxis(axis, values);
       }
     }
 
@@ -840,7 +846,7 @@
           .some((value) => displayFinite(value) !== null);
     }
 
-    function commonOptions() {
+    function commonOptions({ legend = { labels: { usePointStyle: true } } } = {}) {
       return {
         responsive: true,
         maintainAspectRatio: false,
@@ -848,7 +854,7 @@
         normalized: true,
         interaction: { mode: "index", intersect: false },
         plugins: {
-          legend: { labels: { usePointStyle: true } },
+          legend,
           tooltip: {
             callbacks: {
               label: (ctx) => {
@@ -866,27 +872,37 @@
       };
     }
 
-    function buildCharts() {
-      charts.hourlyForecast = new Chart(document.getElementById("hourlyForecastChart"), {
+    // 時間別グラフの系列の並び。凡例と描画の両方がこの番号で系列を指す。
+    const HOURLY = {
+      forecastPv: 0, forecastCharge: 1, forecastLoad: 2, gridCharge: 3, plannedSoc: 4, actualSoc: 5,
+      retainedSoc: 6, retainedGridCharge: 7, actualPv: 8, actualLoad: 9, planConnector: 10,
+    };
+
+    function hourlyForecastConfig() {
+      const noPoints = { pointRadius: 0, pointHoverRadius: 0 };
+      const forecast = { ...noPoints, borderDash: [2, 4] };
+      const actual = { ...noPoints, borderDash: [] };
+      const soc = { yAxisID: "y2", borderColor: "#9a7a00" };
+      return {
         type: "line",
         data: {
           labels: [],
           datasets: [
-            { label: "予想発電量(kWh/h)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", pointRadius: 0, pointHoverRadius: 0 },
-            { label: "PV余剰充電予測(kWh/h)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f", pointRadius: 0, pointHoverRadius: 0 },
-            { label: "家の消費予測(kWh/h)", data: [], borderColor: "#e6504f", backgroundColor: "#e6504f", pointRadius: 0, pointHoverRadius: 0 },
-            { type: "line", label: "夜間系統充電予測(kWh/h)", data: [], borderColor: "#6f7782", backgroundColor: "#6f778288", borderWidth: 1, pointRadius: 0, pointHoverRadius: 0 },
-            { label: "予想SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", backgroundColor: "#9a7a00", pointRadius: 0, pointHoverRadius: 0, borderWidth: 2.5 },
-            { label: "実績SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", backgroundColor: "#9a7a00", pointRadius: 3, borderWidth: 2 },
-            { label: "保存済み夜間予測SOC(%)", data: [], yAxisID: "y2", borderColor: "#9a7a00", borderDash: [2, 4], pointRadius: 0, pointHoverRadius: 0 },
-            { label: "保存済み夜間系統充電予測(kWh/h)", data: [], borderColor: "#6f7782", borderDash: [2, 4], pointRadius: 0, pointHoverRadius: 0 },
-            { label: "発電実績(kWh/h)", data: [], borderColor: "#147efb", borderDash: [], pointRadius: 0, pointHoverRadius: 0 },
-            { label: "家の消費実績(kWh/h)", data: [], borderColor: "#e6504f", borderDash: [], pointRadius: 0, pointHoverRadius: 0 },
-            { label: "6→7時の予測接続（別計画）", data: [], yAxisID: "y2", borderColor: "#9a7a00", borderDash: [2, 4], pointRadius: 0, pointHoverRadius: 0, borderWidth: 2.5 },
+            { label: "予想発電量(kWh/h)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", ...forecast },
+            { label: "PV余剰充電予測(kWh/h)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f", ...forecast },
+            { label: "家の消費予測(kWh/h)", data: [], borderColor: "#e6504f", backgroundColor: "#e6504f", ...forecast },
+            { type: "line", label: "夜間系統充電予測(kWh/h)", data: [], borderColor: "#6f7782", backgroundColor: "#6f778288", borderWidth: 1, ...forecast },
+            { label: "予想SOC(%)", data: [], ...soc, backgroundColor: "#9a7a00", borderWidth: 2.5, ...forecast },
+            { label: "実績SOC(%)", data: [], ...soc, backgroundColor: "#9a7a00", borderWidth: 2, pointRadius: 3 },
+            { label: "保存済み夜間予測SOC(%)", data: [], ...soc, ...forecast },
+            { label: "保存済み夜間系統充電予測(kWh/h)", data: [], borderColor: "#6f7782", ...forecast },
+            { label: "発電実績(kWh/h)", data: [], borderColor: "#147efb", ...actual },
+            { label: "家の消費実績(kWh/h)", data: [], borderColor: "#e6504f", ...actual },
+            { label: "6→7時の予測接続（別計画）", data: [], ...soc, borderWidth: 2.5, ...forecast },
           ],
         },
         options: {
-          ...commonOptions(),
+          ...commonOptions({ legend: hourlyLegend() }),
           // Adjacent intervals share an x boundary; their indices are not unique.
           normalized: false,
           scales: {
@@ -902,22 +918,25 @@
             },
           },
         },
-      });
-      charts.hourlyForecast.data.datasets.slice(0, 5).forEach((dataset) => { dataset.borderDash = [2, 4]; });
-      const hourlyLegendGroups = [
-        { text: "発電 予測(kWh/h)", indices: [0] },
-        { text: "発電 実績(kWh/h)", indices: [8] },
-        { text: "家の消費 予測(kWh/h)", indices: [2] },
-        { text: "家の消費 実績(kWh/h)", indices: [9] },
-        { text: "SOC 計画(%)", indices: [4, 6, 10] },
-        { text: "SOC 実績(%)", indices: [5] },
-        { text: "PV余剰充電予測(kWh/h)", indices: [1] },
-        { text: "夜間系統充電予測(kWh/h)", indices: [3, 7] },
+      };
+    }
+
+    // 同じ量を表す複数の系列を1つの凡例にまとめ、一緒に表示・非表示を切り替える。
+    function hourlyLegend() {
+      const groups = [
+        { text: "発電 予測(kWh/h)", indices: [HOURLY.forecastPv] },
+        { text: "発電 実績(kWh/h)", indices: [HOURLY.actualPv] },
+        { text: "家の消費 予測(kWh/h)", indices: [HOURLY.forecastLoad] },
+        { text: "家の消費 実績(kWh/h)", indices: [HOURLY.actualLoad] },
+        { text: "SOC 計画(%)", indices: [HOURLY.plannedSoc, HOURLY.retainedSoc, HOURLY.planConnector] },
+        { text: "SOC 実績(%)", indices: [HOURLY.actualSoc] },
+        { text: "PV余剰充電予測(kWh/h)", indices: [HOURLY.forecastCharge] },
+        { text: "夜間系統充電予測(kWh/h)", indices: [HOURLY.gridCharge, HOURLY.retainedGridCharge] },
       ];
-      charts.hourlyForecast.options.plugins.legend = {
+      return {
         labels: {
           usePointStyle: false, boxWidth: 28, boxHeight: 2,
-          generateLabels: (chart) => hourlyLegendGroups.map((group) => {
+          generateLabels: (chart) => groups.map((group) => {
             const dataset = chart.data.datasets[group.indices[0]];
             return { text: group.text, datasetIndex: group.indices[0], datasetIndices: group.indices,
               strokeStyle: dataset.borderColor, fillStyle: "transparent", lineWidth: 2,
@@ -930,8 +949,11 @@
           legend.chart.update();
         },
       };
+    }
 
-      charts.pv = new Chart(document.getElementById("pvChart"), {
+    // 発電量と消費量は同じ見た目で、予測・実績・差分を並べる。
+    function forecastActualConfig() {
+      return {
         data: {
           labels: [],
           datasets: [
@@ -944,51 +966,39 @@
           ...commonOptions(),
           scales: { y: { min: -1, max: 1, title: { display: true, text: "kWh" }, grid: { color: "#d8e6f2" } } },
         },
-      });
+      };
+    }
 
-      charts.load = new Chart(document.getElementById("loadChart"), {
-        data: {
-          labels: [],
-          datasets: [
-            { type: "line", label: "予測(kWh)", data: [], borderColor: "#147efb", backgroundColor: "#147efb", borderDash: [2, 4] },
-            { type: "line", label: "実績(kWh)", data: [], borderColor: "#14b86f", backgroundColor: "#14b86f" },
-            { type: "bar", label: "差分(kWh)", data: [], backgroundColor: "#ef8e1d66", borderColor: "#ef8e1d" },
-          ],
-        },
-        options: {
-          ...commonOptions(),
-          scales: { y: { min: -1, max: 1, title: { display: true, text: "kWh" }, grid: { color: "#d8e6f2" } } },
-        },
-      });
+    // 値が入る前の左右2軸。描画時に applyDualAxes が作り直す。
+    function emptyDualAxes() {
+      return { y: { min: 0, max: 1 }, y2: { min: 0, max: 1, position: "right", grid: { drawOnChartArea: false } } };
+    }
 
-      charts.dailyKwh = new Chart(document.getElementById("dailyKwhChart"), {
+    // 左軸に期間ごとの棒、右軸に累計の折れ線。
+    function periodAndTotalConfig(quantity, barColor, lineColor) {
+      return {
         type: "bar",
         data: { labels: [], datasets: [
-          { type: "bar", label: "日次 自家消費(kWh)", data: [], yAxisID: "y", backgroundColor: "#147efb66", borderColor: "#147efb", borderWidth: 1.2 },
-          { type: "line", label: "累計 自家消費(kWh)", data: [], yAxisID: "y2", borderColor: "#14b86f", backgroundColor: "#14b86f" },
+          { type: "bar", label: `日次 ${quantity}`, data: [], yAxisID: "y", backgroundColor: `${barColor}66`, borderColor: barColor, borderWidth: 1.2 },
+          { type: "line", label: `累計 ${quantity}`, data: [], yAxisID: "y2", borderColor: lineColor, backgroundColor: lineColor },
         ]},
-        options: { ...commonOptions(), scales: { y: { min: 0, max: 1 }, y2: { min: 0, max: 1, position: "right", grid: { drawOnChartArea: false } } } },
-      });
+        options: { ...commonOptions(), scales: emptyDualAxes() },
+      };
+    }
 
-      charts.dailyYen = new Chart(document.getElementById("dailyYenChart"), {
-        type: "bar",
-        data: { labels: [], datasets: [
-          { type: "bar", label: "日次 節約額(円)", data: [], yAxisID: "y", backgroundColor: "#ef8e1d66", borderColor: "#ef8e1d", borderWidth: 1.2 },
-          { type: "line", label: "累計 節約額(円)", data: [], yAxisID: "y2", borderColor: "#e6504f", backgroundColor: "#e6504f" },
-        ]},
-        options: { ...commonOptions(), scales: { y: { min: 0, max: 1 }, y2: { min: 0, max: 1, position: "right", grid: { drawOnChartArea: false } } } },
-      });
-
-      charts.monthly = new Chart(document.getElementById("monthlyCostChart"), {
+    function monthlyConfig() {
+      return {
         type: "line",
         data: { labels: [], datasets: [
           { label: "月間 自家消費(kWh)", data: [], borderColor: "#147efb", yAxisID: "y" },
           { label: "月間 節約額(円)", data: [], borderColor: "#ef8e1d", yAxisID: "y2" },
         ]},
-        options: { ...commonOptions(), scales: { y: { min: 0, max: 1 }, y2: { min: 0, max: 1, position: "right", grid: { drawOnChartArea: false } } } },
-      });
+        options: { ...commonOptions(), scales: emptyDualAxes() },
+      };
+    }
 
-      charts.battery = new Chart(document.getElementById("batteryChart"), {
+    function batteryConfig() {
+      return {
         type: "line",
         data: { labels: [], datasets: [
           { label: "夜間充電計画(kWh/日)", data: [], yAxisID: "y", borderColor: "#ef8e1d", backgroundColor: "#ef8e1d" },
@@ -1001,9 +1011,11 @@
             y2: { min: 0, max: 100, position: "right", title: { display: true, text: "SOC(%)" }, grid: { drawOnChartArea: false } },
           },
         },
-      });
+      };
+    }
 
-      charts.batteryLife = new Chart(document.getElementById("batteryLifeChart"), {
+    function batteryLifeConfig() {
+      return {
         type: "bar",
         data: { labels: [], datasets: [
           { label: "現在推定容量(kWh)", data: [], backgroundColor: "#147efb99", borderColor: "#147efb", borderWidth: 1, stack: "capacity" },
@@ -1012,21 +1024,25 @@
           { label: "温度容量補正(kWh)", data: [], backgroundColor: "#ffe08a99", borderColor: "#d8a900", borderWidth: 1, stack: "capacity" },
         ]},
         options: {
-          ...commonOptions(),
-          plugins: {
-            ...commonOptions().plugins,
-            legend: { labels: { usePointStyle: true, boxWidth: 8, font: { size: 11 } } },
-          },
+          ...commonOptions({ legend: { labels: { usePointStyle: true, boxWidth: 8, font: { size: 11 } } } }),
           scales: {
             y: { min: 0, max: 1, stacked: true, title: { display: true, text: "初期容量内訳(kWh)", color: "#147efb" }, ticks: { color: "#147efb" }, border: { color: "#147efb" }, grid: { color: "#d8e6f2" } },
             x: { stacked: true },
           },
         },
-      });
+      };
     }
 
-    function rowByDate(map, day) {
-      return map.get(day) || null;
+    function buildCharts() {
+      const create = (id, config) => new Chart(document.getElementById(id), config);
+      charts.hourlyForecast = create("hourlyForecastChart", hourlyForecastConfig());
+      charts.pv = create("pvChart", forecastActualConfig());
+      charts.load = create("loadChart", forecastActualConfig());
+      charts.dailyKwh = create("dailyKwhChart", periodAndTotalConfig("自家消費(kWh)", "#147efb", "#14b86f"));
+      charts.dailyYen = create("dailyYenChart", periodAndTotalConfig("節約額(円)", "#ef8e1d", "#e6504f"));
+      charts.monthly = create("monthlyCostChart", monthlyConfig());
+      charts.battery = create("batteryChart", batteryConfig());
+      charts.batteryLife = create("batteryLifeChart", batteryLifeConfig());
     }
 
     function valueOrNull(value) {
@@ -1035,48 +1051,32 @@
       return Number.isFinite(x) ? x : null;
     }
 
+    function bucketValues(bucket, map, key) {
+      return bucket.dates.map((day) => valueOrNull(map.get(day)?.[key])).filter((value) => value !== null);
+    }
+
     function sumBucket(bucket, map, key) {
-      let total = 0;
-      let seen = false;
-      for (const day of bucket.dates) {
-        const value = valueOrNull(rowByDate(map, day)?.[key]);
-        if (value === null) continue;
-        total += value;
-        seen = true;
-      }
-      return seen ? total : null;
+      const values = bucketValues(bucket, map, key);
+      return values.length ? values.reduce((total, value) => total + value, 0) : null;
     }
 
     function averageBucket(bucket, map, key) {
-      let total = 0;
-      let count = 0;
-      for (const day of bucket.dates) {
-        const value = valueOrNull(rowByDate(map, day)?.[key]);
-        if (value === null) continue;
-        total += value;
-        count += 1;
-      }
-      return count ? total / count : null;
+      const values = bucketValues(bucket, map, key);
+      return values.length ? values.reduce((total, value) => total + value, 0) / values.length : null;
     }
 
-    function buildBucketCumulativeSeries(buckets, valueByDay) {
-      if (!store.dates.length || !buckets.length) {
-        return buckets.map(() => 0);
-      }
-      const firstDate = buckets[0].start;
+    // 表示期間より前の取得済みの日も含めた累計。
+    function buildBucketCumulativeSeries(buckets, map, key) {
+      const amount = (day) => n(map.get(day)?.[key]);
       let running = 0;
-      for (const d of store.dates) {
-        if (d >= firstDate) break;
-        running += n(valueByDay.get(d));
+      for (const day of store.dates) {
+        if (day >= buckets[0].start) break;
+        running += amount(day);
       }
-      const out = [];
-      for (const bucket of buckets) {
-        for (const d of bucket.dates) {
-          running += n(valueByDay.get(d));
-        }
-        out.push(running);
-      }
-      return out;
+      return buckets.map((bucket) => {
+        for (const day of bucket.dates) running += amount(day);
+        return running;
+      });
     }
 
     function diffOrNull(actual, forecast) {
@@ -1084,25 +1084,22 @@
       return n(actual) - n(forecast);
     }
 
-    function updateForecastActualChart(chart, labels, forecast, actual, diff, unit) {
-      chart.data.labels = labels;
-      chart.data.datasets[0].data = forecast;
-      chart.data.datasets[1].data = actual;
-      chart.data.datasets[2].data = diff;
-      const values = [...forecast, ...actual, ...diff].filter((v) => v != null);
-      const bounds = minMaxBounds([...values, 0], { compact: true });
-      chart.options.scales.y.min = bounds.min;
-      chart.options.scales.y.max = bounds.max;
-      chart.options.scales.y.grid = {
-        color: (ctx) => (ctx.tick && ctx.tick.value === 0 ? "#6d7f91" : "#d8e6f2"),
-        lineWidth: (ctx) => (ctx.tick && ctx.tick.value === 0 ? 2.6 : 1),
-      };
-      chart.options.scales.y.ticks = {
-        stepSize: bounds.stepSize,
-        callback: (v) => `${cleanAxisNumber(v)}${unit}`,
-      };
-      ensureVisibleChartRanges(chart);
-      chart.update("none");
+    // 予測・実績・差分のグラフ。0の横線だけ太くし、差分の正負を見分けやすくする。
+    function renderForecastActual(chart, buckets, forecastKey, actualKey) {
+      const forecast = buckets.map((bucket) => sumBucket(bucket, store.energy, forecastKey));
+      const actual = buckets.map((bucket) => sumBucket(bucket, store.energy, actualKey));
+      const diff = actual.map((value, index) => diffOrNull(value, forecast[index]));
+      chart.data.labels = buckets.map((bucket) => bucket.label);
+      [forecast, actual, diff].forEach((data, index) => { chart.data.datasets[index].data = data; });
+      const bounds = minMaxBounds([...forecast, ...actual, ...diff, 0], { compact: true });
+      const isZeroLine = (ctx) => ctx.tick && ctx.tick.value === 0;
+      Object.assign(chart.options.scales.y, {
+        min: bounds.min,
+        max: bounds.max,
+        grid: { color: (ctx) => (isZeroLine(ctx) ? "#6d7f91" : "#d8e6f2"), lineWidth: (ctx) => (isZeroLine(ctx) ? 2.6 : 1) },
+        ticks: { stepSize: bounds.stepSize, callback: (v) => `${cleanAxisNumber(v)}kWh` },
+      });
+      drawChart(chart);
     }
 
     function hourlyForecastDate() {
@@ -1434,257 +1431,169 @@
       return Math.max(1, months);
     }
 
-    function renderBatteryLifeProjection(buckets) {
-      const chart = charts.batteryLife;
-      if (!chart || !buckets.length) return;
-      const range = currentPeriodRange();
-      const dates = selectedWindowDates();
-      let totalCharge = 0;
-      let totalDischarge = 0;
+    // 月別の推定容量内訳。放電量から求めた劣化、月数に比例する劣化、平均気温による補正に分ける。
+    function batteryCapacityByMonth(dates, { baseCapacity, cycleFadePerCycle, monthlyCalendarLoss, tempCoeffPerDeg }) {
+      const daysByMonth = new Map();
       for (const day of dates) {
-        const row = store.batteryFlow.get(day);
-        totalCharge += n(row && row.charge_kwh);
-        totalDischarge += n(row && row.discharge_kwh);
+        const month = day.slice(0, 7);
+        if (!daysByMonth.has(month)) daysByMonth.set(month, []);
+        daysByMonth.get(month).push(day);
       }
-
-      const baseCapacity = Math.max(0.1, modelParam("battery_usable_capacity_kwh", 9.0));
-      const cycleFadePerCycle = Math.max(0.00001, modelParam("battery_cycle_capacity_fade_per_cycle", 0.0003));
-      const tempCoeffPerDeg = modelParam("battery_temp_coeff_per_deg", -0.005);
-      const equivalentCycles = totalDischarge / baseCapacity;
-      const currentCycleLoss = Math.min(baseCapacity * 0.8, baseCapacity * cycleFadePerCycle * equivalentCycles);
-      const currentCapacity = Math.max(baseCapacity * 0.2, baseCapacity - currentCycleLoss);
-      const currentSoh = currentCapacity / baseCapacity * 100;
-      const months = range ? monthSpan(range.start, range.end) : 1;
-      const monthlyEqCycles = equivalentCycles / months;
-      const monthlyCycleLoss = baseCapacity * cycleFadePerCycle * monthlyEqCycles;
-      const calendarLoss = baseCapacity * 0.00025;
-
-      const monthKeys = Array.from(new Set(dates.map((day) => day.slice(0, 7)))).sort();
-      const labels = [];
-      const capacities = [];
-      const cycleLosses = [];
-      const tempLosses = [];
-      const calendarLosses = [];
-      let cumulativeDischarge = 0;
-      let monthIndex = 0;
-      for (const monthKey of monthKeys) {
-        monthIndex += 1;
-        let monthDischarge = 0;
-        let tempSum = 0;
-        let tempCount = 0;
-        for (const day of dates) {
-          if (!day.startsWith(monthKey)) continue;
-          const flow = store.batteryFlow.get(day);
-          monthDischarge += n(flow && flow.discharge_kwh);
-          const pv = store.pvDaily.get(day);
-          const actualTemp = valueOrNull(pv && pv.actual_temp_c);
-          if (actualTemp !== null) {
-            tempSum += actualTemp;
-            tempCount += 1;
-          }
-        }
-        cumulativeDischarge += monthDischarge;
-        const cumulativeCycles = cumulativeDischarge / baseCapacity;
-        const cumulativeCycleLoss = Math.min(baseCapacity * 0.8, baseCapacity * cycleFadePerCycle * cumulativeCycles);
-        const cumulativeCalendarLoss = Math.min(baseCapacity * 0.8 - cumulativeCycleLoss, calendarLoss * monthIndex);
-        const agedCapacity = Math.max(baseCapacity * 0.2, baseCapacity - cumulativeCycleLoss - cumulativeCalendarLoss);
-        const avgTemp = tempCount ? tempSum / tempCount : null;
-        const tempFactor = avgTemp === null ? 1.0 : Math.max(0.7, 1 + tempCoeffPerDeg * (avgTemp - 25));
+      let totalDischarge = 0;
+      return Array.from(daysByMonth, ([month, days], index) => {
+        totalDischarge += days.reduce((total, day) => total + n(store.batteryFlow.get(day)?.discharge_kwh), 0);
+        const cycleLoss = Math.min(baseCapacity * 0.8, baseCapacity * cycleFadePerCycle * (totalDischarge / baseCapacity));
+        const calendarLoss = Math.min(baseCapacity * 0.8 - cycleLoss, monthlyCalendarLoss * (index + 1));
+        const agedCapacity = Math.max(baseCapacity * 0.2, baseCapacity - cycleLoss - calendarLoss);
+        const temperatures = days.map((day) => valueOrNull(store.pvDaily.get(day)?.actual_temp_c)).filter((value) => value !== null);
+        const tempFactor = temperatures.length
+          ? Math.max(0.7, 1 + tempCoeffPerDeg * (temperatures.reduce((total, value) => total + value, 0) / temperatures.length - 25)) : 1;
         const tempLoss = Math.max(0, agedCapacity * (1 - tempFactor));
-        const projectedCapacity = Math.max(0, baseCapacity - cumulativeCycleLoss - cumulativeCalendarLoss - tempLoss);
-        labels.push(monthKey);
-        capacities.push(Number(projectedCapacity.toFixed(3)));
-        cycleLosses.push(Number(cumulativeCycleLoss.toFixed(4)));
-        tempLosses.push(Number(tempLoss.toFixed(4)));
-        calendarLosses.push(Number(cumulativeCalendarLoss.toFixed(4)));
-      }
+        return {
+          month, cycleLoss, calendarLoss, tempLoss,
+          capacity: Math.max(0, baseCapacity - cycleLoss - calendarLoss - tempLoss),
+          observed: days.some((day) => displayFinite(store.batteryFlow.get(day)?.discharge_kwh) !== null),
+        };
+      });
+    }
 
-      const lossPerMonth = monthlyCycleLoss + calendarLoss;
-      const monthsTo80 = lossPerMonth > 0 ? Math.max(0, (currentCapacity - baseCapacity * 0.8) / lossPerMonth) : null;
-      const latest = latestAvailableDate();
-      const latestParts = isoParts(latest || todayIsoJst());
-      const baseDate = latestParts
-        ? new Date(Date.UTC(latestParts.year, latestParts.month - 1, 1))
-        : new Date();
-      const year80 = monthsTo80 == null
-        ? "-"
-        : String(new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() + Math.ceil(monthsTo80), 1)).getUTCFullYear());
+    // 今の減り方が続くとして、容量が初期の80%になる年。
+    function yearAtEightyPercent(remainingKwh, lossPerMonth) {
+      const latest = isoParts(latestAvailableDate()) || isoParts(todayIsoJst());
+      const monthsTo80 = Math.max(0, remainingKwh / lossPerMonth);
+      return new Date(Date.UTC(latest.year, latest.month - 1 + Math.ceil(monthsTo80), 1)).getUTCFullYear();
+    }
 
-      setLifeText("lifeEquivalentCycles", equivalentCycles.toFixed(1), "回");
-      setLifeText("lifeEstimatedCapacity", `${currentCapacity.toFixed(2)} kWh / ${currentSoh.toFixed(1)}`, "%");
-      setLifeText("lifeEightyPercentYear", year80 === "-" ? "-" : `${year80}年`, "ごろ");
-      setLifeText("lifeMonthlyCycles", monthlyEqCycles.toFixed(1), "回/月");
-
-      const chargeDays = dates.filter((day) => displayFinite(store.batteryFlow.get(day)?.charge_kwh) !== null).length;
-      const dischargeDays = dates.filter((day) => displayFinite(store.batteryFlow.get(day)?.discharge_kwh) !== null).length;
-      setLifeText("lifeTotalCharge", chargeDays ? totalCharge.toFixed(1) : "-", `kWh（取得済み${chargeDays}/${dates.length}日）`);
-      setLifeText("lifeTotalDischarge", dischargeDays ? totalDischarge.toFixed(1) : "-", `kWh（取得済み${dischargeDays}/${dates.length}日）`);
-      if (!dischargeDays) {
+    function renderBatteryLifeSummary(dates, { baseCapacity, cycleFadePerCycle, monthlyCalendarLoss }) {
+      const total = (key) => dates.reduce((sum, day) => sum + n(store.batteryFlow.get(day)?.[key]), 0);
+      const observedDays = (key) => dates.filter((day) => displayFinite(store.batteryFlow.get(day)?.[key]) !== null).length;
+      const showTotal = (id, key) => {
+        const days = observedDays(key);
+        setLifeText(id, days ? total(key).toFixed(1) : "-", `kWh（取得済み${days}/${dates.length}日）`);
+        return days;
+      };
+      showTotal("lifeTotalCharge", "charge_kwh");
+      if (!showTotal("lifeTotalDischarge", "discharge_kwh")) {
         for (const id of ["lifeEquivalentCycles", "lifeEstimatedCapacity", "lifeEightyPercentYear", "lifeMonthlyCycles"]) setLifeText(id, "未確認");
+        return;
       }
-      const monthObserved = monthKeys.map((month) => dates.some((day) => day.startsWith(month)
-        && displayFinite(store.batteryFlow.get(day)?.discharge_kwh) !== null));
+      const equivalentCycles = total("discharge_kwh") / baseCapacity;
+      const cycleLoss = Math.min(baseCapacity * 0.8, baseCapacity * cycleFadePerCycle * equivalentCycles);
+      const capacity = Math.max(baseCapacity * 0.2, baseCapacity - cycleLoss);
+      const monthlyCycles = equivalentCycles / monthSpan(dates[0], dates[dates.length - 1]);
+      const lossPerMonth = baseCapacity * cycleFadePerCycle * monthlyCycles + monthlyCalendarLoss;
+      setLifeText("lifeEquivalentCycles", equivalentCycles.toFixed(1), "回");
+      setLifeText("lifeEstimatedCapacity", `${capacity.toFixed(2)} kWh / ${(capacity / baseCapacity * 100).toFixed(1)}`, "%");
+      setLifeText("lifeEightyPercentYear", `${yearAtEightyPercent(capacity - baseCapacity * 0.8, lossPerMonth)}年`, "ごろ");
+      setLifeText("lifeMonthlyCycles", monthlyCycles.toFixed(1), "回/月");
+    }
 
-      chart.data.labels = labels;
-      chart.data.datasets[0].data = capacities.map((value, index) => monthObserved[index] ? value : null);
-      chart.data.datasets[1].data = cycleLosses.map((value, index) => monthObserved[index] ? value : null);
-      chart.data.datasets[2].data = calendarLosses.map((value, index) => monthObserved[index] ? value : null);
-      chart.data.datasets[3].data = tempLosses.map((value, index) => monthObserved[index] ? value : null);
-      chart.options.scales.y.min = 0;
-      chart.options.scales.y.max = Math.ceil(baseCapacity * 10) / 10;
-      chart.options.scales.y.ticks = { color: "#147efb", callback: (v) => `${Number(v).toFixed(1)}` };
-      ensureVisibleChartRanges(chart);
-      chart.update("none");
+    function renderBatteryLifeProjection() {
+      const chart = charts.batteryLife;
+      const dates = selectedWindowDates();
+      const baseCapacity = Math.max(0.1, modelParam("battery_usable_capacity_kwh", 9.0));
+      const wear = {
+        baseCapacity,
+        cycleFadePerCycle: Math.max(0.00001, modelParam("battery_cycle_capacity_fade_per_cycle", 0.0003)),
+        monthlyCalendarLoss: baseCapacity * 0.00025,
+        tempCoeffPerDeg: modelParam("battery_temp_coeff_per_deg", -0.005),
+      };
+      renderBatteryLifeSummary(dates, wear);
+
+      const months = batteryCapacityByMonth(dates, wear);
+      // 放電量を取得できていない月は、劣化なしと読めないように空ける。
+      const series = (key, digits) => months.map((item) => item.observed ? Number(item[key].toFixed(digits)) : null);
+      chart.data.labels = months.map((item) => item.month);
+      chart.data.datasets[0].data = series("capacity", 3);
+      chart.data.datasets[1].data = series("cycleLoss", 4);
+      chart.data.datasets[2].data = series("calendarLoss", 4);
+      chart.data.datasets[3].data = series("tempLoss", 4);
+      Object.assign(chart.options.scales.y, {
+        min: 0,
+        max: Math.ceil(baseCapacity * 10) / 10,
+        ticks: { color: "#147efb", callback: (v) => `${Number(v).toFixed(1)}` },
+      });
+      drawChart(chart);
+    }
+
+    // 予測が24区間そろわない日・区間数が不明な日を、tooltip用の短い文にする。
+    function forecastCoverageNote(bucket) {
+      const counts = bucket.dates.map((day) => store.energy.get(day)?.forecast_available_hour_count);
+      const partial = counts.filter((count) => Number.isInteger(count) && count >= 0 && count < 24);
+      const unknown = counts.filter((count) => !Number.isInteger(count) || count < 0 || count > 24).length;
+      return [
+        partial.length ? `予測部分値 ${partial.join(",")}/24区間` : "",
+        unknown ? `予測区間数不明 ${unknown}日` : "",
+      ].filter(Boolean).join(" / ");
+    }
+
+    function setText(id, text) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    }
+
+    // 期間ごとの棒と取得済み累計の折れ線。値がない期間は累計も描かない。
+    function renderPeriodAndTotal(chart, buckets, key, { quantity, unit, periodName, barColor, lineColor }) {
+      const amounts = buckets.map((bucket) => sumBucket(bucket, store.cost, key));
+      const totals = buildBucketCumulativeSeries(buckets, store.cost, key);
+      const [bar, line] = chart.data.datasets;
+      chart.data.labels = buckets.map((bucket) => bucket.label);
+      bar.label = `${periodName} ${quantity}`;
+      bar.data = amounts;
+      line.label = `取得済み累計 ${quantity}`;
+      line.data = totals.map((value, index) => amounts[index] === null ? null : value);
+      applyDualAxes(chart,
+        { unit, title: `${periodName} ${unit}`, color: barColor, minZero: true },
+        { unit, title: `累計 ${unit}`, color: lineColor }, 6);
+      drawChart(chart);
+    }
+
+    function renderBatteryPlan(buckets, isWeekly) {
+      const chart = charts.battery;
+      const perUnit = isWeekly ? "週" : "日";
+      const endSoc = buckets.map((bucket) => averageBucket(bucket, store.battery, "pv_charge_end_soc_percent"));
+      setText("batteryTitle", `8. 蓄電池計画値と実績（${isWeekly ? "週次" : "日次"}）`);
+      setText("batteryDesc", `左軸はkWh/${perUnit}、右軸はSOC(%)。太陽光充電終了時SOCは、その日にPV発電中の充電が最後に発生した時点のSOCです。`);
+      const [night, soc] = chart.data.datasets;
+      chart.data.labels = buckets.map((bucket) => bucket.label);
+      night.label = `夜間充電計画(kWh/${perUnit})`;
+      night.data = buckets.map((bucket) => sumBucket(bucket, store.battery, "night_charge_kwh"));
+      soc.label = isWeekly ? "平均太陽光充電終了時SOC(%)" : "太陽光充電終了時SOC(%)";
+      soc.data = endSoc;
+      soc.hidden = endSoc.every((value) => value === null);
+      applyDualAxes(chart,
+        { unit: "kWh", title: "kWh", color: "#ef8e1d" },
+        { unit: "%", title: "SOC(%)", color: "#147efb", fixedMax: 100 }, 5);
+      drawChart(chart);
     }
 
     function renderWindow() {
       const buckets = selectedWindowBuckets();
-      const labels = buckets.map((bucket) => bucket.label);
       if (!buckets.length) {
         setStatus("データがまだありません。23時ジョブ実行後に表示されます。", "#e6504f");
         return;
       }
       const isWeekly = periodState.mode === "year";
-      const bucketLabel = isWeekly ? "週次" : "日次";
+      const periodName = isWeekly ? "週次" : "日次";
       const perUnit = isWeekly ? "週" : "日";
-      const pvForecast = buckets.map((bucket) => sumBucket(bucket, store.energy, "forecast_pv_kwh"));
-      const pvActual = buckets.map((bucket) => sumBucket(bucket, store.energy, "actual_pv_kwh"));
-      const pvDiff = labels.map((_d, i) => diffOrNull(pvActual[i], pvForecast[i]));
-      const coverageNotes = buckets.map((bucket) => {
-        const counts = bucket.dates.map((day) => store.energy.get(day)?.forecast_available_hour_count);
-        const partial = counts.filter((count) => Number.isInteger(count) && count >= 0 && count < 24);
-        const unknown = counts.filter((count) => !Number.isInteger(count) || count < 0 || count > 24).length;
-        return `${partial.length ? `予測部分値 ${partial.join(",")}/24区間` : ""}${unknown ? `${partial.length ? " / " : ""}予測区間数不明 ${unknown}日` : ""}`;
-      });
+
+      const coverageNotes = buckets.map(forecastCoverageNote);
       charts.pv.forecastCoverage = coverageNotes;
       charts.load.forecastCoverage = coverageNotes;
-      updateForecastActualChart(charts.pv, labels, pvForecast, pvActual, pvDiff, "kWh");
+      renderForecastActual(charts.pv, buckets, "forecast_pv_kwh", "actual_pv_kwh");
+      renderForecastActual(charts.load, buckets, "forecast_load_kwh", "actual_load_kwh");
 
-      const loadForecast = buckets.map((bucket) => sumBucket(bucket, store.energy, "forecast_load_kwh"));
-      const loadActual = buckets.map((bucket) => sumBucket(bucket, store.energy, "actual_load_kwh"));
-      const loadDiff = labels.map((_d, i) => diffOrNull(loadActual[i], loadForecast[i]));
-      updateForecastActualChart(
-        charts.load,
-        labels,
-        loadForecast,
-        loadActual,
-        loadDiff,
-        "kWh",
-      );
+      setText("dailyKwhTitle", `5. 自家消費kWh（${perUnit}）`);
+      setText("dailyKwhDesc", `青の棒: ${periodName}自家消費、緑の折れ線: 累計自家消費。左右で縦軸を分けます。`);
+      renderPeriodAndTotal(charts.dailyKwh, buckets, "self_consumption_kwh",
+        { quantity: "自家消費(kWh)", unit: "kWh", periodName, barColor: "#147efb", lineColor: "#14b86f" });
+      setText("dailyYenTitle", `6. 節約額（${perUnit}）`);
+      setText("dailyYenDesc", `橙の棒: ${periodName}節約額、赤の折れ線: 累計節約額。左右で縦軸を分けます。`);
+      renderPeriodAndTotal(charts.dailyYen, buckets, "savings_yen",
+        { quantity: "節約額(円)", unit: "円", periodName, barColor: "#ef8e1d", lineColor: "#e6504f" });
 
-      const dailySelf = buckets.map((bucket) => sumBucket(bucket, store.cost, "self_consumption_kwh"));
-      const dailyYen = buckets.map((bucket) => sumBucket(bucket, store.cost, "savings_yen"));
-      const selfByDay = new Map();
-      const yenByDay = new Map();
-      for (const [d, row] of store.cost.entries()) {
-        selfByDay.set(d, n(row && row.self_consumption_kwh));
-        yenByDay.set(d, n(row && row.savings_yen));
-      }
-      const cumKwh = buildBucketCumulativeSeries(buckets, selfByDay);
-      const cumYen = buildBucketCumulativeSeries(buckets, yenByDay);
-
-      const dailyKwhTitle = document.getElementById("dailyKwhTitle");
-      const dailyKwhDesc = document.getElementById("dailyKwhDesc");
-      if (dailyKwhTitle) dailyKwhTitle.textContent = `5. 自家消費kWh（${isWeekly ? "週" : "日"}）`;
-      if (dailyKwhDesc) dailyKwhDesc.textContent = `青の棒: ${bucketLabel}自家消費、緑の折れ線: 累計自家消費。左右で縦軸を分けます。`;
-
-      charts.dailyKwh.data.labels = labels;
-      charts.dailyKwh.data.datasets[0].label = `${bucketLabel} 自家消費(kWh)`;
-      charts.dailyKwh.data.datasets[0].data = dailySelf;
-      charts.dailyKwh.data.datasets[1].data = cumKwh.map((value, index) => dailySelf[index] === null ? null : value);
-      charts.dailyKwh.data.datasets[1].label = "取得済み累計 自家消費(kWh)";
-      const dailyKwhDual = dualScales(dailySelf, charts.dailyKwh.data.datasets[1].data, {
-        leftUnit: "kWh",
-        rightUnit: "kWh",
-        leftMinZero: true,
-        intervals: 6,
-      });
-      charts.dailyKwh.options.scales.y = {
-        ...dailyKwhDual.y,
-        ticks: { ...dailyKwhDual.y.ticks, color: "#147efb" },
-        border: { color: "#147efb" },
-        title: { display: true, text: `${bucketLabel} kWh`, color: "#147efb" },
-      };
-      charts.dailyKwh.options.scales.y2 = {
-        ...dailyKwhDual.y2,
-        ticks: { ...dailyKwhDual.y2.ticks, color: "#14b86f" },
-        border: { color: "#14b86f" },
-        title: { display: true, text: "累計 kWh", color: "#14b86f" },
-      };
-      ensureVisibleChartRanges(charts.dailyKwh);
-      charts.dailyKwh.update("none");
-
-      const dailyYenTitle = document.getElementById("dailyYenTitle");
-      const dailyYenDesc = document.getElementById("dailyYenDesc");
-      if (dailyYenTitle) dailyYenTitle.textContent = `6. 節約額（${isWeekly ? "週" : "日"}）`;
-      if (dailyYenDesc) dailyYenDesc.textContent = `橙の棒: ${bucketLabel}節約額、赤の折れ線: 累計節約額。左右で縦軸を分けます。`;
-
-      charts.dailyYen.data.labels = labels;
-      charts.dailyYen.data.datasets[0].label = `${bucketLabel} 節約額(円)`;
-      charts.dailyYen.data.datasets[0].data = dailyYen;
-      charts.dailyYen.data.datasets[1].data = cumYen.map((value, index) => dailyYen[index] === null ? null : value);
-      charts.dailyYen.data.datasets[1].label = "取得済み累計 節約額(円)";
-      const dailyYenDual = dualScales(dailyYen, charts.dailyYen.data.datasets[1].data, {
-        leftUnit: "円",
-        rightUnit: "円",
-        leftMinZero: true,
-        intervals: 6,
-      });
-      charts.dailyYen.options.scales.y = {
-        ...dailyYenDual.y,
-        ticks: { ...dailyYenDual.y.ticks, color: "#ef8e1d" },
-        border: { color: "#ef8e1d" },
-        title: { display: true, text: `${bucketLabel} 円`, color: "#ef8e1d" },
-      };
-      charts.dailyYen.options.scales.y2 = {
-        ...dailyYenDual.y2,
-        ticks: { ...dailyYenDual.y2.ticks, color: "#e6504f" },
-        border: { color: "#e6504f" },
-        title: { display: true, text: "累計 円", color: "#e6504f" },
-      };
-      ensureVisibleChartRanges(charts.dailyYen);
-      charts.dailyYen.update("none");
-
-      const batteryNight = buckets.map((bucket) => sumBucket(bucket, store.battery, "night_charge_kwh"));
-      const batteryPvChargeEndSoc = buckets.map((bucket) => averageBucket(bucket, store.battery, "pv_charge_end_soc_percent"));
-
-      const batteryTitle = document.getElementById("batteryTitle");
-      const batteryDesc = document.getElementById("batteryDesc");
-      if (batteryTitle) batteryTitle.textContent = `8. 蓄電池計画値と実績（${isWeekly ? "週次" : "日次"}）`;
-      if (batteryDesc) {
-        batteryDesc.textContent = `左軸はkWh/${perUnit}、右軸はSOC(%)。太陽光充電終了時SOCは、その日にPV発電中の充電が最後に発生した時点のSOCです。`;
-      }
-
-      charts.battery.data.labels = labels;
-      charts.battery.data.datasets[0].label = `夜間充電計画(kWh/${perUnit})`;
-      charts.battery.data.datasets[1].label = isWeekly ? "平均太陽光充電終了時SOC(%)" : "太陽光充電終了時SOC(%)";
-      charts.battery.data.datasets[0].data = batteryNight;
-      charts.battery.data.datasets[1].data = batteryPvChargeEndSoc;
-      charts.battery.data.datasets[1].hidden = !batteryPvChargeEndSoc.some((v) => v != null);
-      const batterySoc = batteryPvChargeEndSoc.filter((v) => v != null);
-      const batteryKwh = batteryNight.filter((v) => v != null);
-      const batteryDual = dualScales(batteryKwh, batterySoc, {
-        leftUnit: "kWh",
-        rightUnit: "%",
-        rightMax: 100,
-        intervals: 5,
-      });
-      charts.battery.options.scales.y = {
-        ...batteryDual.y,
-        ticks: { ...batteryDual.y.ticks, color: "#ef8e1d" },
-        border: { color: "#ef8e1d" },
-        title: { display: true, text: "kWh", color: "#ef8e1d" },
-      };
-      charts.battery.options.scales.y2 = {
-        ...batteryDual.y2,
-        ticks: { ...batteryDual.y2.ticks, color: "#147efb", callback: (v) => `${Math.round(v)}%` },
-        border: { color: "#147efb" },
-        title: { display: true, text: "SOC(%)", color: "#147efb" },
-      };
-      ensureVisibleChartRanges(charts.battery);
-      charts.battery.update("none");
-
-      renderBatteryLifeProjection(buckets);
+      renderBatteryPlan(buckets, isWeekly);
+      renderBatteryLifeProjection();
 
       const coverageWarning = coverageNotes.some(Boolean) ? " / 予測区間に未完・旧資料の未確認があります（tooltip参照）" : "";
       setStatus(`表示期間: ${buckets[0].start} 〜 ${buckets[buckets.length - 1].end}${isWeekly ? "（週単位）" : ""}${coverageWarning}`);
@@ -1699,31 +1608,12 @@
             return start <= range.end && end >= range.start;
           })
         : store.monthly;
-      const monthLabels = rows.map((x) => x.month);
-      const monthKwh = rows.map((x) => displayFinite(x.self_consumption_kwh));
-      const monthYen = rows.map((x) => displayFinite(x.savings_yen));
-      charts.monthly.data.labels = monthLabels;
-      charts.monthly.data.datasets[0].data = monthKwh;
-      charts.monthly.data.datasets[1].data = monthYen;
-      const scales = dualScales(monthKwh, monthYen, {
-        leftUnit: "kWh",
-        rightUnit: "円",
-        intervals: 4,
-      });
-      charts.monthly.options.scales.y = {
-        ...scales.y,
-        ticks: { ...scales.y.ticks, color: "#147efb" },
-        border: { color: "#147efb" },
-        title: { display: true, text: "kWh", color: "#147efb" },
-      };
-      charts.monthly.options.scales.y2 = {
-        ...scales.y2,
-        ticks: { ...scales.y2.ticks, color: "#ef8e1d" },
-        border: { color: "#ef8e1d" },
-        title: { display: true, text: "円", color: "#ef8e1d" },
-      };
-      ensureVisibleChartRanges(charts.monthly);
-      charts.monthly.update("none");
+      const chart = charts.monthly;
+      chart.data.labels = rows.map((x) => x.month);
+      chart.data.datasets[0].data = rows.map((x) => displayFinite(x.self_consumption_kwh));
+      chart.data.datasets[1].data = rows.map((x) => displayFinite(x.savings_yen));
+      applyDualAxes(chart, { unit: "kWh", title: "kWh", color: "#147efb" }, { unit: "円", title: "円", color: "#ef8e1d" }, 4);
+      drawChart(chart);
     }
 
     async function refreshDashboard() {
