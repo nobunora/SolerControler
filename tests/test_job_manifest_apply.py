@@ -189,6 +189,63 @@ def test_unsafe_differences_are_reported_as_manual_and_left_alone(tmp_path: Path
     assert not _mutations(repo)
 
 
+def test_only_listed_retired_environment_is_removed(tmp_path: Path) -> None:
+    before = manifest_snapshot()
+    container = task_spec(before, "solar-battery-07")["containers"][0]
+    container["env"] += [{"name": "SOC_OBJECTIVE_MODE", "value": "private-old"}, {"name": "NIGHT8_NIGHT_RATE_YEN", "value": "28.85"},
+                         {"name": "LEFTOVER", "value": "private-leftover"},
+                         {"name": "NIGHT23_SETTINGS_PROFILE", "valueFrom": {"secretKeyRef": {"name": "private-ref", "key": "latest"}}}]
+    next(item for item in container["env"] if item["name"] == "DATA_BACKEND")["value"] = "sqlite"
+    # 一覧にない値とsecret参照は、反映後も残っていてよい。
+    after = manifest_snapshot()
+    task_spec(after, "solar-battery-07")["containers"][0]["env"].append({"name": "LEFTOVER", "value": "private-leftover"})
+    repo = _repo(tmp_path, before, after)
+
+    planned = _run(repo, "-ValidateOnly")
+    result = _run(repo, f"-ReviewedPlanSha256 {_plan_sha(repo)}")
+
+    assert "PLAN update job solar-battery-07 env:SOC_OBJECTIVE_MODE expected=<removed> actual=<present>" in planned.stdout
+    assert "MANUAL job solar-battery-07 env:LEFTOVER exists in production but not in the manifest" in planned.stdout
+    assert "MANUAL job solar-battery-07 env:NIGHT23_SETTINGS_PROFILE exists" in planned.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    [change] = _mutations(repo)
+    assert change["flags"] == {"--update-env-vars": {"DATA_BACKEND": "firestore"},
+                               "--remove-env-vars": ["NIGHT8_NIGHT_RATE_YEN", "SOC_OBJECTIVE_MODE"]}
+    assert _state(repo)["status"] == "success"
+    _assert_no_identifiers(planned.stdout + result.stdout + result.stderr + json.dumps(_state(repo)))
+
+
+def test_retired_environment_that_survives_the_update_is_a_failed_read_back(tmp_path: Path) -> None:
+    before = manifest_snapshot()
+    task_spec(before, "solar-battery-07")["containers"][0]["env"].append({"name": "SOC_OBJECTIVE_MODE", "value": "x"})
+    repo = _repo(tmp_path, before, before)
+
+    result = _run(repo, f"-ReviewedPlanSha256 {_plan_sha(repo)}")
+
+    assert result.returncode != 0
+    assert _state(repo)["status"] == "failed" and len(_state(repo)["remaining"]) == 1
+
+
+@pytest.mark.parametrize("key", ["DATA_BACKEND", "CLOUD_JOB_SLOT", "KP_MONITOR_PASSWORD", "PLAN_IMAGE_DIGEST", "CHARGE_RESUME_ENABLED", "ADJUST03_*"])
+def test_managed_or_wildcard_names_cannot_be_retired(tmp_path: Path, key: str) -> None:
+    manifest = job_manifest()
+    manifest["retired_environment"].append(key)
+    repo = _repo(tmp_path, manifest_snapshot(), manifest=manifest)
+
+    result = _run(repo, "-ValidateOnly")
+
+    assert result.returncode != 0 and "retired_environment must" in result.stderr
+    assert not _calls(repo)
+
+
+def test_retired_environment_is_not_read_by_the_code_in_the_images() -> None:
+    retired = job_manifest()["retired_environment"]
+    assert retired and len(set(retired)) == len(retired)
+    sources = [*ROOT.glob("*.py"), *(ROOT / "app").rglob("*.py"), *(ROOT / "scripts").rglob("*.py"), *(ROOT / "config").rglob("*.json")]
+    text = "\n".join(path.read_text(encoding="utf-8-sig") for path in sources)
+    assert not [key for key in retired if re.search(rf"(?<![A-Z0-9_]){key}(?![A-Z0-9_])", text)]
+
+
 @pytest.mark.parametrize(("case", "message"), [
     ("unreviewed", "ReviewedPlanSha256 must match"), ("dirty", "clean worktree"),
     ("night", "07:15 through 22:29"), ("active", "active or inconclusive"),
