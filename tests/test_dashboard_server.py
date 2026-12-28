@@ -16,16 +16,8 @@ from app.dashboard.server import Handler, _html, _static_asset, _static_version
 from app.dashboard.snapshots import BOOTSTRAP_KIND, artifact_from_payload, clear_snapshot_cache
 
 
-# ページが読む自前スクリプト(読込順)
-_DASHBOARD_SCRIPTS = (
-    "dashboard_api.js",
-    "dashboard_calculations.js",
-    "dashboard_dates.js",
-    "dashboard_store.js",
-    "dashboard_variables_table.js",
-    "dashboard_actual_import.js",
-    "dashboard.js",
-)
+_ROOT = Path(__file__).parents[1]
+_BUNDLE = "/static/dashboard.bundle.js"
 
 
 def test_dashboard_template_keeps_critical_dom_and_nonce() -> None:
@@ -42,49 +34,74 @@ def test_dashboard_template_keeps_critical_dom_and_nonce() -> None:
         assert f'id="{element_id}"' in html
     assert 'nonce="test-nonce"' in html
     static_version = _static_version()
-    assert f'src="/static/dashboard.js?v={static_version}"' in html
     assert f'href="/static/dashboard.css?v={static_version}"' in html
     assert "__DASHBOARD_DATA_PLACEHOLDER__" not in html
     assert "1. 予実レビュー（昨日まで）" in html
     assert f"window.__DASHBOARD_DATA__ = {json.dumps(payload, ensure_ascii=False)};" in html
-    assert html.index("window.__DASHBOARD_DATA__") < html.index(
-        f'src="/static/dashboard.js?v={static_version}"'
+    # 自前のJSは1本だけ。データの先読みは、Chart.jsの取得を待たずに始める。
+    bundle = f'<script nonce="test-nonce" src="{_BUNDLE}?v={static_version}"></script>'
+    assert html.count(bundle) == 1
+    assert html.count('<script nonce="test-nonce" src=') == 2  # もう1本は Chart.js
+    steps = (
+        "window.__DASHBOARD_DATA__ =",
+        bundle,
+        "Dashboard.api.preloadBootstrap(window.__DASHBOARD_DATA__);",
+        'src="https://cdn.jsdelivr.net/npm/chart.js"',
+        "Dashboard.app.start();",
     )
-    for dependency in ("dashboard_calculations.js", "dashboard_dates.js", "dashboard_api.js", "dashboard_store.js"):
-        assert html.index(f'src="/static/{dependency}?v={static_version}"') < html.index(
-            f'src="/static/dashboard.js?v={static_version}"'
-        )
-    # 読込順と本数を固定する。main() を持つ dashboard.js は必ず最後に読む。
-    assert re.findall(r'src="/static/([^"?]+)\?v=' + static_version + '"', html) == list(_DASHBOARD_SCRIPTS)
-    assert html.count("<script nonce=\"test-nonce\" src=") == len(_DASHBOARD_SCRIPTS) + 1  # +1 は Chart.js
-    assert html.index('src="/static/dashboard_api.js') < html.index("DashboardApi.preloadBootstrap")
-    assert html.index("DashboardApi.preloadBootstrap") < html.index('src="https://cdn.jsdelivr.net/npm/chart.js"')
+    assert [html.index(step) for step in steps] == sorted(html.index(step) for step in steps)
+    assert html.count("<script") == html.count('<script nonce="test-nonce"')
 
 
 def test_dashboard_static_assets_are_available() -> None:
     css = _static_asset("/static/dashboard.css")
-    javascript = _static_asset("/static/dashboard.js")
+    javascript = _static_asset(_BUNDLE)
 
     assert css is not None and css[0].startswith("text/css") and b":root" in css[1]
     assert javascript is not None and javascript[0].startswith("text/javascript")
     assert b"forecast_grid_charge_kwh" in javascript[1]
-    assert b"function estimateHourlyNightGridCharge" not in javascript[1]
-    assert b"main();" in javascript[1]
-    assert b"__DASHBOARD_DATA_PLACEHOLDER__" not in javascript[1]
     assert b"window.__DASHBOARD_DATA__ || {}" in javascript[1]
-    assert "PV予測モデル".encode() not in javascript[1]
-    assert "第1 ${arrival".encode() not in javascript[1]
-    assert "日中最大SOC".encode() not in javascript[1]
-    for path in _DASHBOARD_SCRIPTS:
-        asset = _static_asset(f"/static/{path}")
-        assert asset is not None and asset[0].startswith("text/javascript")
-        # 分割先にも dashboard.js と同じ禁止事項を適用する。
-        assert b"function estimateHourlyNightGridCharge" not in asset[1]
-        assert b"__DASHBOARD_DATA_PLACEHOLDER__" not in asset[1]
-        assert "PV予測モデル".encode() not in asset[1]
-        assert "第1 ${arrival".encode() not in asset[1]
-        assert "日中最大SOC".encode() not in asset[1]
+    for forbidden in (
+        "function estimateHourlyNightGridCharge",
+        "__DASHBOARD_DATA_PLACEHOLDER__",
+        "PV予測モデル",
+        "第1 ${arrival",
+        "日中最大SOC",
+    ):
+        assert forbidden.encode() not in javascript[1]
+    # 元のファイルは個別には配信しない。
+    assert _static_asset("/static/dashboard.js") is None
     assert _static_asset("/static/missing.js") is None
+
+
+def test_script_bundle_joins_every_source_in_order_with_file_markers(tmp_path: Path) -> None:
+    asset = _static_asset(_BUNDLE)
+    assert asset is not None
+    static = _ROOT / "static"
+    filenames = json.loads((static / "dashboard_bundle.json").read_text(encoding="utf-8"))
+    assert sorted(filenames) == sorted(path.relative_to(static).as_posix() for path in static.rglob("*.js"))
+    rest = asset[1]
+    for filename in filenames:
+        expected = f"/* ===== static/{filename} ===== */\n".encode() + (static / filename).read_bytes()
+        assert rest.startswith(expected), filename
+        rest = rest[len(expected):].removeprefix(b"\n")
+    assert rest == b""
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    bundle = tmp_path / "bundle.js"
+    bundle.write_bytes(asset[1])
+    subprocess.run([node, "--check", str(bundle)], check=True)
+
+
+def test_static_assets_are_served_from_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(self: Path) -> bytes:
+        raise AssertionError(f"read {self.name} during a request")
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    assert _static_asset(_BUNDLE) is not None
+    assert _static_asset("/static/dashboard.css") is not None
 
 
 def test_dashboard_bootstrap_payload_is_available_to_external_javascript() -> None:
@@ -192,10 +209,10 @@ def test_bootstrap_http_uses_precomputed_gzip_etag_without_db(
         clear_snapshot_cache()
 
 
-@pytest.mark.parametrize("filename", _DASHBOARD_SCRIPTS)
+@pytest.mark.parametrize("asset_path", [_BUNDLE, "/static/dashboard.css"])
 def test_versioned_static_asset_is_precompressed_immutable_and_revalidates(
     monkeypatch: pytest.MonkeyPatch,
-    filename: str,
+    asset_path: str,
 ) -> None:
     monkeypatch.delenv("DASHBOARD_BASIC_USER", raising=False)
     monkeypatch.delenv("DASHBOARD_BASIC_PASSWORD", raising=False)
@@ -203,7 +220,7 @@ def test_versioned_static_asset_is_precompressed_immutable_and_revalidates(
     server, thread = _serve_dashboard_for_test()
     try:
         host, port = server.server_address
-        path = f"/static/{filename}?v={_static_version()}"
+        path = f"{asset_path}?v={_static_version()}"
         conn = HTTPConnection(host, port)
         conn.request("GET", path, headers={"Accept-Encoding": "gzip"})
         response = conn.getresponse()
@@ -213,7 +230,8 @@ def test_versioned_static_asset_is_precompressed_immutable_and_revalidates(
         assert response.getheader("Content-Encoding") == "gzip"
         assert response.getheader("Cache-Control") == "private, max-age=31536000, immutable"
         assert etag
-        assert gzip.decompress(body) == (Path(__file__).parents[1] / "static" / filename).read_bytes()
+        asset = _static_asset(asset_path)
+        assert asset is not None and gzip.decompress(body) == asset[1]
         conn.close()
 
         conn = HTTPConnection(host, port)

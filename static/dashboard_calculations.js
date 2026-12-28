@@ -1,8 +1,5 @@
-(function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
-  root.DashboardCalculations = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+// 計画値の選択と、最新実測からのSOC推定。共有データにもDOMにも触れない。
+(function (Dashboard) {
   function plannedBatteryValues(batteryRow, schedule) {
     const battery = batteryRow || {};
     const plan = schedule || {};
@@ -54,5 +51,5 @@
     });
   }
 
-  return { plannedBatteryValues, forecastSocFromLatestActual };
-});
+  Dashboard.calculations = { plannedBatteryValues, forecastSocFromLatestActual };
+})(globalThis.Dashboard ??= {});

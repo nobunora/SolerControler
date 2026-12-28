@@ -1,6 +1,6 @@
 # ダッシュボード最下部「計画の決め方と使用中の値」の表示契約
 
-対象は `templates/dashboard.html` の11番目のカードと、`static/dashboard_variables_table.js` の `fillLearningParamsTable` です。
+対象は `templates/dashboard.html` の11番目のカードと、`static/cards/variables_table.js` の `variableRows` です。
 2026-12-26に、更新されない値・使われていない値・常に空の行を外し、計画が実際に使った値を出す形へ整理しました。
 
 ## 表示の規則

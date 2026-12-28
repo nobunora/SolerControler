@@ -371,7 +371,7 @@ def test_reconstructed_history_never_inherits_original_forecast_soc_metadata(
 
 
 def test_frontend_predicted_soc_path_uses_restored_schedule_target() -> None:
-    source = (Path(__file__).parents[1] / "static" / "dashboard.js").read_text(encoding="utf-8")
+    source = (Path(__file__).parents[1] / "static/cards/hourly_forecast.js").read_text(encoding="utf-8")
 
     assert "plannedBatteryValues(batteryRow, sch).targetSocPercent" in source
     assert "HISTORICAL_FAILURE_LOCK (2026-09-05)" in source
@@ -388,10 +388,10 @@ def test_night_soc_display_protection_and_release_gate_are_registered() -> None:
     lock = "HISTORICAL_FAILURE_LOCK (2026-10-14)"
     assert lock in (root / "scripts/pre_release_local.ps1").read_text(encoding="utf-8")
     assert "HISTORICAL_FAILURE_LOCK (2026-10-17)" in (root / "tests/test_dashboard_hourly_display.js").read_text(encoding="utf-8")
-    assert "HISTORICAL_FAILURE_LOCK (2026-10-17)" in (root / "static/dashboard.js").read_text(encoding="utf-8")
+    assert "HISTORICAL_FAILURE_LOCK (2026-10-17)" in (root / "static/cards/hourly_forecast.js").read_text(encoding="utf-8")
     protected = (root / "docs/current/agent/PROTECTED_HISTORICAL_FAILURE_REGIONS_JA.md").read_text(encoding="utf-8")
     assert "2026-10-17 夜間SOC表示契約の承認済み置換" in protected
-    assert "forecastNightSocAtHourStart" not in (root / "static/dashboard.js").read_text(encoding="utf-8")
+    assert "forecastNightSocAtHourStart" not in (root / "static/cards/hourly_forecast.js").read_text(encoding="utf-8")
     assert "test_dashboard_hourly_display.js" in protected
     gate = (root / "scripts/pre_release_local.ps1").read_text(encoding="utf-8")
     assert gate.count("node .\\tests\\test_dashboard_hourly_display.js") == 1

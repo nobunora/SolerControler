@@ -1,6 +1,4 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 
 const elements = new Map();
@@ -171,24 +169,9 @@ context.window.__DASHBOARD_DATA__ = {};
 context.window.addEventListener = () => {};
 
 vm.createContext(context);
-for (const filename of [
-  "dashboard_calculations.js",
-  "dashboard_dates.js",
-  "dashboard_api.js",
-  "dashboard_store.js",
-  "dashboard_variables_table.js",
-  "dashboard_actual_import.js",
-  "dashboard.js",
-]) {
-  const source = fs.readFileSync(path.join(__dirname, "..", "static", filename), "utf8");
-  vm.runInContext(source, context, { filename });
-}
+require("./dashboard_sources.js").startDashboard(context);
 
 setImmediate(async () => {
-  assert.ok(context.DashboardCalculations);
-  assert.ok(context.DashboardDates);
-  assert.ok(context.DashboardApi);
-  assert.ok(context.DashboardStore);
   assert.ok(elements.has("statusMsg"));
   assert.ok(elements.has("dailyReviewPrevBtn"));
   assert.ok(elements.has("dailyReviewNextBtn"));

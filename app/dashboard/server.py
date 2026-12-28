@@ -31,20 +31,28 @@ from app.dashboard.snapshots import (
 
 _PROJECT_ROOT = Path(__file__).parents[2]
 
-_STATIC_ASSET_FILES = {
-    "/static/dashboard.css": ("text/css; charset=utf-8", "dashboard.css"),
-    "/static/dashboard_calculations.js": ("text/javascript; charset=utf-8", "dashboard_calculations.js"),
-    "/static/dashboard_dates.js": ("text/javascript; charset=utf-8", "dashboard_dates.js"),
-    "/static/dashboard_api.js": ("text/javascript; charset=utf-8", "dashboard_api.js"),
-    "/static/dashboard_store.js": ("text/javascript; charset=utf-8", "dashboard_store.js"),
-    "/static/dashboard_variables_table.js": ("text/javascript; charset=utf-8", "dashboard_variables_table.js"),
-    "/static/dashboard_actual_import.js": ("text/javascript; charset=utf-8", "dashboard_actual_import.js"),
-    "/static/dashboard.js": ("text/javascript; charset=utf-8", "dashboard.js"),
+_STATIC_DIR = _PROJECT_ROOT / "static"
+
+
+def _script_bundle() -> bytes:
+    """画面のJSを、static/dashboard_bundle.json の順につないだ1本にする。
+
+    エラーの行から元のファイルを探せるよう、ファイルごとに見出しを残す。
+    """
+    filenames = json.loads((_STATIC_DIR / "dashboard_bundle.json").read_text(encoding="utf-8"))
+    return b"\n".join(
+        f"/* ===== static/{filename} ===== */\n".encode() + (_STATIC_DIR / filename).read_bytes() for filename in filenames
+    )
+
+
+# 起動時に一度だけ読み、以後のリクエストではファイルを読まない。
+_STATIC_CONTENTS = {
+    "/static/dashboard.css": ("text/css; charset=utf-8", (_STATIC_DIR / "dashboard.css").read_bytes()),
+    "/static/dashboard.bundle.js": ("text/javascript; charset=utf-8", _script_bundle()),
 }
 _STATIC_ASSETS: dict[str, tuple[str, bytes, bytes, str]] = {}
 _static_version_digest = hashlib.sha256()
-for _asset_path, (_content_type, _filename) in _STATIC_ASSET_FILES.items():
-    _content = (_PROJECT_ROOT / "static" / _filename).read_bytes()
+for _asset_path, (_content_type, _content) in _STATIC_CONTENTS.items():
     _gzip_content = gzip.compress(_content, compresslevel=9, mtime=0)
     _etag = f'W/"{hashlib.sha256(_content).hexdigest()}"'
     _STATIC_ASSETS[_asset_path] = (_content_type, _content, _gzip_content, _etag)

@@ -1,7 +1,9 @@
 const assert = require("node:assert/strict");
-const dates = require("../static/dashboard_dates.js");
-const api = require("../static/dashboard_api.js");
-const store = require("../static/dashboard_store.js");
+const vm = require("node:vm");
+for (const { filename, source } of require("./dashboard_sources.js").sources) {
+  if (/^dashboard_(format|dates|api|store|period)\.js$/.test(filename)) vm.runInThisContext(source, { filename });
+}
+const { dates, api, store, period } = globalThis.Dashboard;
 
 assert.equal(dates.isoDateAdd("2026-07-31", 1), "2026-08-01");
 assert.equal(dates.isoDateAdd("2026-03-01", -1), "2026-02-28");
@@ -18,7 +20,7 @@ const first = store.createStore();
 const second = store.createStore();
 first.pvDaily.set("2026-07-16", {});
 assert.equal(second.pvDaily.size, 0);
-assert.deepEqual(store.createPeriodState(), { mode: "month", month: null, year: null, initialized: false });
+assert.deepEqual(period.createPeriodState(), { mode: "month", month: null, year: null });
 
 (async () => {
   let request = null;

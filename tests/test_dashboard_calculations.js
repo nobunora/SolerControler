@@ -1,8 +1,6 @@
 const assert = require("node:assert/strict");
-const {
-  plannedBatteryValues,
-  forecastSocFromLatestActual,
-} = require("../static/dashboard_calculations.js");
+require("../static/dashboard_calculations.js");
+const { plannedBatteryValues, forecastSocFromLatestActual } = globalThis.Dashboard.calculations;
 
 assert.deepEqual(
   plannedBatteryValues(
