@@ -1093,16 +1093,20 @@
       return values.length ? values.reduce((total, value) => total + value, 0) / values.length : null;
     }
 
-    // 表示期間より前の取得済みの日も含めた累計。
-    function buildBucketCumulativeSeries(buckets, map, key) {
-      const amount = (day) => n(map.get(day)?.[key]);
-      let running = 0;
-      for (const day of store.dates) {
-        if (day >= buckets[0].start) break;
-        running += amount(day);
+    // 表示期間の直前までの全期間累計。日別データに保存された累計から求めるため、過去の読込状況で変わらない。
+    // 累計が保存されていない資料では null。
+    function cumulativeBaseline(buckets, map, key, cumulativeKey) {
+      for (const day of buckets.flatMap((bucket) => bucket.dates)) {
+        const total = valueOrNull(map.get(day)?.[cumulativeKey]);
+        if (total !== null) return total - n(map.get(day)[key]);
       }
+      return null;
+    }
+
+    function buildBucketCumulativeSeries(buckets, map, key, baseline) {
+      let running = baseline;
       return buckets.map((bucket) => {
-        for (const day of bucket.dates) running += amount(day);
+        for (const day of bucket.dates) running += n(map.get(day)?.[key]);
         return running;
       });
     }
@@ -1594,15 +1598,16 @@
       ].filter(Boolean).join(" / ");
     }
 
-    // 期間ごとの棒と取得済み累計の折れ線。値がない期間は累計も描かない。
-    function renderPeriodAndTotal(chart, buckets, key, { quantity, unit, periodName, barColor, lineColor }) {
+    // 期間ごとの棒と累計の折れ線。累計は全期間、保存値がない資料では表示期間の初めから数える。値がない期間は累計も描かない。
+    function renderPeriodAndTotal(chart, buckets, key, cumulativeKey, { quantity, unit, periodName, barColor, lineColor }) {
       const amounts = buckets.map((bucket) => sumBucket(bucket, store.cost, key));
-      const totals = buildBucketCumulativeSeries(buckets, store.cost, key);
+      const baseline = cumulativeBaseline(buckets, store.cost, key, cumulativeKey);
+      const totals = buildBucketCumulativeSeries(buckets, store.cost, key, baseline ?? 0);
       const [bar, line] = chart.data.datasets;
       chart.data.labels = buckets.map((bucket) => bucket.label);
       bar.label = `${periodName} ${quantity}`;
       bar.data = amounts;
-      line.label = `取得済み累計 ${quantity}`;
+      line.label = `${baseline === null ? "表示期間内の累計" : "全期間累計"} ${quantity}`;
       line.data = totals.map((value, index) => amounts[index] === null ? null : value);
       applyDualAxes(chart,
         { unit, title: `${periodName} ${unit}`, color: barColor, minZero: true },
@@ -1647,11 +1652,11 @@
 
       setText("dailyKwhTitle", `5. 自家消費kWh（${perUnit}）`);
       setText("dailyKwhDesc", `青の棒: ${periodName}自家消費、緑の折れ線: 累計自家消費。左右で縦軸を分けます。`);
-      renderPeriodAndTotal(charts.dailyKwh, buckets, "self_consumption_kwh",
+      renderPeriodAndTotal(charts.dailyKwh, buckets, "self_consumption_kwh", "cumulative_kwh",
         { quantity: "自家消費(kWh)", unit: "kWh", periodName, barColor: "#147efb", lineColor: "#14b86f" });
       setText("dailyYenTitle", `6. 節約額（${perUnit}）`);
       setText("dailyYenDesc", `橙の棒: ${periodName}節約額、赤の折れ線: 累計節約額。左右で縦軸を分けます。`);
-      renderPeriodAndTotal(charts.dailyYen, buckets, "savings_yen",
+      renderPeriodAndTotal(charts.dailyYen, buckets, "savings_yen", "cumulative_yen",
         { quantity: "節約額(円)", unit: "円", periodName, barColor: "#ef8e1d", lineColor: "#e6504f" });
 
       renderBatteryPlan(buckets, isWeekly);

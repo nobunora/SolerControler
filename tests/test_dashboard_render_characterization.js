@@ -14,12 +14,16 @@ function addDays(date, days) {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 }
 
-function dailyPayload(startDate, endDate) {
+function dailyPayload(startDate, endDate, { kwhBefore = 0, yenBefore = 0 } = {}) {
   const payload = { energy_daily: [], cost_daily: [], battery_daily: [], battery_flow_daily: [], pv_daily: [] };
   for (let date = startDate, i = 0; date <= endDate; date = addDays(date, 1), i += 1) {
     payload.energy_daily.push({ date, forecast_pv_kwh: 8 + (i % 5) * 0.7, actual_pv_kwh: i % 11 === 3 ? null : 7.5 + (i % 7) * 0.9,
       forecast_load_kwh: 20 + (i % 3), actual_load_kwh: 19.3 + (i % 4) * 1.1, forecast_available_hour_count: i % 9 === 4 ? 20 : i % 13 === 6 ? null : 24 });
     payload.cost_daily.push({ date, self_consumption_kwh: i % 10 === 2 ? null : 6.1 + (i % 6) * 0.3, savings_yen: i % 10 === 2 ? null : 150.5 - (i % 8) * 25 });
+    const cost = payload.cost_daily[payload.cost_daily.length - 1];
+    kwhBefore += cost.self_consumption_kwh ?? 0;
+    yenBefore += cost.savings_yen ?? 0;
+    Object.assign(cost, { cumulative_kwh: kwhBefore, cumulative_yen: yenBefore });
     payload.battery_daily.push({ date, setting_soc_target_percent: 80, night_charge_kwh: i % 12 === 5 ? null : 4 + (i % 4) * 0.8, pv_charge_end_soc_percent: i % 6 === 1 ? null : 70 + (i % 5) * 4 });
     payload.battery_flow_daily.push({ date, charge_kwh: i % 14 === 8 ? null : 7.2 + (i % 3) * 0.4, discharge_kwh: i % 14 === 9 ? null : 6.4 + (i % 5) * 0.35 });
     payload.pv_daily.push({ date, actual_temp_c: i % 8 === 7 ? null : 18 + (i % 15) });
@@ -67,7 +71,7 @@ function review(date) {
 
 function fullPayload() {
   return {
-    ...dailyPayload("2026-06-15", TODAY),
+    ...dailyPayload("2026-06-15", TODAY, { kwhBefore: 350, yenBefore: 3400 }),
     forecast_hourly: [...hourlyRows("2026-07-19", { observedUntil: 23 }), ...hourlyRows(TODAY)],
     cost_monthly: [
       { month: "2026-05", self_consumption_kwh: 190.4, savings_yen: 4210 },
@@ -286,6 +290,25 @@ async function checkBatteryWearSpan({ harness }) {
   assert.equal(life("lifeEightyPercentYear"), "2028年<small>ごろ</small>");
 }
 
+async function checkStableTotals({ harness }) {
+  const view = await harness(fullPayload());
+  view.context.fetch = async () => ({ ok: true, json: async () => historyPayload() });
+  const lines = () => ["dailyKwhChart", "dailyYenChart"].map((id) => Array.from(view.chart(id).data.datasets[1].data));
+  const before = lines();
+  const saved = fullPayload().cost_daily.filter((row) => row.date >= "2026-07-15");
+  assert.deepEqual(before[0].map((value) => value && Number(value.toFixed(6))),
+    saved.map((row) => row.self_consumption_kwh === null ? null : Number(row.cumulative_kwh.toFixed(6))), "the line shows the saved all-time total");
+  await view.elements.get("periodAllBtn").listeners.click();
+  await view.elements.get("periodMonthBtn").listeners.click();
+  assert.deepEqual(lines(), before, "loading older days must not change the same month");
+  // 累計が保存されていない資料は、表示期間の初めから数えたことを名前で示す。
+  const old = fullPayload();
+  for (const row of old.cost_daily) { delete row.cumulative_kwh; delete row.cumulative_yen; }
+  const line = (await harness(old)).chart("dailyKwhChart").data.datasets[1];
+  assert.equal(line.label, "表示期間内の累計 自家消費(kWh)");
+  assert.equal(line.data[0], saved[0].self_consumption_kwh);
+}
+
 // 先頭の状態と同じ部分は記録せず、差だけを残して固定値を読める大きさに保つ。
 function compact(results) {
   const [baseName] = Object.keys(results);
@@ -317,6 +340,7 @@ async function run(tools, { update = false } = {}) {
     for (const [key, value] of Object.entries(sections)) assert.deepEqual(actual[name][key], value, `${name} / ${key}`);
   }
   await checkBatteryWearSpan(tools);
+  await checkStableTotals(tools);
   console.log("dashboard render characterization: PASS");
 }
 
