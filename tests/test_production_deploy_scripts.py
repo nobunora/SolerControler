@@ -670,6 +670,8 @@ def test_production_env_loader_rejects_a_missing_required_value(tmp_path: Path) 
         ["pwsh", "-NoProfile", "-Command", command],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
 
