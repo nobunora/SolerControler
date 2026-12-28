@@ -5,7 +5,7 @@
 
   // 最下部の表に出す保存係数。計画が実際に使うものだけを並べる。
   const WEAR_PARAMETERS = [
-    { name: "battery_usable_capacity_kwh", label: "計画に使う蓄電容量", digits: 3, unit: " kWh", meaning: "直近7日の充放電とSOCから推定。気温や使い方で日々動くため、劣化の判定には使わない" },
+    { name: "battery_usable_capacity_kwh", label: "計画に使う蓄電容量", digits: 3, unit: " kWh", meaning: "直近7日の充放電とSOCから推定した換算値。家で使える量ではなく、放電の損失を引く前の値なので、実測の残り容量より大きい。計画は損失を別に計算する。劣化の判定には使わない" },
     { name: "battery_round_trip_efficiency", label: "蓄電池の往復効率", digits: 4, unit: "", meaning: "充電した電力のうち取り出せる割合の推定値。計画に使用" },
   ];
 
