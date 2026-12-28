@@ -8,7 +8,7 @@
       meta: null, pvDaily: new Map(), hourly: new Map(), energy: new Map(), cost: new Map(),
       battery: new Map(), batteryFlow: new Map(), dailyReviews: new Map(),
       // 最新の1件だけを持つもの。
-      monthly: [], params: [], latestSchedule: null, dashboardWarnings: [], pvForecastDiagnostics: {}, latestReviewDate: null,
+      monthly: [], params: [], latestSchedule: null, dashboardWarnings: [], pvForecastDiagnostics: {}, batteryHealth: {}, latestReviewDate: null,
       // 予実レビューで選んだ日。null は最新。
       selectedReviewDate: null, dayRequests: new Map(), loadedDays: new Set(), failedDay: null,
       // 履歴の読込状況。loadMessage は読込中・失敗の文で、null なら表示期間を出す。

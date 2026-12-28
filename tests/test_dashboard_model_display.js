@@ -260,6 +260,7 @@ async function tests() {
   decided.model_parameters = [
     { name: "battery_usable_capacity_kwh", mean_value: 8.591458708760186, sample_count: 1643 },
     { name: "battery_round_trip_efficiency", mean_value: 0.932232802342538, sample_count: 1643 },
+    // 以前の計画が保存した固定の低下率。もう使わないので出さない。
     { name: "battery_cycle_capacity_fade_per_cycle", mean_value: 0.0003, sample_count: 1643 },
     { name: "battery_temp_coeff_per_deg", mean_value: 0, sample_count: 1643 },
     { name: "soc_per_kwh_charge", mean_value: 10.850692925893913, sample_count: 1643 },
@@ -270,6 +271,7 @@ async function tests() {
     { name: "physical_pv_radiation_scale", mean_value: 0.907974, sample_count: 1326 },
     { name: "pv_forecast_error_ratio_sample_count", mean_value: 0, sample_count: 1628 },
   ];
+  decided.battery_health = { initial_capacity_kwh: 8.3, capacity_change_per_deg: 0.0009, capacity_kwh: 7.951, capacity_samples: 10, fade_per_cycle: 0.0001794, total_days: 256, months: [] };
   const d = await harness(decided);
   const rowOf = (name) => d.table().find((row) => row[1] === name);
   assert.deepEqual(rowOf("目標SOC").slice(0, 3), ["夜間充電の計画", "目標SOC", "100.0 %"]);
@@ -283,10 +285,12 @@ async function tests() {
   assert.match(rowOf("充電1kWhあたりのSOC上昇")[4], /今回の学習値を採用/);
   assert.equal(d.table().some((row) => row[2].startsWith("10.8507")), false);
   // 劣化に関する係数は残す。
-  for (const name of ["実効蓄電容量", "蓄電池の往復効率", "1サイクルあたりの容量低下率", "気温1℃あたりの容量変化率"]) {
+  for (const name of ["計画に使う蓄電容量", "蓄電池の往復効率", "初期容量", "実測の残り容量", "1サイクルあたりの容量低下率", "気温1℃あたりの容量変化率"]) {
     assert.equal(rowOf(name)[0], "蓄電池の劣化");
   }
-  assert.equal(rowOf("1サイクルあたりの容量低下率")[2], "0.00030");
+  assert.deepEqual(rowOf("1サイクルあたりの容量低下率").slice(2, 4), ["0.00018", "満充電→空 10 回"]);
+  assert.equal(rowOf("初期容量")[2], "8.3 kWh");
+  assert.equal(rowOf("実測の残り容量")[2], "7.95 kWh");
   // 使われていない保存値・使わなかった方式・値のない行は出さない。
   assert.equal(d.table().some((row) => ["1.9135", "0.9692", "0.907974"].some((value) => row[2].includes(value))), false);
   assert.ok(rowOf("気温・時間帯モデル"));

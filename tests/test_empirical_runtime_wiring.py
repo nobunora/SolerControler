@@ -41,7 +41,7 @@ def runtime_inputs(tmp_path, monkeypatch):
     config = EnergyModelConfig(
         artifacts_dir=tmp_path, latitude=35., longitude=139., timezone="Asia/Tokyo",
         consumption_min_training_days=7, consumption_fallback_window_days=7,
-        reserve_soc_percent=0., cycle_count=0., battery_temp_c=13.8,
+        reserve_soc_percent=0., battery_temp_c=13.8,
         pv_midday_load_fraction=0.5, daytime_soc_step_percent=1.,
         daytime_target_peak_soc_percent=99., daytime_buy_tolerance_kwh=0.05,
         daytime_sell_tolerance_kwh=0.1, cost_optimization_enabled=True,
@@ -70,7 +70,7 @@ def runtime_inputs(tmp_path, monkeypatch):
     pv = PvForecastBundle(None, {h: 0.5 for h in range(24)}, pv_values, {}, {}, {},
                           "test", "test", PvForecastUncertainty(1., 0., 0., 0, "test"), 17,
                           ideal_max_provenance=trace, hourly_pv_max_kwh=maximum)
-    inputs = NightChargeInputs(46., 0., 13.8, 8., 1.5, 0.2, 0.2, 0., 0., 13.8,
+    inputs = NightChargeInputs(46., 0., 13.8, 8., 1.5, 0.2, 0.2, 0., 13.8,
                                predicted_pv_kwh_override=1.)
     result = compute_night_charge_target(coefficients, inputs)
     night = NightChargePreparation(None, inputs, result, to_dict(result), {"kwh": 0.}, {"kwh": 0.}, 0.)

@@ -27,6 +27,8 @@ from app.dashboard.aggregation import _monitoring_history_start
 from app.dashboard.models import DashboardSlice
 from app.dashboard.revision_reader import RevisionReader, RevisionSnapshot
 from app.dashboard.slice_assembler import extract_pv_forecast_diagnostics
+from app.domain.battery_capacity import battery_health
+from app.parsing.numbers import to_float
 from app.separated_runtime.plan import PublishedPlan
 
 
@@ -124,6 +126,22 @@ def build_bootstrap_payload(value: DashboardSlice) -> dict[str, Any]:
     ]
     payload["meta"] = _snapshot_meta(payload.get("meta") or {}, kind=BOOTSTRAP_KIND)
     return payload
+
+
+def _battery_health(history: dict[str, Any] | None, bootstrap: dict[str, Any]) -> dict[str, Any]:
+    """公開済みの全履歴に最近の行を重ねて、使い始めからの値をまとめる。データベースは読まない。
+
+    履歴がないときは空にする。最近の行だけから累計を作ると、使い始めからの値と誤読される。
+    """
+    if not history or not history.get("battery_flow_daily"):
+        return {}
+    flow: dict[str, dict[str, Any]] = {}
+    weather: dict[str, dict[str, Any]] = {}
+    for payload in (history, bootstrap):
+        _merge_rows(flow, list(payload.get("battery_flow_daily") or []))
+        _merge_rows(weather, list(payload.get("pv_daily") or []))
+    temperatures = {day: value for day, row in weather.items() if (value := to_float(row.get("actual_temp_c"))) is not None}
+    return battery_health(flow.values(), temperatures)
 
 
 def _merge_rows(target: dict[str, dict[str, Any]], rows: list[dict[str, Any]]) -> None:
@@ -271,6 +289,16 @@ def _read_history_publication(*, storage_client: Any) -> tuple[dict[str, Any] | 
     return parsed, epoch
 
 
+def _published_history_for_health(storage_client: Any | None) -> dict[str, Any] | None:
+    """蓄電池の累計に使う公開済みの履歴。読めなくても公開は続け、画面では「未確認」になる。"""
+    try:
+        return _read_existing_history_payload(storage_client=storage_client)
+    except Exception as exc:
+        print(json.dumps({"event": "dashboard_battery_health_unavailable", "stage": "snapshot_producer",
+                          "reason_code": type(exc).__name__}), flush=True)
+        return None
+
+
 def build_dashboard_snapshot_payloads(
     db_path: Path,
     *,
@@ -315,6 +343,7 @@ def build_dashboard_snapshot_payloads(
         has_more = bool(global_oldest and cursor_oldest > global_oldest)
 
     history = _history_payload(series=series, bootstrap_meta=bootstrap_meta)
+    bootstrap["battery_health"] = _battery_health(history, bootstrap)
     return {
         BOOTSTRAP_KIND: bootstrap,
         HISTORY_KIND: history,
@@ -491,9 +520,9 @@ def _write_dashboard_snapshots_once(
             include_static=True,
             **_verified_slice_source(source_client),
         )
-        payloads = {
-            BOOTSTRAP_KIND: build_bootstrap_payload(bootstrap_slice),
-        }
+        bootstrap = build_bootstrap_payload(bootstrap_slice)
+        bootstrap["battery_health"] = _battery_health(_published_history_for_health(storage_client), bootstrap)
+        payloads = {BOOTSTRAP_KIND: bootstrap}
     else:
         existing_history = None if full_history_rebuild else existing_history_candidate
         payloads = build_dashboard_snapshot_payloads(db_path, existing_history=existing_history)

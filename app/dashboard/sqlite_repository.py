@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from app.dashboard.repositories import DashboardLoadRequest, DashboardQuerySnapshot
-from app.dashboard.aggregation import _monitoring_history_start
+from app.dashboard.aggregation import _monitoring_history_start, battery_flow_row
 from app.dashboard.repository_support import pick_min_max_dates as _pick_min_max_dates, rows_to_dicts as _rows_to_dicts, to_date_or_none as _to_date_or_none
+from app.domain.battery_capacity import full_discharge_by_date
 
 
 def _sqlite_table_exists(conn: sqlite3.Connection, table: str) -> bool:
@@ -220,12 +221,12 @@ def load_sqlite_query_snapshot(db_path: Path, request: DashboardLoadRequest) -> 
                     "charge_kwh": authoritative.get("charge_kwh") if authoritative.get("charge_kwh") is not None else raw.get("charge_kwh"),
                     "discharge_kwh": authoritative.get("discharge_kwh") if authoritative.get("discharge_kwh") is not None else raw.get("discharge_kwh"),
                 })
+            full_discharges = full_discharge_by_date(_rows_to_dicts(conn.execute("""
+                SELECT ts, charge_kwh, discharge_kwh, soc_percent FROM monitoring_samples
+                WHERE substr(ts,1,10) >= date(?, '-1 day') AND substr(ts,1,10) <= ?
+                """, (start_date, end_date_iso)).fetchall()))
             battery_flow_daily = [
-                {
-                    "date": row["date"],
-                    "charge_kwh": row.get("charge_kwh"),
-                    "discharge_kwh": row.get("discharge_kwh"),
-                }
+                battery_flow_row(row, full_discharges.get(str(row["date"])))
                 for row in monitoring_daily
                 if start_date <= str(row.get("date", "")) <= end_date_iso
             ]

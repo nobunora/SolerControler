@@ -185,7 +185,6 @@ def test_final_hourly_pv_drives_night_target_once_with_exact_windows(monkeypatch
     assert prepared.inputs.predicted_morning_pv_kwh_override == sum(pv[h] for h in range(7, 10))
     assert prepared.inputs.predicted_midday_surplus_kwh_override == max(0, sum(pv[h] - 0.1 for h in range(10, 16)))
     assert prepared.inputs.temp_forecast_c == prepared.inputs.battery_temp_c == 0.0
-    assert prepared.inputs.cycle_count == config.cycle_count
 
 
 def test_hourly_validation_keeps_zero_and_rejects_bool_missing_nonfinite():
@@ -317,7 +316,7 @@ def test_real_optimizer_to_plan_persistence_keeps_single_trace_and_hourly_source
     coefficients = EnergyModelCoefficients(soc_per_kwh_charge=10.0, soc_per_kwh_discharge=10.0, soc_drift_per_slot=0.0,
         battery_round_trip_efficiency=0.9, battery_usable_capacity_kwh=10.0, pv_self_consumption_ratio=0.7,
         pv_direct_use_ratio=0.5, pv_to_battery_ratio=0.2, pv_kwh_per_sunhour=2.0,
-        pv_temp_coeff_per_deg=-0.01, battery_temp_coeff_per_deg=-0.01, battery_cycle_capacity_fade_per_cycle=0.001)
+        pv_temp_coeff_per_deg=-0.01, battery_temp_coeff_per_deg=-0.01)
     rows = [{"dt": datetime(2026, 10, 8) + timedelta(minutes=30 * i), "pv": 0.1, "load": 0.1, "buy": 0.0, "sell": 0.0, "soc": 30.0}
             for i in range(48 * 7)]
     day = date(2026, 10, 15)

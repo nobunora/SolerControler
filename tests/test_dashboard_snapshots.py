@@ -164,3 +164,41 @@ def test_first_run_outside_slot_23_builds_bootstrap_only(
     assert (tmp_path / "bootstrap.json.gz").exists()
     assert not (tmp_path / "history.json.gz").exists()
 
+
+
+def _flow(day: str, **values: float) -> dict[str, object]:
+    return {"date": day, "charge_kwh": 9.0, "discharge_kwh": 8.3, **values}
+
+
+def test_battery_health_uses_all_history_and_prefers_recent_rows() -> None:
+    history = {"battery_flow_daily": [_flow("2026-04-17"), _flow("2026-09-19", full_discharge_kwh=1.0)], "pv_daily": []}
+    bootstrap = {"battery_flow_daily": [_flow("2026-09-19", full_discharge_kwh=8.0), _flow("2026-09-20")], "pv_daily": []}
+    health = dashboard_snapshots._battery_health(history, bootstrap)
+    assert health["observed_from"] == "2026-04-17" and health["equivalent_cycles"] == 3
+    assert health["months"][-1] == {"month": "2026-09", "samples": 1, "capacity_kwh": 8.0}
+    # 履歴がなければ、最近の行だけで「使い始めから」とは言わない。
+    assert dashboard_snapshots._battery_health(None, bootstrap) == {}
+
+
+def test_bootstrap_only_publication_reads_the_published_history_once_and_survives_its_failure(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.delenv("DASHBOARD_SNAPSHOT_GCS_PREFIX", raising=False)
+    monkeypatch.delenv("NIGHT_PLAN_ARCHIVE_GCS_PREFIX", raising=False)
+    monkeypatch.setenv("DATA_BACKEND", "sqlite")
+    monkeypatch.setenv("DASHBOARD_SNAPSHOT_LOCAL_DIR", str(tmp_path))
+    loads: list[int] = []
+    monkeypatch.setattr(dashboard_snapshots, "load_dashboard_slice", lambda *_, **options: loads.append(options["window_days"]) or _slice())
+    history = {"meta": {"snapshot_kind": HISTORY_KIND, "snapshot_schema_version": 1}, "battery_flow_daily": [_flow("2026-04-17")]}
+    (tmp_path / "history.json.gz").write_bytes(artifact_from_payload(HISTORY_KIND, history).gzip_bytes)
+
+    def published() -> dict[str, object]:
+        clear_snapshot_cache()
+        dashboard_snapshots.write_dashboard_snapshots(tmp_path / "unused.db")
+        artifact = load_precomputed_snapshot(BOOTSTRAP_KIND, use_cache=False)
+        assert artifact is not None
+        return json.loads(artifact.raw)["battery_health"]
+
+    assert published()["equivalent_cycles"] == 1
+    assert loads == [31]  # データベースからは31日分だけ。
+    (tmp_path / "history.json.gz").write_bytes(b"broken")
+    assert published() == {}
+    assert "dashboard_battery_health_unavailable" in capsys.readouterr().out

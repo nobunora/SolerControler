@@ -29,9 +29,8 @@ class EnergyModelCoefficients:
     pv_kwh_per_sunhour: float
     pv_temp_coeff_per_deg: float
 
-    # Battery degradation / environment placeholders
+    # Battery environment placeholder
     battery_temp_coeff_per_deg: float
-    battery_cycle_capacity_fade_per_cycle: float
 
 
 @dataclass(frozen=True)
@@ -44,7 +43,6 @@ class NightChargeInputs:
     morning_pv_ratio: float
     midday_surplus_ratio: float
     reserve_soc_percent: float
-    cycle_count: float
     battery_temp_c: float
     predicted_pv_kwh_override: float | None = None
     predicted_morning_pv_kwh_override: float | None = None
@@ -187,7 +185,6 @@ def fit_coefficients_from_rows(rows: list[dict[str, float | str | datetime]]) ->
         # Temperature response is fitted and gated separately from measured AC
         # charge/discharge response; an unlearned temperature effect is neutral.
         battery_temp_coeff_per_deg=0.0,
-        battery_cycle_capacity_fade_per_cycle=0.00030,
     )
 
 
@@ -203,14 +200,12 @@ def forecast_pv_energy_kwh(
 
 def effective_capacity_kwh(
     coeff: EnergyModelCoefficients,
-    cycle_count: float,
     battery_temp_c: float,
     temp_ref_c: float = 25.0,
 ) -> float:
-    # Capacity corrections may reduce the fitted capacity, never restore aging losses.
-    cycle_factor = min(1.0, max(0.6, 1.0 - coeff.battery_cycle_capacity_fade_per_cycle * max(0.0, cycle_count)))
+    # 容量は直近の実績から推定しており、これまでの劣化をすでに含む。サイクル数による低下を重ねて引かない。
     temp_factor = max(0.7, 1.0 + coeff.battery_temp_coeff_per_deg * (battery_temp_c - temp_ref_c))
-    return coeff.battery_usable_capacity_kwh * cycle_factor * temp_factor
+    return coeff.battery_usable_capacity_kwh * temp_factor
 
 
 def _simulate_daytime(
@@ -379,7 +374,6 @@ def compute_night_charge_target(
 ) -> NightChargeResult:
     cap_eff = effective_capacity_kwh(
         coeff=coeff,
-        cycle_count=inp.cycle_count,
         battery_temp_c=inp.battery_temp_c,
     )
     e_now = cap_eff * inp.soc_now_percent / 100.0

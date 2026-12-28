@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from google.cloud.firestore import transactional
+from app.domain.battery_capacity import discharge_began_previous_day, full_discharge_by_date
 from app.domain.measurement_time import CSV_TIME_BASIS, csv_soc_effective_at
 
 from app.operations.forecast_persistence import (
@@ -550,6 +551,19 @@ def _log_monitoring_daily_source_quality(day: str, metrics: dict[str, float | st
                           "sample_count": count, "missing_fields": missing}), flush=True)
 
 
+def _full_discharge_kwh(client: Any, day_key: str, rows: list[dict[str, Any]], deadline: float | None) -> float | None:
+    """この日に空になった、満充電からの放電量。前日から続く日だけ、読んでいない前日分(最大46件)を読み足す。"""
+    previous_day = (datetime.fromisoformat(day_key) - timedelta(days=1)).date().isoformat()
+    rows = [row for row in rows if str(row["ts"])[:10] in (previous_day, day_key)]
+    read_from = min((str(row["ts"]) for row in rows), default="")
+    if read_from[:16] > f"{previous_day}T00:00" and discharge_began_previous_day(rows, day_key):
+        query = (client.collection("monitoring_samples").where("ts", ">=", f"{previous_day}T00:00:00")
+                 .where("ts", "<", read_from).limit(48))
+        rows = [*({**(doc.to_dict() or {}), "ts": str((doc.to_dict() or {}).get("ts", doc.id))}
+                  for doc in query.stream(**_monitoring_recalc_rpc(deadline))), *rows]
+    return full_discharge_by_date(rows).get(day_key)
+
+
 def recalc_monitoring_daily_metrics(
     client: Any,
     *,
@@ -681,6 +695,7 @@ def recalc_monitoring_daily_metrics(
         metrics.setdefault("day_buy_kwh", None)
         metrics.setdefault("night_buy_kwh", None)
         metrics["review_night_charge_kwh"] = review_night_charge_by_day.get(day_key)
+        metrics["full_discharge_kwh"] = _full_discharge_kwh(client, day_key, rows, deadline)
         _log_monitoring_daily_source_quality(day_key, metrics)
         payload = {"date": day_key, **metrics, "updated_at": updated_at}
         batch.set(client.collection("dashboard_daily_metrics").document(day_key), payload, merge=True)

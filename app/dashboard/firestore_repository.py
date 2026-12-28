@@ -13,7 +13,7 @@ from app.dashboard.schedule import _build_latest_schedule_from_events, _default_
 from app.dashboard.aggregation import (
     _build_cost_monthly, _build_energy_daily, _aggregation_close_day,
     _accounting_month_label, _accounting_period_bounds, _date_add_iso,
-    _today_jst_iso, _monitoring_history_start,
+    _today_jst_iso, _monitoring_history_start, battery_flow_row,
 )
 from app.dashboard.slice_assembler import (
     build_dashboard_slice as _build_dashboard_slice,
@@ -123,7 +123,7 @@ def _firestore_monitoring_daily(
         fields=[
             "actual_pv_kwh", "actual_load_kwh", "buy_kwh", "sell_kwh", "charge_kwh", "discharge_kwh",
             "day_buy_kwh", "night_buy_kwh", "review_night_charge_kwh", "morning_soc_percent",
-            "soc_min_percent", "soc_max_percent", "day_soc_max_percent", "sample_count", "first_sample_at", "latest_sample_at",
+            "soc_min_percent", "soc_max_percent", "day_soc_max_percent", "sample_count", "first_sample_at", "latest_sample_at", "full_discharge_kwh",
         ],
     )
     daily_by_date = {str(row.get("date")): row for row in daily_rows if row.get("date")}
@@ -823,11 +823,7 @@ def load_firestore_slice(
         end_date_iso=end_date_iso,
     )
     battery_flow_daily = [
-        {
-            "date": row.get("date"),
-            "charge_kwh": row.get("charge_kwh"),
-            "discharge_kwh": row.get("discharge_kwh"),
-        }
+        battery_flow_row(row, row.get("full_discharge_kwh"))
         for row in monitoring_daily
         if start_date <= str(row.get("date", "")) <= end_date_iso
     ]

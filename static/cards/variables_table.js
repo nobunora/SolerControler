@@ -3,12 +3,10 @@
   const { displayFinite } = Dashboard.format;
   const { isIdealMaxModel, bindPvModelToForecast, pvModelTexts } = Dashboard.pvModel;
 
-  // 最下部の表に出す保存係数。計画または寿命グラフが実際に使うものだけを並べる。
+  // 最下部の表に出す保存係数。計画が実際に使うものだけを並べる。
   const WEAR_PARAMETERS = [
-    { name: "battery_usable_capacity_kwh", label: "実効蓄電容量", digits: 3, unit: " kWh", meaning: "実績から推定した、いま使える容量。劣化が進むと小さくなる" },
-    { name: "battery_round_trip_efficiency", label: "蓄電池の往復効率", digits: 4, unit: "", meaning: "充電した電力のうち取り出せる割合の推定値。低下は劣化の目安" },
-    { name: "battery_cycle_capacity_fade_per_cycle", label: "1サイクルあたりの容量低下率", digits: 5, unit: "", constant: true, meaning: "寿命グラフの計算に使用" },
-    { name: "battery_temp_coeff_per_deg", label: "気温1℃あたりの容量変化率", digits: 5, unit: "", constant: true, meaning: "寿命グラフの計算に使用" },
+    { name: "battery_usable_capacity_kwh", label: "計画に使う蓄電容量", digits: 3, unit: " kWh", meaning: "直近7日の充放電とSOCから推定。気温や使い方で日々動くため、劣化の判定には使わない" },
+    { name: "battery_round_trip_efficiency", label: "蓄電池の往復効率", digits: 4, unit: "", meaning: "充電した電力のうち取り出せる割合の推定値。計画に使用" },
   ];
 
   const shownNumber = (value) => displayFinite(value) === null ? "-" : String(value);
@@ -153,9 +151,17 @@
       .map(([label, unit, row]) => [responseGroup, label, fixed(row.mean_value, 4, unit), saveCount(row), "基準値（計画に採用された値は未保存）"]);
   }
 
-  function wearRows(params) {
-    return WEAR_PARAMETERS.map((item) => [item, savedParam(params, item.name)]).filter(([, row]) => row)
-      .map(([item, row]) => ["蓄電池の劣化", item.label, fixed(row.mean_value, item.digits, item.unit), item.constant ? "固定値" : saveCount(row), item.meaning]);
+  function wearRows(params, health) {
+    const wearGroup = "蓄電池の劣化";
+    const samples = `満充電→空 ${health.capacity_samples} 回`;
+    return [
+      ...WEAR_PARAMETERS.map((item) => [item, savedParam(params, item.name)]).filter(([, row]) => row)
+        .map(([item, row]) => [wearGroup, item.label, fixed(row.mean_value, item.digits, item.unit), saveCount(row), item.meaning]),
+      [wearGroup, "初期容量", fixed(health.initial_capacity_kwh, 1, " kWh"), "固定値", "劣化を比べる基準。使い始めの実測とカタログの初期実効容量が一致した値"],
+      [wearGroup, "実測の残り容量", fixed(health.capacity_kwh, 2, " kWh"), samples, "満充電から空まで取り出せた量の中央値。気温20℃相当"],
+      [wearGroup, "1サイクルあたりの容量低下率", fixed(health.fade_per_cycle, 5), samples, "使い始めからの実測の低下 ÷ 等価サイクル。時間による劣化も含む"],
+      [wearGroup, "気温1℃あたりの容量変化率", fixed(health.capacity_change_per_deg, 5), "固定値", "実測の残り容量を20℃相当にそろえる補正に使用。計画の容量には使わない"],
+    ];
   }
 
   function variableRows(store, summary, binding) {
@@ -171,7 +177,7 @@
       ...(binding.status === "legacy" ? legacyModelRows(diagnostics) : []),
       ...loadRows(diagnostics.forecast_correction || {}),
       ...responseRows(decision, store.params),
-      ...wearRows(store.params),
+      ...wearRows(store.params, store.batteryHealth),
     ].filter(([, , value]) => value !== null && value !== undefined);
   }
 

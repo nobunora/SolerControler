@@ -69,6 +69,15 @@ function review(date) {
     analog_date: "2026-07-02", analog_similarity: 0.913, analog_weather: "晴れ", analog_max_temp_c: 33.2, analog_min_temp_c: null };
 }
 
+// サーバーが全履歴からまとめた、使い始めからの蓄電池の値。
+function batteryHealth() {
+  return { initial_capacity_kwh: 8.3, capacity_change_per_deg: 0.0009, observed_from: "2026-04-17", observed_to: TODAY, total_days: 95,
+    charge_kwh: 812.4, charge_days: 95, discharge_kwh: 700.5, discharge_days: 94, equivalent_cycles: 84.4, monthly_cycles: 27, capacity_kwh: 8.151, capacity_samples: 10,
+    capacity_from: "2026-05-20", capacity_to: "2026-07-18", fade_per_cycle: 0.000213, eighty_percent_year: 2029,
+    months: [{ month: "2026-04", samples: 1, capacity_kwh: 8.31 }, { month: "2026-05", samples: 9, capacity_kwh: 8.223 },
+      { month: "2026-06", samples: 0, capacity_kwh: null }, { month: "2026-07", samples: 2, capacity_kwh: 8.151 }] };
+}
+
 function fullPayload() {
   return {
     ...dailyPayload("2026-06-15", TODAY, { kwhBefore: 350, yenBefore: 3400 }),
@@ -84,8 +93,8 @@ function fullPayload() {
       plan_updated_at: "2026-07-19T16:31:16Z", constraints: { fixed: [{ id: "night-stop", description: "23時から7時は放電しない" }, { id: "off", enabled: false }] } },
     model_parameters: [
       { name: "battery_usable_capacity_kwh", mean_value: 8.6 }, { name: "battery_round_trip_efficiency", mean_value: 0.93 },
-      { name: "battery_cycle_capacity_fade_per_cycle", mean_value: 0.0003 }, { name: "battery_temp_coeff_per_deg", mean_value: 0.004 },
     ],
+    battery_health: batteryHealth(),
     dashboard_warnings: [{ severity: "danger", title: "警告<1>", message: "確認 & 対応" }, { code: "only_code" }],
     pv_forecast_diagnostics: {}, daily_review: review("2026-07-19"), daily_reviews: [review("2026-07-18"), review("2026-07-19")],
     meta: { aggregation_close_day: 14, oldest_loaded_date: "2026-06-15", newest_loaded_date: TODAY,
@@ -211,10 +220,10 @@ async function collect({ harness, fixture }) {
   });
   await single("no_hourly_rows", (payload) => { payload.forecast_hourly = []; payload.daily_review = null; payload.daily_reviews = []; });
   await single("small_fixture", () => {}, fixture());
-  await single("battery_wear_and_cold", (payload) => {
-    payload.battery_flow_daily.forEach((row) => { row.discharge_kwh = row.date === "2026-07-16" ? null : 900; });
-    payload.model_parameters.find((row) => row.name === "battery_temp_coeff_per_deg").mean_value = -0.05;
-    payload.model_parameters[0].mean_value = "bad";
+  await single("battery_health_missing", (payload) => { delete payload.battery_health; });
+  await single("battery_health_too_few", (payload) => {
+    Object.assign(payload.battery_health, { capacity_kwh: null, capacity_samples: 0, monthly_cycles: null, fade_per_cycle: null, eighty_percent_year: null });
+    payload.battery_health.months = [{ month: "2026-07", samples: 0, capacity_kwh: null }];
   });
   for (const [name, change] of [
     ["schedule_completed", { recorded_at: "2026-07-19T17:01:00Z", settings_completed: true, settings_completed_at: "2026-07-19T17:02:00Z", slot: "23", profile: "forced" }],
@@ -275,19 +284,18 @@ async function collect({ harness, fixture }) {
 }
 
 // 固定値の作り直しでは消えない、画面の約束。
-async function checkBatteryWearSpan({ harness }) {
-  // 年表示(2025-12-15から)のうち、放電データがあるのは4月21日からの91日だけ。1日1サイクル。
-  const payload = Object.assign(fullPayload(), { battery_flow_daily: [] });
-  for (let date = "2026-04-21"; date <= TODAY; date = addDays(date, 1)) payload.battery_flow_daily.push({ date, charge_kwh: 9, discharge_kwh: 8.6 });
-  const view = await harness(payload);
-  const life = (id) => view.elements.get(id).innerHTML;
-  assert.equal(life("lifeMonthlyCycles"), "データ不足", "six days are too short for a monthly average");
-  assert.equal(life("lifeEightyPercentYear"), "データ不足");
-  view.context.fetch = async () => ({ ok: true, json: async () => ({ ...historyPayload(), battery_flow_daily: [] }) });
-  await view.elements.get("periodYearBtn").listeners.click();
-  assert.equal(life("lifeEquivalentCycles"), "91.0<small>回</small>");
-  assert.equal(life("lifeMonthlyCycles"), "30.4<small>回/月</small>", "months without data must not dilute the average");
-  assert.equal(life("lifeEightyPercentYear"), "2028年<small>ごろ</small>");
+async function checkBatteryLifeIgnoresPeriod({ harness }) {
+  // 累計とサイクルと残り容量は使い始めからの値。表示期間や履歴の読込で変わらない。
+  const view = await harness(fullPayload());
+  const shown = () => JSON.stringify([["lifeTotalCharge", "lifeTotalDischarge", "lifeEquivalentCycles", "lifeEstimatedCapacity", "lifeEightyPercentYear", "lifeMonthlyCycles"]
+    .map((id) => view.elements.get(id).innerHTML), view.chart("batteryLifeChart").data]);
+  const before = shown();
+  assert.equal(view.elements.get("lifeEstimatedCapacity").innerHTML, "8.15 kWh / 98.2<small>%</small>", "the ratio is against the fixed initial capacity");
+  view.context.fetch = async () => ({ ok: true, json: async () => historyPayload() });
+  for (const id of ["periodYearBtn", "periodAllBtn", "periodMonthBtn"]) {
+    await view.elements.get(id).listeners.click();
+    assert.equal(shown(), before, id);
+  }
 }
 
 async function checkStableTotals({ harness }) {
@@ -339,7 +347,7 @@ async function run(tools, { update = false } = {}) {
     assert.deepEqual(Object.keys(actual[name]), Object.keys(sections), `${name}: changed parts`);
     for (const [key, value] of Object.entries(sections)) assert.deepEqual(actual[name][key], value, `${name} / ${key}`);
   }
-  await checkBatteryWearSpan(tools);
+  await checkBatteryLifeIgnoresPeriod(tools);
   await checkStableTotals(tools);
   console.log("dashboard render characterization: PASS");
 }

@@ -149,15 +149,14 @@ def _inputs(case: Case) -> tuple[EnergyModelContext, NightChargePreparation, PvF
     config = EnergyModelConfig(
         artifacts_dir=Path("artifacts"), latitude=35.0, longitude=139.0, timezone="Asia/Tokyo",
         consumption_min_training_days=1, consumption_fallback_window_days=7, reserve_soc_percent=case.reserve,
-        cycle_count=0.0, battery_temp_c=None, pv_midday_load_fraction=0.46, daytime_soc_step_percent=5.0,
+        battery_temp_c=None, pv_midday_load_fraction=0.46, daytime_soc_step_percent=5.0,
         daytime_target_peak_soc_percent=99.0, daytime_buy_tolerance_kwh=0.05, daytime_sell_tolerance_kwh=0.1,
         cost_optimization_enabled=case.cost_enabled, cost_respect_morning_headroom_cap=case.respect_morning,
         cost_soc_step_percent=5.0, cost_weather_upside_z=3.5, cost_min_pv_multiplier=0.0, cost_max_pv_multiplier=3.0)
     coefficients = EnergyModelCoefficients(
         soc_per_kwh_charge=9.5, soc_per_kwh_discharge=10.5, soc_drift_per_slot=0.0, battery_round_trip_efficiency=0.9,
         battery_usable_capacity_kwh=10.0, pv_self_consumption_ratio=0.7, pv_direct_use_ratio=0.5, pv_to_battery_ratio=0.2,
-        pv_kwh_per_sunhour=2.0, pv_temp_coeff_per_deg=-0.01, battery_temp_coeff_per_deg=-0.01,
-        battery_cycle_capacity_fade_per_cycle=0.001)
+        pv_kwh_per_sunhour=2.0, pv_temp_coeff_per_deg=-0.01, battery_temp_coeff_per_deg=-0.01)
     context = EnergyModelContext(
         config=config, csv_paths=[], rows=rows, coefficients=coefficients, historical_profile={},
         forecast={"weather_class": case.weather, "temp_c": 18.0, "shortwave_radiation_sum_mj_m2": "14.2"},

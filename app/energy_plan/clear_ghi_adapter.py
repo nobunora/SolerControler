@@ -84,7 +84,7 @@ def _prepare_night_charge_from_hourly(context: EnergyModelContext, consumption: 
         sun_hours_forecast=_to_optional_float(forecast.get("sun_hours")) or 0.0, temp_forecast_c=temp_c,
         daytime_load_forecast_kwh=sum(load[h] for h in range(7, 23)), morning_load_forecast_kwh=sum(load[h] for h in range(7, 10)),
         morning_pv_ratio=context.historical_profile["morning_pv_ratio"], midday_surplus_ratio=context.historical_profile["midday_surplus_ratio"],
-        reserve_soc_percent=config.reserve_soc_percent, cycle_count=config.cycle_count,
+        reserve_soc_percent=config.reserve_soc_percent,
         battery_temp_c=config.battery_temp_c if config.battery_temp_c is not None else temp_c,
         predicted_pv_kwh_override=sum(pv[h] for h in range(7, 23)), predicted_morning_pv_kwh_override=sum(pv[h] for h in range(7, 10)),
         predicted_midday_surplus_kwh_override=max(0.0, sum(pv[h] - load[h] for h in range(10, 16))),

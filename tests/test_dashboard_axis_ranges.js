@@ -35,7 +35,8 @@ async function tests() {
   assert.equal(h.chart("pvChart").options.scales.y.ticks.callback(0.30000000000000004), "0.3kWh");
   const stacked = h.chart("batteryLifeChart");
   // 個別値だけの軸は-50〜75で止まるため、積み上げ合計±80を見落とすと必ず失敗する。
-  stacked.data.datasets.forEach((dataset, index) => { dataset.data = [index % 2 ? -40 : 40]; });
+  stacked.options.scales.y.stacked = true;
+  stacked.data.datasets = [40, -40, 40, -40].map((value) => ({ data: [value], stack: "same" }));
   h.context.__chart = stacked;
   h.run("Dashboard.charts.ensureVisibleChartRanges(__chart)");
   assert.ok(stacked.options.scales.y.max >= 80, "positive stack sum must fit");
