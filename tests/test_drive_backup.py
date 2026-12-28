@@ -263,7 +263,9 @@ def _assert_archive_matches_manifest(files, generation_count):
 
 
 @pytest.mark.parametrize('manifest', [{}, {'archive_sha256': 'wrong'}])
-@pytest.mark.parametrize('previous', [b'broken-gzip', gzip.compress(b'[]'), gzip.compress(b'{"unexpected":true}'), gzip.compress(b'{}')])
+@pytest.mark.parametrize('previous', [b'broken-gzip', gzip.compress(b'[]'), gzip.compress(b'{"unexpected":true}'), gzip.compress(b'{}')],
+                         # gzipは作成時刻を含む。名前に使うと並列のプロセスごとに変わり、収集に失敗する。
+                         ids=['broken-gzip', 'list', 'unexpected-object', 'empty-object'])
 def test_corrupt_archive_is_pinned_then_replaced_and_next_run_is_clean(tmp_path, capsys, previous, manifest):
     files = _ExistingDriveFiles(previous, dict(manifest))
     result = _run_cumulative(files, tmp_path / 'first')
