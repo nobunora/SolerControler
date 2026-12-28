@@ -122,7 +122,7 @@ def test_committed_actuals_resume_publication_without_download_or_save(monkeypat
 
 
 def test_import_record_write_retries_only_transient_failures(monkeypatch):
-    from google.api_core.exceptions import PermissionDenied, ServiceUnavailable
+    from google.api_core.exceptions import PermissionDenied, ResourceExhausted, ServiceUnavailable
     from app.operations import actual_import as worker
 
     waits = []
@@ -140,6 +140,10 @@ def test_import_record_write_retries_only_transient_failures(monkeypatch):
     recovered = document([ServiceUnavailable('overload')])
     worker._write_record(recovered, {'status': 'running'})
     assert recovered.calls == [{'status': 'running'}] * 2 and waits == [1]
+    waits.clear()
+    busy = document([ResourceExhausted('maximum bandwidth for writes')])
+    worker._write_record(busy, {'status': 'running'})
+    assert len(busy.calls) == 2 and waits == [1]
     waits.clear()
     permanent = document([ServiceUnavailable('overload')] * 5)
     with pytest.raises(ServiceUnavailable):
