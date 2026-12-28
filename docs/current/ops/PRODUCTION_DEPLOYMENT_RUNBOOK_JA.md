@@ -448,18 +448,18 @@ pwsh -NoProfile -File scripts/repin_drive_backup_image_from_env.ps1 -Apply
 
 ### クラウドの保存量を抑える設定
 
-Firestoreの索引から外す項目と、古いimageの自動整理を、次の1つのスクリプトで設定する。既定は読み取りだけである。
+どちらも既定は読み取りだけである。
 
 ```powershell
-pwsh -NoProfile -File scripts/apply_storage_policies_from_env.ps1 -ValidateOnly
-pwsh -NoProfile -File scripts/apply_storage_policies_from_env.ps1 -Apply
+pwsh -NoProfile -File scripts/apply_firestore_index_exemptions_from_env.ps1 -ValidateOnly
+pwsh -NoProfile -File scripts/cleanup_container_images_from_env.ps1 -ValidateOnly
 ```
 
-- 索引から外すのは、検索に使わない夜間計画の詳細と天気予報の本文だけ。データは消えず、文書単位の読み取りも変わらない。
+- 索引: 検索に使わない夜間計画の詳細と天気予報の本文だけを外す(`-Apply`)。データは消えず、文書単位の読み取りも変わらない。
   これらの項目を検索条件に使う変更をする場合は、先に一覧から外して索引を戻す。
-- imageは30日を過ぎると自動で消える。使用中かどうかに関係なく、各imageの新しい5版は残る。
+- image: 使用中のものと、種類ごとの最新1版だけを残す(2026-12-28 利用者指示)。明示`forecast`と`dashboard`の反映が
+  成功すると、正規の入口が自動で掃除する。掃除に失敗しても反映は成功のままで、警告と手動の命令を表示する。
   それより古い版へ戻す必要がある場合は、該当commitから作り直す。
-- 途中で失敗しても、済んだ項目は次回に飛ばす。
 
 ### 失敗のメール通知の設定
 

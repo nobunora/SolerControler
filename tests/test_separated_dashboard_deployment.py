@@ -46,6 +46,9 @@ def test_separated_scope_never_expands_dashboard_into_control(
     (tmp_path / "deploy_separated_forecast_from_env.ps1").write_text(
         "param($StatePath,$Resume,$AdapterProofFixturePath)\nWrite-Output 'forecast'", encoding="utf-8"
     )
+    (tmp_path / "cleanup_container_images_from_env.ps1").write_text(
+        "param([switch]$Apply)\nSet-Content -LiteralPath \"$PSScriptRoot/cleanup.txt\" -Value $Apply", encoding="utf-8"
+    )
     completed = _run(tmp_path, r"""
 . (Join-Path (Split-Path $env:TEST_DEPLOY_SCRIPT) 'production_env.ps1')
 function Get-ProductionEnv { param($Name, $Default) return $env:TEST_LAYOUT }
@@ -79,6 +82,8 @@ Set-Content -LiteralPath $routePath -Value ($route + "`nWrite-Output 'dashboard'
     else:
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout.strip().splitlines()[-1] == expected
+    # 経路の抜き出しの範囲では、imageの掃除は予測の反映が成功した後だけに呼ばれる。
+    assert (tmp_path / "cleanup.txt").exists() is (expected == "forecast")
 
 
 FAKE_CLOUD = r"""
