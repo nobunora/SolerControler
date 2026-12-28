@@ -6,6 +6,9 @@
     // バックエンドと同じ昼夜の境界（07:00と23:00）。設定の時刻がない場合に使う。
     const DAY_START_MINUTE = 7 * 60;
     const NIGHT_START_MINUTE = 23 * 60;
+    // 月平均サイクルは1か月の平均日数で換算し、曜日の偏りが残る1週間未満のデータでは出さない。
+    const AVERAGE_MONTH_DAYS = 365.25 / 12;
+    const MIN_WEAR_DAYS = 7;
     const { plannedBatteryValues, forecastSocFromLatestActual } = window.DashboardCalculations;
     const dashboardDates = window.DashboardDates;
     const dashboardApi = window.DashboardApi;
@@ -1479,12 +1482,15 @@
       el.innerHTML = unit ? `${escapeHtml(text)}<small>${escapeHtml(unit)}</small>` : escapeHtml(text);
     }
 
-    function monthSpan(startIso, endIso) {
-      const start = isoParts(startIso);
-      const end = isoParts(endIso);
-      if (!start || !end) return 1;
-      const months = (end.year - start.year) * 12 + (end.month - start.month) + (end.day >= start.day ? 1 : 0.5);
-      return Math.max(1, months);
+    // 充放電を取得できた最初の日から最後の日までの月数。日数が少なすぎて平均が当てにならない場合は null。
+    function observedMonths(dates) {
+      const observed = dates.filter((day) => {
+        const flow = store.batteryFlow.get(day);
+        return displayFinite(flow?.charge_kwh) !== null || displayFinite(flow?.discharge_kwh) !== null;
+      });
+      if (!observed.length) return null;
+      const days = (Date.parse(observed[observed.length - 1]) - Date.parse(observed[0])) / 86400000 + 1;
+      return days < MIN_WEAR_DAYS ? null : days / AVERAGE_MONTH_DAYS;
     }
 
     // 月別の推定容量内訳。放電量から求めた劣化、月数に比例する劣化、平均気温による補正に分ける。
@@ -1536,10 +1542,15 @@
       const equivalentCycles = total("discharge_kwh") / baseCapacity;
       const cycleLoss = Math.min(baseCapacity * 0.8, baseCapacity * cycleFadePerCycle * equivalentCycles);
       const capacity = Math.max(baseCapacity * 0.2, baseCapacity - cycleLoss);
-      const monthlyCycles = equivalentCycles / monthSpan(dates[0], dates[dates.length - 1]);
-      const lossPerMonth = baseCapacity * cycleFadePerCycle * monthlyCycles + monthlyCalendarLoss;
       setLifeText("lifeEquivalentCycles", equivalentCycles.toFixed(1), "回");
       setLifeText("lifeEstimatedCapacity", `${capacity.toFixed(2)} kWh / ${(capacity / baseCapacity * 100).toFixed(1)}`, "%");
+      const months = observedMonths(dates);
+      if (months === null) {
+        for (const id of ["lifeEightyPercentYear", "lifeMonthlyCycles"]) setLifeText(id, "データ不足");
+        return;
+      }
+      const monthlyCycles = equivalentCycles / months;
+      const lossPerMonth = baseCapacity * cycleFadePerCycle * monthlyCycles + monthlyCalendarLoss;
       setLifeText("lifeEightyPercentYear", `${yearAtEightyPercent(capacity - baseCapacity * 0.8, lossPerMonth)}年`, "ごろ");
       setLifeText("lifeMonthlyCycles", monthlyCycles.toFixed(1), "回/月");
     }

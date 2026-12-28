@@ -270,6 +270,22 @@ async function collect({ harness, fixture }) {
   return results;
 }
 
+// 固定値の作り直しでは消えない、画面の約束。
+async function checkBatteryWearSpan({ harness }) {
+  // 年表示(2025-12-15から)のうち、放電データがあるのは4月21日からの91日だけ。1日1サイクル。
+  const payload = Object.assign(fullPayload(), { battery_flow_daily: [] });
+  for (let date = "2026-04-21"; date <= TODAY; date = addDays(date, 1)) payload.battery_flow_daily.push({ date, charge_kwh: 9, discharge_kwh: 8.6 });
+  const view = await harness(payload);
+  const life = (id) => view.elements.get(id).innerHTML;
+  assert.equal(life("lifeMonthlyCycles"), "データ不足", "six days are too short for a monthly average");
+  assert.equal(life("lifeEightyPercentYear"), "データ不足");
+  view.context.fetch = async () => ({ ok: true, json: async () => ({ ...historyPayload(), battery_flow_daily: [] }) });
+  await view.elements.get("periodYearBtn").listeners.click();
+  assert.equal(life("lifeEquivalentCycles"), "91.0<small>回</small>");
+  assert.equal(life("lifeMonthlyCycles"), "30.4<small>回/月</small>", "months without data must not dilute the average");
+  assert.equal(life("lifeEightyPercentYear"), "2028年<small>ごろ</small>");
+}
+
 // 先頭の状態と同じ部分は記録せず、差だけを残して固定値を読める大きさに保つ。
 function compact(results) {
   const [baseName] = Object.keys(results);
@@ -300,6 +316,7 @@ async function run(tools, { update = false } = {}) {
     assert.deepEqual(Object.keys(actual[name]), Object.keys(sections), `${name}: changed parts`);
     for (const [key, value] of Object.entries(sections)) assert.deepEqual(actual[name][key], value, `${name} / ${key}`);
   }
+  await checkBatteryWearSpan(tools);
   console.log("dashboard render characterization: PASS");
 }
 

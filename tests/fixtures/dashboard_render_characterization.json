@@ -87,8 +87,8 @@
   "lifeTotalDischarge": {"innerHTML":"41.9<small>kWh（取得済み6/6日）</small>"},
   "lifeEquivalentCycles": {"innerHTML":"4.9<small>回</small>"},
   "lifeEstimatedCapacity": {"innerHTML":"8.59 kWh / 99.9<small>%</small>"},
-  "lifeEightyPercentYear": {"innerHTML":"2036年<small>ごろ</small>"},
-  "lifeMonthlyCycles": {"innerHTML":"4.9<small>回/月</small>"},
+  "lifeEightyPercentYear": {"innerHTML":"データ不足"},
+  "lifeMonthlyCycles": {"innerHTML":"データ不足"},
   "constraintGantt": {"innerHTML":"\n        <div class=\"gantt-axis\"><div>時間（JST）</div><div class=\"gantt-hours\"><span style=\"left:0%\">00:00</span><span style=\"left:4.166666666666666%\">01:00</span><span style=\"left:8.333333333333332%\">02:00</span><span style=\"left:12.5%\">03:00</span><span style=\"left:16.666666666666664%\">04:00</span><span style=\"left:20.833333333333336%\">05:00</span><span style=\"left:25%\">06:00</span><span style=\"left:29.166666666666668%\">07:00</span><span style=\"left:33.33333333333333%\">08:00</span><span style=\"left:37.5%\">09:00</span><span style=\"left:41.66666666666667%\">10:00</span><span style=\"left:45.83333333333333%\">11:00</span><span style=\"left:50%\">12:00</span><span style=\"left:54.166666666666664%\">13:00</span><span style=\"left:58.333333333333336%\">14:00</span><span style=\"left:62.5%\">15:00</span><span style=\"left:66.66666666666666%\">16:00</span><span style=\"left:70.83333333333334%\">17:00</span><span style=\"left:75%\">18:00</span><span style=\"left:79.16666666666666%\">19:00</span><span style=\"left:83.33333333333334%\">20:00</span><span style=\"left:87.5%\">21:00</span><span style=\"left:91.66666666666666%\">22:00</span><span style=\"left:95.83333333333334%\">23:00</span><span style=\"left:100%\">24:00</span></div></div>\n        <div class=\"gantt-row\"><div class=\"gantt-label\">実行計画</div><div class=\"gantt-track\"><div class=\"gantt-bar bar-plan-night\" style=\"left:8.333333333333332%;width:11.25%\">夜間充電（計画） 02:00-04:42</div><div class=\"gantt-bar bar-plan-day\" style=\"left:29.166666666666668%;width:66.66666666666666%\">日中放電 07:00-23:00</div></div></div>\n        <div class=\"gantt-row\"><div class=\"gantt-label\">制約レイヤー</div><div class=\"gantt-track\"><div class=\"gantt-bar bar-fixed-stop\" style=\"left:95.83333333333334%;width:4.166666666666666%\">放電禁止 23:00-07:00</div><div class=\"gantt-bar bar-fixed-stop\" style=\"left:0%;width:29.166666666666668%\">放電禁止 23:00-07:00</div><div class=\"gantt-bar bar-fixed-free\" style=\"left:29.166666666666668%;width:66.66666666666666%\">放電許可 07:00-23:00</div></div></div>\n        <div class=\"gantt-notes\">SOC(安心)=20 / SOC(経済・グリーン)=0 / 充電時間帯SOC上限=100<br><span class=\"gantt-status-icon\">計画値</span>計画更新: 2026/7/20 1:31:16 / 実機への設定結果はこの画面に記録がありません<br><code>night-stop</code> 23時から7時は放電しない<br>夜間充電は採用中の計画の時間帯です（02:00 開始、04:42 停止見込み）。目標SOCに達した時点で停止するため、実際の停止時刻とは異なる場合があります。</div>\n      "},
   "requests": []
 },
@@ -287,8 +287,6 @@
   "lifeTotalDischarge": {"innerHTML":"0.0<small>kWh（取得済み1/6日）</small>"},
   "lifeEquivalentCycles": {"innerHTML":"0.0<small>回</small>"},
   "lifeEstimatedCapacity": {"innerHTML":"9.00 kWh / 100.0<small>%</small>"},
-  "lifeEightyPercentYear": {"innerHTML":"2093年<small>ごろ</small>"},
-  "lifeMonthlyCycles": {"innerHTML":"0.0<small>回/月</small>"},
   "constraintGantt": {"innerHTML":"\n        <div class=\"gantt-axis\"><div>時間（JST）</div><div class=\"gantt-hours\"><span style=\"left:0%\">00:00</span><span style=\"left:4.166666666666666%\">01:00</span><span style=\"left:8.333333333333332%\">02:00</span><span style=\"left:12.5%\">03:00</span><span style=\"left:16.666666666666664%\">04:00</span><span style=\"left:20.833333333333336%\">05:00</span><span style=\"left:25%\">06:00</span><span style=\"left:29.166666666666668%\">07:00</span><span style=\"left:33.33333333333333%\">08:00</span><span style=\"left:37.5%\">09:00</span><span style=\"left:41.66666666666667%\">10:00</span><span style=\"left:45.83333333333333%\">11:00</span><span style=\"left:50%\">12:00</span><span style=\"left:54.166666666666664%\">13:00</span><span style=\"left:58.333333333333336%\">14:00</span><span style=\"left:62.5%\">15:00</span><span style=\"left:66.66666666666666%\">16:00</span><span style=\"left:70.83333333333334%\">17:00</span><span style=\"left:75%\">18:00</span><span style=\"left:79.16666666666666%\">19:00</span><span style=\"left:83.33333333333334%\">20:00</span><span style=\"left:87.5%\">21:00</span><span style=\"left:91.66666666666666%\">22:00</span><span style=\"left:95.83333333333334%\">23:00</span><span style=\"left:100%\">24:00</span></div></div>\n        <div class=\"gantt-row\"><div class=\"gantt-label\">実行計画</div><div class=\"gantt-track\"><div class=\"gantt-bar bar-plan-night\" style=\"left:16.666666666666664%;width:12.5%\">夜間充電 04:00-07:00</div><div class=\"gantt-bar bar-plan-day\" style=\"left:29.166666666666668%;width:66.66666666666666%\">日中放電 07:00-23:00</div></div></div>\n        <div class=\"gantt-row\"><div class=\"gantt-label\">制約レイヤー</div><div class=\"gantt-track\"><div class=\"gantt-bar bar-fixed-stop\" style=\"left:95.83333333333334%;width:4.166666666666666%\">放電禁止 23:00-07:00</div><div class=\"gantt-bar bar-fixed-stop\" style=\"left:0%;width:29.166666666666668%\">放電禁止 23:00-07:00</div><div class=\"gantt-bar bar-fixed-free\" style=\"left:29.166666666666668%;width:66.66666666666666%\">放電許可 07:00-23:00</div></div></div>\n        <div class=\"gantt-notes\">SOC(安心)=- / SOC(経済・グリーン)=- / 充電時間帯SOC上限=-<br><span class=\"gantt-status-icon warn\">! 設定未確認</span>更新: - / 完了確認: - / スロット: - / プロファイル: -</div>\n      "}
 },
 "battery_wear_and_cold": {
@@ -299,9 +297,7 @@
   "batteryLifeChart.tooltips": ["現在推定容量(kWh): 7.65","サイクル劣化(kWh): 1.35","カレンダー劣化(kWh): 0.00","温度容量補正(kWh): 0.00"],
   "lifeTotalDischarge": {"innerHTML":"4500.0<small>kWh（取得済み5/6日）</small>"},
   "lifeEquivalentCycles": {"innerHTML":"500.0<small>回</small>"},
-  "lifeEstimatedCapacity": {"innerHTML":"7.65 kWh / 85.0<small>%</small>"},
-  "lifeEightyPercentYear": {"innerHTML":"2026年<small>ごろ</small>"},
-  "lifeMonthlyCycles": {"innerHTML":"500.0<small>回/月</small>"}
+  "lifeEstimatedCapacity": {"innerHTML":"7.65 kWh / 85.0<small>%</small>"}
 },
 "schedule_completed": {
   "constraintGantt": {"innerHTML":"\n        <div class=\"gantt-axis\"><div>時間（JST）</div><div class=\"gantt-hours\"><span style=\"left:0%\">00:00</span><span style=\"left:4.166666666666666%\">01:00</span><span style=\"left:8.333333333333332%\">02:00</span><span style=\"left:12.5%\">03:00</span><span style=\"left:16.666666666666664%\">04:00</span><span style=\"left:20.833333333333336%\">05:00</span><span style=\"left:25%\">06:00</span><span style=\"left:29.166666666666668%\">07:00</span><span style=\"left:33.33333333333333%\">08:00</span><span style=\"left:37.5%\">09:00</span><span style=\"left:41.66666666666667%\">10:00</span><span style=\"left:45.83333333333333%\">11:00</span><span style=\"left:50%\">12:00</span><span style=\"left:54.166666666666664%\">13:00</span><span style=\"left:58.333333333333336%\">14:00</span><span style=\"left:62.5%\">15:00</span><span style=\"left:66.66666666666666%\">16:00</span><span style=\"left:70.83333333333334%\">17:00</span><span style=\"left:75%\">18:00</span><span style=\"left:79.16666666666666%\">19:00</span><span style=\"left:83.33333333333334%\">20:00</span><span style=\"left:87.5%\">21:00</span><span style=\"left:91.66666666666666%\">22:00</span><span style=\"left:95.83333333333334%\">23:00</span><span style=\"left:100%\">24:00</span></div></div>\n        <div class=\"gantt-row\"><div class=\"gantt-label\">実行計画</div><div class=\"gantt-track\"><div class=\"gantt-bar bar-plan-night\" style=\"left:8.333333333333332%;width:11.25%\">夜間充電（計画） 02:00-04:42</div><div class=\"gantt-bar bar-plan-day\" style=\"left:29.166666666666668%;width:66.66666666666666%\">日中放電 07:00-23:00</div></div></div>\n        <div class=\"gantt-row\"><div class=\"gantt-label\">制約レイヤー</div><div class=\"gantt-track\"><div class=\"gantt-bar bar-fixed-stop\" style=\"left:95.83333333333334%;width:4.166666666666666%\">放電禁止 23:00-07:00</div><div class=\"gantt-bar bar-fixed-stop\" style=\"left:0%;width:29.166666666666668%\">放電禁止 23:00-07:00</div><div class=\"gantt-bar bar-fixed-free\" style=\"left:29.166666666666668%;width:66.66666666666666%\">放電許可 07:00-23:00</div></div></div>\n        <div class=\"gantt-notes\">SOC(安心)=20 / SOC(経済・グリーン)=0 / 充電時間帯SOC上限=100<br><span class=\"gantt-status-icon ok\">✓ 設定正常完了</span>更新: 2026-07-19T17:01:00Z / 完了確認: 2026-07-19T17:02:00Z / スロット: 23 / プロファイル: forced<br><code>night-stop</code> 23時から7時は放電しない<br>夜間充電は採用中の計画の時間帯です（02:00 開始、04:42 停止見込み）。目標SOCに達した時点で停止するため、実際の停止時刻とは異なる場合があります。</div>\n      "}
@@ -371,8 +367,8 @@
   "lifeTotalDischarge": {"innerHTML":"607.4<small>kWh（取得済み86/218日）</small>"},
   "lifeEquivalentCycles": {"innerHTML":"70.6<small>回</small>"},
   "lifeEstimatedCapacity": {"innerHTML":"8.42 kWh / 97.9<small>%</small>"},
-  "lifeEightyPercentYear": {"innerHTML":"2031年<small>ごろ</small>"},
-  "lifeMonthlyCycles": {"innerHTML":"8.8<small>回/月</small>"},
+  "lifeEightyPercentYear": {"innerHTML":"2028年<small>ごろ</small>"},
+  "lifeMonthlyCycles": {"innerHTML":"23.4<small>回/月</small>"},
   "requests": ["/api/dashboard/history"],
   "periodPrevBtn": {"disabled":true}
 },
@@ -422,8 +418,8 @@
   "lifeTotalDischarge": {"innerHTML":"607.4<small>kWh（取得済み86/92日）</small>"},
   "lifeEquivalentCycles": {"innerHTML":"70.6<small>回</small>"},
   "lifeEstimatedCapacity": {"innerHTML":"8.42 kWh / 97.9<small>%</small>"},
-  "lifeEightyPercentYear": {"innerHTML":"2029年<small>ごろ</small>"},
-  "lifeMonthlyCycles": {"innerHTML":"17.7<small>回/月</small>"},
+  "lifeEightyPercentYear": {"innerHTML":"2028年<small>ごろ</small>"},
+  "lifeMonthlyCycles": {"innerHTML":"23.4<small>回/月</small>"},
   "periodPrevBtn": {"disabled":true}
 },
 "period_month_again": {
@@ -481,8 +477,8 @@
   "lifeTotalDischarge": {"innerHTML":"197.8<small>kWh（取得済み28/30日）</small>"},
   "lifeEquivalentCycles": {"innerHTML":"23.0<small>回</small>"},
   "lifeEstimatedCapacity": {"innerHTML":"8.54 kWh / 99.3<small>%</small>"},
-  "lifeEightyPercentYear": {"innerHTML":"2029年<small>ごろ</small>"},
-  "lifeMonthlyCycles": {"innerHTML":"15.3<small>回/月</small>"}
+  "lifeEightyPercentYear": {"innerHTML":"2028年<small>ごろ</small>"},
+  "lifeMonthlyCycles": {"innerHTML":"23.3<small>回/月</small>"}
 },
 "period_next_month": {
   "dailyKwhChart.dataset1": {"backgroundColor":"#14b86f","borderColor":"#14b86f","data":[533.7,540.1,null,547.1,554.4,562],"label":"取得済み累計 自家消費(kWh)","spanGaps":false,"tension":0,"type":"line","yAxisID":"y2"},
