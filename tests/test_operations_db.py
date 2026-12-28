@@ -8,7 +8,7 @@ import pytest
 from app.configuration.electricity_tariff import ElectricityRates
 from app.operations.cost_daily import DailyCostPolicy
 from app.operations import sqlite as ops
-from app.operations.domain import tiered_increment_cost
+from app.domain.tariff import tiered_day_increment_cost
 from app.operations.sqlite import (
     ensure_schema,
     ingest_settings_summary,
@@ -161,7 +161,7 @@ def test_tiered_increment_cost_preserves_boundaries_and_float_precision(
     delta_kwh: float,
     expected_yen: float,
 ) -> None:
-    actual = tiered_increment_cost(
+    actual = tiered_day_increment_cost(
         previous_kwh=previous_kwh,
         delta_kwh=delta_kwh,
         tier1_upper_kwh=90.0,

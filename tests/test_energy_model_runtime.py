@@ -23,7 +23,6 @@ from app.energy_plan.workflow import (
     build_energy_plan,
     _load_execution_context,
     _run_soc_optimization,
-    _soc_cap_or_unbounded,
     _DefaultHistoricalInputPort,
 )
 
@@ -399,17 +398,6 @@ def test_build_soc_constraints_preserves_zero_percent_cap(
 
     assert constraints.max_target_soc_percent == 0.0
     assert constraints.active_constraints[0].cap_target_soc_percent == 0.0
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(None, 100.0), (0.0, 0.0), (0.1, 0.1), (100.0, 100.0), (-1.0, -1.0), (101.0, 101.0)],
-)
-def test_soc_cap_or_unbounded_defaults_only_missing_values(
-    value: float | None,
-    expected: float,
-) -> None:
-    assert _soc_cap_or_unbounded(value) == pytest.approx(expected)
 
 
 def test_cost_optimization_request_preserves_zero_percent_cap(

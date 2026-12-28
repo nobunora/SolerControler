@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
-from app.dashboard.models import DashboardSlice
 
 
 @dataclass(frozen=True)
@@ -30,7 +29,3 @@ class DashboardQuerySnapshot:
     model_parameters: list[dict[str, Any]]
     settings_events: list[dict[str, Any]]
     latest_battery: dict[str, Any] | None
-
-
-class DashboardRepository(Protocol):
-    def load_dashboard(self, request: DashboardLoadRequest) -> DashboardSlice: ...

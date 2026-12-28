@@ -391,9 +391,6 @@ def test_03_readback_failure_still_leaves_07_economy_independent(monkeypatch: py
         def now(self, timezone: ZoneInfo) -> datetime:
             return datetime(2099, 1, 1, 3, tzinfo=timezone)
 
-        def monotonic_seconds(self) -> float:
-            return 0.0
-
         def sleep(self, _seconds: int) -> None:
             return None
 

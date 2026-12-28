@@ -9,7 +9,6 @@ from app.operations import sqlite as sqlite_ops
 from app.operations.forecast_snapshot import (
     build_forecast_snapshot_rows,
     persist_forecast_snapshots,
-    select_latest_snapshot_before,
 )
 
 
@@ -322,26 +321,6 @@ def test_sqlite_migrates_snapshot_table_created_by_phase0_v1(tmp_path: Path) -> 
         assert json.loads(stored["pv_forecast_detail_json"])["providers"]["open_meteo"]["roof_gti_w_m2"] == 510
     finally:
         conn.close()
-
-
-def test_snapshot_reader_never_selects_a_future_issued_forecast() -> None:
-    rows = [
-        {"date": "2026-08-27", "hour": 10, "issued_at": "2026-08-26T00:00:00+09:00", "value": "old"},
-        {"date": "2026-08-27", "hour": 10, "issued_at": "2026-08-26T02:00:00+09:00", "value": "future"},
-        {"date": "2026-08-27", "hour": 11, "issued_at": "2026-08-26T00:30:00+09:00", "value": "other-hour"},
-        {"date": "2026-08-27", "hour": "bad", "issued_at": "2026-08-26T00:45:00+09:00", "value": "bad-hour"},
-    ]
-
-    selected = select_latest_snapshot_before(
-        rows,
-        target_date="2026-08-27",
-        hour=10,
-        cutoff_at="2026-08-26T01:00:00+09:00",
-        timezone="Asia/Tokyo",
-    )
-
-    assert selected is not None
-    assert selected["value"] == "old"
 
 
 class _Snapshot:

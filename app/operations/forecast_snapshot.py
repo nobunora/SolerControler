@@ -6,7 +6,7 @@ import math
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.configuration.data_backend import reject_removed_backend
@@ -471,30 +471,3 @@ def persist_forecast_snapshots(
     if normalized == "firestore":
         return _persist_firestore(storage, rows, deadline=deadline)
     raise ValueError(f"unsupported forecast snapshot backend: {backend}")
-
-
-def select_latest_snapshot_before(
-    rows: Iterable[dict[str, Any]],
-    *,
-    target_date: str,
-    hour: int,
-    cutoff_at: str,
-    timezone: str,
-) -> dict[str, Any] | None:
-    """Return the newest matching vintage that existed no later than the operational cutoff."""
-    cutoff = _parse_timestamp(cutoff_at, timezone=timezone)
-    eligible: list[tuple[datetime, dict[str, Any]]] = []
-    for row in rows:
-        row_hour = to_int(row.get("hour"))
-        if str(row.get("date") or "") != target_date or row_hour != hour:
-            continue
-        issued_raw = str(row.get("issued_at") or "").strip()
-        if not issued_raw:
-            continue
-        try:
-            issued = _parse_timestamp(issued_raw, timezone=timezone)
-        except (TypeError, ValueError, ZoneInfoNotFoundError):
-            continue
-        if issued <= cutoff:
-            eligible.append((issued, row))
-    return max(eligible, key=lambda item: item[0])[1] if eligible else None

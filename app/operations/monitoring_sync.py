@@ -222,18 +222,6 @@ def prepare_monitoring_csvs(
     )
 
 
-def prepare_monitoring_rows(
-    rows: Iterable[dict[str, Any]],
-    *,
-    window: MonitoringSyncWindow | None,
-) -> PreparedMonitoringRows:
-    return _dedupe_rows(
-        rows,
-        start_ts=window.start_ts if window is not None else None,
-        end_ts=window.end_ts if window is not None else None,
-    )
-
-
 def classify_monitoring_rows(
     prepared: PreparedMonitoringRows,
     *,

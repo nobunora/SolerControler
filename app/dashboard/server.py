@@ -152,10 +152,6 @@ def _static_asset(path: str) -> tuple[str, bytes, bytes, str] | None:
     return _STATIC_ASSETS.get(path)
 
 
-def _static_version() -> str:
-    return _STATIC_VERSION
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "SolarDashboard"
     sys_version = ""

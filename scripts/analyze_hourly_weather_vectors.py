@@ -223,31 +223,6 @@ def _fetch_archive(*, lat: float, lon: float, timezone_name: str, start_date: st
     return dict(hourly), daily
 
 
-def _fetch_forecast_shortwave(*, lat: float, lon: float, timezone_name: str, target_date: str) -> dict[str, dict[int, float]]:
-    url = "https://api.open-meteo.com/v1/forecast"
-    params: dict[str, str | float] = {
-        "latitude": lat,
-        "longitude": lon,
-        "start_date": target_date,
-        "end_date": target_date,
-        "hourly": "shortwave_radiation_w_m2",
-        "timezone": timezone_name,
-    }
-    resp = requests.get(url, params=params, timeout=60)
-    resp.raise_for_status()
-    hourly_payload = resp.json().get("hourly", {})
-    times = hourly_payload.get("time", [])
-    shortwave = hourly_payload.get("shortwave_radiation_w_m2", [])
-    out: dict[str, dict[int, float]] = defaultdict(dict)
-    for raw_time, raw_shortwave in zip(times, shortwave):
-        try:
-            dt = datetime.fromisoformat(str(raw_time))
-        except ValueError:
-            continue
-        out[dt.date().isoformat()][dt.hour] = max(0.0, float(raw_shortwave))
-    return dict(out)
-
-
 def _hourly_weather_map(hourly_weather_by_day: dict[str, dict[int, dict[str, float]]]) -> dict[datetime, dict[str, float]]:
     out: dict[datetime, dict[str, float]] = {}
     for day, by_hour in hourly_weather_by_day.items():
@@ -292,71 +267,6 @@ def _r2_score(y_true: list[float], y_pred: np.ndarray) -> float:
 def _mae(y_true: list[float], y_pred: np.ndarray) -> float:
     actual = np.asarray(y_true, dtype=float)
     return float(np.mean(np.abs(actual - y_pred))) if len(actual) else float("nan")
-
-
-def _build_model_rows(
-    *,
-    timestamps: list[datetime],
-    weather_by_ts: dict[datetime, dict[str, float]],
-    target_by_ts: dict[datetime, float],
-    target_name: str,
-) -> tuple[list[list[float]], list[float], list[str]]:
-    weather_order = [weather_by_ts[ts] for ts in timestamps if ts in weather_by_ts]
-    weather_values = {
-        "temp_c": [row["temp_c"] for row in weather_order],
-        "relative_humidity_percent": [row["relative_humidity_percent"] for row in weather_order],
-        "dew_point_c": [row["dew_point_c"] for row in weather_order],
-        "wind_speed_10m": [row["wind_speed_10m"] for row in weather_order],
-        "shortwave_radiation_w_m2": [row["shortwave_radiation_w_m2"] for row in weather_order],
-    }
-
-    first_features = comfort_feature_map(timestamps[0], weather_by_ts)
-    if first_features is None:
-        return [], [], []
-    feature_names = list(first_features.keys())
-    cumulative_names = []
-    for metric in ("temp_c", "relative_humidity_percent", "wind_speed_10m", "shortwave_radiation_w_m2"):
-        for window in WINDOWS:
-            cumulative_names.append(f"{metric}_mean_{window}h")
-    interaction_names = [
-        "temp_x_humidity_24h",
-        "temp_x_wind_24h",
-        "humidity_x_wind_24h",
-        "shortwave_x_temp_24h",
-        "shortwave_x_wind_24h",
-    ]
-    feature_names.extend(cumulative_names)
-    feature_names.extend(interaction_names)
-
-    x_rows: list[list[float]] = []
-    y_rows: list[float] = []
-    for index, ts in enumerate(timestamps):
-        if ts not in weather_by_ts or ts not in target_by_ts:
-            continue
-        base = comfort_feature_map(ts, weather_by_ts)
-        if base is None:
-            continue
-        row: list[float] = [float(base[name]) for name in base]
-        for metric in ("temp_c", "relative_humidity_percent", "wind_speed_10m", "shortwave_radiation_w_m2"):
-            series = weather_values[metric][: index + 1]
-            for window in WINDOWS:
-                row.append(_rolling_mean(series, window, len(series) - 1))
-        temp24 = row[len(base) + 3]
-        humidity24 = row[len(base) + 8]
-        wind24 = row[len(base) + 13]
-        shortwave24 = row[len(base) + 18]
-        row.extend(
-            [
-                temp24 * humidity24,
-                temp24 * wind24,
-                humidity24 * wind24,
-                shortwave24 * temp24,
-                shortwave24 * wind24,
-            ]
-        )
-        x_rows.append(row)
-        y_rows.append(target_by_ts[ts])
-    return x_rows, y_rows, feature_names
 
 
 def _group_contributions(
@@ -428,26 +338,6 @@ def _group_contributions_over_rows(
     if total <= 0:
         return dict(groups)
     return {name: 100.0 * value / total for name, value in sorted(groups.items())}
-
-
-def _subset_score(
-    *,
-    feature_names: list[str],
-    x_rows: list[list[float]],
-    y_rows: list[float],
-    include_prefixes: tuple[str, ...],
-    include_names: tuple[str, ...] = (),
-) -> float:
-    indexes: list[int] = []
-    for idx, name in enumerate(feature_names):
-        if name in include_names or any(name.startswith(prefix) for prefix in include_prefixes):
-            indexes.append(idx)
-    if not indexes:
-        return float("nan")
-    reduced = [[row[i] for i in indexes] for row in x_rows]
-    coef, mean, std = _linear_fit(reduced, y_rows)
-    pred = _predict_linear(coef, mean, std, reduced)
-    return _r2_score(y_rows, pred)
 
 
 def _format_float(value: float, digits: int = 3) -> str:

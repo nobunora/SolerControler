@@ -9,8 +9,7 @@ from typing import Any, Iterator
 import requests
 
 from app.operations.monitoring_csv import iter_monitoring_points
-from app.domain.tariff import tiered_day_increment_cost
-from app.domain.time_windows import DailyWindow, minute_of_day, parse_hhmm
+from app.domain.time_windows import DailyWindow
 from app.configuration.environment import env
 from app.parsing.numbers import to_float, to_int
 from app.domain.measurement_time import hourly_time_contract
@@ -153,20 +152,11 @@ def safe_json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def parse_hhmm_to_minute(*, value: str, name: str) -> int:
-    return minute_of_day(parse_hhmm(value, name=name))
-
-
 def is_within_window(value: int, *, start_minute: int, end_minute: int) -> bool:
     return DailyWindow(
         time(start_minute // 60, start_minute % 60),
         time(end_minute // 60, end_minute % 60),
     ).contains(time(value // 60, value % 60))
-
-
-# readable-code-audit: skip NAME-02 — this is a compatibility pass-through for the tariff function's keyword contract
-def tiered_increment_cost(**kwargs: float) -> float:
-    return tiered_day_increment_cost(**kwargs)
 
 
 def read_summary(path: Path) -> dict[str, Any]:

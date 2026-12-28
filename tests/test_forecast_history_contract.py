@@ -199,7 +199,7 @@ def test_sync_keeps_actual_only_hours_in_monitoring_storage(monkeypatch, tmp_pat
         conn.close()
 
 
-def test_forecast_identity_schema_migration_and_upsert(tmp_path):
+def test_forecast_identity_schema_migration_and_insert(tmp_path):
     from app.operations import sqlite as sqlite_ops, sync
 
     conn = sqlite_ops.open_db(tmp_path / "legacy.db")
@@ -211,11 +211,9 @@ def test_forecast_identity_schema_migration_and_upsert(tmp_path):
         row = {"date": DAY, "hour": 0, "forecast_pv_kwh": 0.1, "forecast_load_kwh": 0.2,
                "updated_at": "2026-10-06T03:03:19+09:00", "forecast_run_id": "original",
                "forecast_issued_at": "2026-10-06T03:03:19+09:00"}
-        sync._sqlite_upsert_row(conn, "forecast_hourly", row)
-        row["forecast_run_id"] = "replacement"
-        sync._sqlite_upsert_row(conn, "forecast_hourly", row)
+        sync._insert_sqlite_row(conn, "forecast_hourly", row)
         stored = dict(conn.execute("SELECT * FROM forecast_hourly").fetchone())
-        assert stored["forecast_run_id"] == "replacement"
+        assert stored["forecast_run_id"] == "original"
         assert stored["forecast_issued_at"] == row["forecast_issued_at"]
     finally:
         conn.close()

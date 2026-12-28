@@ -36,9 +36,6 @@ class ReplayClock:
     def sleep(self, seconds: float) -> None:
         self.at += timedelta(seconds=seconds)
 
-    def monotonic_seconds(self) -> float:
-        return 0.0
-
 
 class ReplayDevice:
     def __init__(self, values: list[float | None]) -> None:

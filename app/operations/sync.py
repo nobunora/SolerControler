@@ -294,20 +294,6 @@ def _insert_sqlite_row(
     )
 
 
-def _sqlite_upsert_row(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
-    if table == "settings_events":
-        # event_id はSQLiteが採番するため、ここではイベントを追加するだけにする。
-        doc_id = str(row.get("source_doc_id") or row.get("event_id") or "").strip()
-        if doc_id:
-            _insert_sqlite_row(conn, table, {**row, "source_doc_id": doc_id})
-        return
-    key_cols = TABLE_SPECS[table]["key_cols"]
-    updates = ", ".join(f"{column}=excluded.{column}" for column in TABLE_SPECS[table]["columns"] if column not in key_cols)
-    _insert_sqlite_row(
-        conn, table, row, conflict_clause=f"ON CONFLICT({', '.join(key_cols)}) DO UPDATE SET {updates}",
-    )
-
-
 def sync_firestore_to_sqlite(*, sqlite_path: Path | None = None, project_id: str | None = None, database_id: str = "(default)") -> dict[str, int]:
     path = _sqlite_path(sqlite_path)
     # 検証用の写し。過去の全件を毎回読み直さず、本番の照合結果へ差分だけを加える(保存はしない)。

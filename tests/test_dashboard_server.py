@@ -12,7 +12,7 @@ from threading import Thread
 
 import pytest
 
-from app.dashboard.server import Handler, _html, _static_asset, _static_version
+from app.dashboard.server import Handler, _html, _STATIC_VERSION, _static_asset
 from app.dashboard.snapshots import BOOTSTRAP_KIND, artifact_from_payload, clear_snapshot_cache
 
 
@@ -33,7 +33,7 @@ def test_dashboard_template_keeps_critical_dom_and_nonce() -> None:
     ):
         assert f'id="{element_id}"' in html
     assert 'nonce="test-nonce"' in html
-    static_version = _static_version()
+    static_version = _STATIC_VERSION
     assert f'href="/static/dashboard.css?v={static_version}"' in html
     assert "__DASHBOARD_DATA_PLACEHOLDER__" not in html
     assert "1. 予実レビュー（昨日まで）" in html
@@ -220,7 +220,7 @@ def test_versioned_static_asset_is_precompressed_immutable_and_revalidates(
     server, thread = _serve_dashboard_for_test()
     try:
         host, port = server.server_address
-        path = f"{asset_path}?v={_static_version()}"
+        path = f"{asset_path}?v={_STATIC_VERSION}"
         conn = HTTPConnection(host, port)
         conn.request("GET", path, headers={"Accept-Encoding": "gzip"})
         response = conn.getresponse()

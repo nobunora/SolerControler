@@ -3,14 +3,12 @@ from __future__ import annotations
 import math
 import os
 import re
-from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Callable
 
 from app.configuration.electricity_tariff import rates_on
 from app.dashboard.models import DashboardRawData, DashboardSlice
-from app.dashboard.repositories import DashboardLoadRequest
 from app.dashboard.schedule import _build_latest_schedule_from_events, _default_latest_schedule
 from app.dashboard.aggregation import (
     _build_cost_monthly, _build_energy_daily, _aggregation_close_day,
@@ -929,15 +927,3 @@ def load_firestore_slice(
         daily_review=daily_reviews[-1] if daily_reviews else {},
         daily_reviews=daily_reviews,
     )
-
-
-@dataclass(frozen=True)
-class FirestoreDashboardRepository:
-    def load_dashboard(self, request: DashboardLoadRequest) -> DashboardSlice:
-        return load_firestore_slice(
-            end_date=request.end_date,
-            window_days=request.window_days,
-            include_static=request.include_static,
-        )
-
-

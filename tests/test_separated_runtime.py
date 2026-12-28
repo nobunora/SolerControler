@@ -36,9 +36,6 @@ class Clock:
     def sleep(self, seconds):
         self.at += timedelta(seconds=seconds)
 
-    def monotonic_seconds(self):
-        return 0.0
-
 
 class Device:
     def __init__(self, values):

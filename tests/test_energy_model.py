@@ -38,14 +38,13 @@ from app.energy_plan.monthly_projection import (
     expected_rest_of_month_day_buy_kwh as _expected_rest_of_month_day_buy_kwh,
     monthly_day_buy_kwh_before_target as _monthly_day_buy_kwh_before_target,
 )
+from app.energy_plan.optimization import load_scenarios, paired_scenarios
 from app.energy_plan.soc_constraints import active_constraint_names
 from app.energy_plan.workflow import (
     _annotate_pv_headroom_guard_policy,
     _daytime_net_surplus_headroom_guard,
     _decision_cost_breakdown,
     _historical_daytime_soc_gain_guard,
-    _load_scenarios_for_cost_optimizer,
-    _paired_scenarios_for_cost_optimizer,
     _read_rows,
     _selected_pv_uncertainty,
     _soc_cost_model_from_env,
@@ -54,7 +53,7 @@ from app.energy_plan.workflow import (
 
 def test_paired_scenarios_for_cost_optimizer_requires_two_realized_pairs(monkeypatch) -> None:
     monkeypatch.setenv("SOC_COST_PAIRED_SCENARIOS_ENABLED", "true")
-    scenarios = _paired_scenarios_for_cost_optimizer(
+    scenarios = paired_scenarios(
         {
             "paired_scenarios": [
                 {"label": "paired_prior", "probability": 0.6, "pv_multiplier": 1.0, "load_multiplier": 1.0},
@@ -1205,7 +1204,7 @@ def test_actual_hourly_history_uses_same_algorithm_for_night_and_day() -> None:
 
 
 def test_cost_optimizer_uses_adaptive_load_scenarios() -> None:
-    scenarios = _load_scenarios_for_cost_optimizer(
+    scenarios = load_scenarios(
         {
             "load_scenarios": [
                 {"label": "load_q10", "probability": 0.2, "multiplier": 0.8},

@@ -211,12 +211,6 @@ def _fmt_percent(value: float | int | None) -> str:
     return f"{float(value):.1f}%"
 
 
-def _money(value: float | int | None) -> str:
-    if value is None:
-        return "n/a"
-    return f"{float(value):.1f}円"
-
-
 def _hourly_forecast(plan_doc: dict[str, Any], hour: int, kind: str) -> float | None:
     result_key = "hourly_pv_forecast_kwh" if kind == "pv" else "hourly_load_forecast_kwh"
     hourly = _nested(plan_doc, f"_plan.result.{result_key}.{hour}", None)

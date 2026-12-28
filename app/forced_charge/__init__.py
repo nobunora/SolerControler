@@ -12,7 +12,7 @@ from app.forced_charge.state_machine import (
     decide_transition,
     requires_forced_charge,
 )
-from app.forced_charge.ports import MonitorClock, MonitorDevicePort, MonitorStatusPort
+from app.forced_charge.ports import MonitorClock, MonitorDevicePort
 
 __all__ = [
     "ChargeEffect",
@@ -27,5 +27,4 @@ __all__ = [
     "requires_forced_charge",
     "MonitorClock",
     "MonitorDevicePort",
-    "MonitorStatusPort",
 ]
