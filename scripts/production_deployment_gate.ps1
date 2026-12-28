@@ -149,8 +149,12 @@ try {
         Invoke-GateCheck -Name 'production_validate_only' -Action {
             & (Join-Path $PSScriptRoot 'deploy_production_from_env.ps1') -ValidateOnly
         }
+        Invoke-GateCheck -Name 'firestore_read_compatibility' -Action {
+            & (Join-Path $PSScriptRoot 'check_firestore_reads_from_env.ps1')
+        }
     } else {
         Add-SkippedCheck -Name 'production_validate_only' -Reason 'SkipCloudValidation'
+        Add-SkippedCheck -Name 'firestore_read_compatibility' -Reason 'SkipCloudValidation'
     }
 
     if ($RunPreRelease) {

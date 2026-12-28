@@ -563,6 +563,8 @@ def test_production_gate_automates_backup_security_and_validation() -> None:
         "deploy_production_from_env.ps1",
         "-ValidateOnly",
         "production_deployment_preflight",
+        "firestore_read_compatibility",
+        "check_firestore_reads_from_env.ps1",
     ):
         assert required in script
     assert "StatePath must remain under artifacts/deployment_state" in script

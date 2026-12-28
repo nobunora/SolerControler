@@ -19,7 +19,7 @@
 
 | 対象 | 固定する成功経路 | 完了判定 |
 | --- | --- | --- |
-| 共通準備 | 最終commit・clean worktree → `production_deployment_gate.ps1 -RunPreRelease` → 正式wrapper。preflightの`repository_commit`がHEADと一致し、`status=passed`かつ`checks`配列の必須項目がすべて`success`であることを確認 | source/DB backup、security、ValidateOnly、全体・統合検査を省略しない |
+| 共通準備 | 最終commit・clean worktree → `production_deployment_gate.ps1 -RunPreRelease` → 正式wrapper。preflightの`repository_commit`がHEADと一致し、`status=passed`かつ`checks`配列の必須項目がすべて`success`であることを確認 | source/DB backup、security、ValidateOnly、本番Firestoreの読み取り検査、全体・統合検査を省略しない |
 | 分離構成の画面限定 | `deploy_production_from_env.ps1 -DeploymentScope dashboard -StatePath ...` → `cloudbuild.web.yaml` / `Dockerfile.web` → commit固定imageをdigestへ解決 → service imageだけを更新 | created/ready revision一致、Ready=True、新revisionへtraffic 100%、API/browser受入、Job/Scheduler/IAM/env/secret不変 |
 | 分離構成の全体反映 | 同wrapperの`-SeparatedRuntime`又は環境設定による分離経路。`auto/full`の既存工程を順に実行 | 同commit/digestのSDK証拠、原本・派生一致、実機read-back/60秒保持/復元、backup、最終verification。個別stage成功を全体成功へ読み替えない |
 | 中断からの再開 | 実行・復元をread-only照合 → 元のcommit/layout/scope/StatePathを保持 → 正式wrapperの`-Resume` | `success`工程と一致するidentity/receiptだけを再利用。未成功工程は完了確認後に正規の再開判定へ渡す |
@@ -76,6 +76,11 @@ pwsh -NoProfile -File scripts/production_deployment_gate.ps1 -RunPreRelease
 - `security_check.py`、関連テスト、全体回帰テストが成功している
 - `.env` がignore対象で、stageされていない
 - `-ValidateOnly` が必須設定を検証し、「No deployment was performed」と表示する
+- `firestore_read_compatibility` が成功している。この検査は、反映するcommitの読取りコードを本番Firestoreへ読み取り専用で通す
+  (画面の1日分・最近の範囲と件数集計と変更通知・版の確認。全体60秒以内、課金の見積もり1,000件で打ち切り)。
+  単独では `pwsh -NoProfile -File scripts/check_firestore_reads_from_env.ps1` で実行する。
+  `FAILED`はコードまたは索引と本番の不整合なので直す。`INCONCLUSIVE`は通信・認証・時間切れで、1回の自動やり直し後も確認できなかった状態。
+  成功とは記録せずゲートを止めるので、時間を置いてゲートをやり直す(残るロックはない)
 
 ゲートは `artifacts/deployment_state/preflight-*.json` に非機密の判定結果を保存します。ゲートが失敗した場合は本番ラッパーを起動しません。
 
