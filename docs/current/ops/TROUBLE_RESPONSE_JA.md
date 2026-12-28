@@ -181,7 +181,7 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | 同: 01:10(Driveバックアップ) | バックアップが作られない。充電制御、予測、画面には影響しない | 継続 |
 | Driveバックアップが実行中に失敗 | 自動のやり直しはない。前回までのバックアップは残り、次の01:10に再度実行する | 継続 |
 | Driveの累積ファイルを更新した後、manifestの更新前に終了した(両者のSHAが合わない) | 次の実行で累積ファイルを最後まで検証し、壊れていなければそのまま引き継ぐ。ログ `drive_backup_manifest_mismatch_recovered`(WARNING) | 自動で復旧 |
-| Driveの累積ファイルが壊れている、または形式が違う | 壊れた版をDriveの版の履歴に固定してから、今回の1世代だけで作り直す。固定できないときも、Driveが30日間残す。ログ `drive_backup_archive_corrupt`(ERROR)。正常終了なので**メールは届かない**。過去の世代の取り出しは手動(8章) | 自動で復旧(過去の世代は引き継がない) |
+| Driveの累積ファイルが壊れている、または形式が違う | 壊れた版をDriveの版の履歴に固定してから、今回の1世代だけで作り直す。固定できないときも、Driveが30日間残す。ログ `drive_backup_archive_corrupt`(ERROR)。ジョブは正常終了するが、`solar-controller-drive-backup-rebuilt` のメールで知らせる。過去の世代の取り出しは手動(8章) | 自動で復旧(過去の世代は引き継がない) |
 | Driveの累積ファイルの受信が途中で壊れた(Driveの検査値と合わない) | Drive上のファイルは変えずに失敗し、次の01:10に再度実行する | 継続 |
 | Driveへ書いた内容が読み戻しと合わない | 更新前の累積ファイルへ戻してから失敗し、次の01:10に再度実行する。ログ `drive_backup_upload_rolled_back`(WARNING) | 継続 |
 | DriveバックアップでPV上限台帳だけが読めない | 台帳を除いて保存する。ログ `drive_backup_ledger_unavailable`。台帳は前の世代のバックアップに残る | 継続 |
@@ -224,6 +224,7 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | --- | --- |
 | `solar-controller-job-execution-failed` | 5本のジョブ(予測、23/03/07、Driveバックアップ)の実行が、再試行を使い切って失敗で終わった |
 | `solar-controller-scheduler-attempt-failed` | 6本の予定がジョブを起動できなかった(権限エラーなど。実行が作られない失敗) |
+| `solar-controller-drive-backup-rebuilt` | Driveの累積ファイルが壊れていて、今回の1世代だけで作り直した(ログ `drive_backup_archive_corrupt`。ジョブは成功。手動実行も対象) |
 | `solar-controller-actual-import-unrecovered` | 実績取込みが失敗し、その後01:30の予測ジョブが成功していない(下記) |
 
 - 実績取込みは、失敗しただけではメールを送らない。回復とみなすのは、失敗より後の予測ジョブ
@@ -235,9 +236,9 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
   取込みをやり直して保存できていても、その夜の予測ジョブが失敗すると通知は届く。
 - 予測ジョブの成功で回復とみなすため、取込みジョブだけが壊れていても、夜をまたぐ失敗は通知されない。
   4日より前の日付の取込み失敗も同じ。これらは画面の失敗表示で確認する。
-- ログ型の2ポリシーは、同じポリシーの通知は5分に1通まで。続けて起きた別の失敗はメールにならないことがあるので、通知を受けたら実行一覧も確認する。
+- ログ型の3ポリシーは、同じポリシーの通知は5分に1通まで。続けて起きた別の失敗はメールにならないことがあるので、通知を受けたら実行一覧も確認する。
   Cloud Monitoringのログ型ポリシーには、1ポリシーあたり1日20件の上限もある。
-- 通知されないもの: 終了コード0で終わる異常(モード変更の結果不明など)、予定が停止中で起動しなかった場合、
+- 通知されないもの: Driveの作り直し以外の、終了コード0で終わる異常(モード変更の結果不明など)、予定が停止中で起動しなかった場合、
   Cloud Tasksによる監視の引き継ぎが起動しなかった場合。
 - 通知が届かない場合も、システムの動作は変わらない。
 
@@ -253,7 +254,7 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | DB更新・計算をやり直したか知りたい | `solar-forecast-daily` のログ `forecast_step_retry` の `status` | `recovered` は対応不要。`failed` と `skipped_time_budget` は予測ジョブを再実行 |
 | 計画原本や詳細の復元 | - | [PLAN_SNAPSHOT_RECOVERY_JA.md](PLAN_SNAPSHOT_RECOVERY_JA.md) |
 | KP-NET障害の検証 | - | [KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md](KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md) |
-| Driveの過去の世代が消えた | `solar-drive-backup` のログ `drive_backup_archive_corrupt` の `preservation` | `pinned_revision` は壊れた版が固定済み。`drive_default_30_days` は30日以内に取り出す。どちらもGoogle Driveの `data_snapshot.json.gz` の「版を管理」から、壊れた版とその前の版(固定していないので30日以内)をダウンロードできる |
+| Driveの過去の世代が消えた | `solar-controller-drive-backup-rebuilt` の通知、または `solar-drive-backup` のログ `drive_backup_archive_corrupt` の `preservation` | `pinned_revision` は壊れた版が固定済み。`drive_default_30_days` は30日以内に取り出す。どちらもGoogle Driveの `data_snapshot.json.gz` の「版を管理」から、壊れた版とその前の版(固定していないので30日以内)をダウンロードできる |
 | 予定がジョブを起動できない(権限エラー) | `solar-controller-scheduler-attempt-failed` の通知、または予定の最終結果 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) で6本を確認し、欠落していれば `-Repair`(承認が必要) |
 | Driveのバックアップが新しくならない | 予定 `solar-drive-backup-daily` の最終結果と、`solar-drive-backup` の実行一覧。結果が権限エラー(状態コード7)で実行が1件もなければ、起動権限の欠落 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) を `-ValidateOnly` で実行して確認し、欠落していれば `-Repair` で修復する(本番の変更なので承認が必要)。急ぐ場合は [run_drive_backup_cloud_from_env.ps1](../../../scripts/run_drive_backup_cloud_from_env.ps1) |
 

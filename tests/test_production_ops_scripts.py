@@ -70,6 +70,7 @@ def test_failure_alert_policy_names_are_unique_and_stable() -> None:
     assert names == [
         "solar-controller-job-execution-failed",
         "solar-controller-scheduler-attempt-failed",
+        "solar-controller-drive-backup-rebuilt",
         "solar-controller-actual-import-unrecovered",
     ]
 

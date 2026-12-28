@@ -446,7 +446,7 @@ pwsh -NoProfile -File scripts/repin_drive_backup_image_from_env.ps1 -Apply
 
 ### 失敗のメール通知の設定
 
-Cloud Run ジョブの実行失敗と、Cloud Scheduler の起動失敗をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
+Cloud Run ジョブの実行失敗、Cloud Scheduler の起動失敗、Driveバックアップの累積ファイルの作り直し(ジョブは成功)をメールで知らせる。通知だけを行い、制御や配備の条件にはしない。
 実績取込み(`solar-actual-import`)だけは、その後の01:30の予測ジョブが成功しなかった場合に限り、
 02:00(JST)に知らせる(Cloud Run標準の指標を使うPromQL条件。ログ指標は作らない)。
 取込みジョブの成功は、実績がまだない場合の正常終了を含むので、回復に数えない。
