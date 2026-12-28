@@ -257,7 +257,6 @@ SOCの0%は有効な値であり、取得失敗とは区別する。
 | CSV取得をやり直したか知りたい | `solar-forecast-daily` のログ `KP-NET CSV workflow failed; retrying once` | 対応不要。`recovered on retry` が出ていれば成功 |
 | DB更新・計算をやり直したか知りたい | `solar-forecast-daily` のログ `forecast_step_retry` の `status` | `recovered` は対応不要。`failed` と `skipped_time_budget` は予測ジョブを再実行 |
 | 計画原本や詳細の復元 | - | [PLAN_SNAPSHOT_RECOVERY_JA.md](PLAN_SNAPSHOT_RECOVERY_JA.md) |
-| KP-NET障害の検証 | - | [KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md](KPNET_INCIDENT_VALIDATION_RUNBOOK_JA.md) |
 | Driveの過去の世代が消えた | `solar-controller-drive-backup-rebuilt` の通知、または `solar-drive-backup` のログ `drive_backup_archive_corrupt` の `preservation` | `pinned_revision` は壊れた版が固定済み。`drive_default_30_days` は30日以内に取り出す。どちらもGoogle Driveの `data_snapshot.json.gz` の「版を管理」から、壊れた版とその前の版(固定していないので30日以内)をダウンロードできる |
 | 予定がジョブを起動できない(権限エラー) | `solar-controller-scheduler-attempt-failed` の通知、または予定の最終結果 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) で6本を確認し、欠落していれば `-Repair`(承認が必要) |
 | Driveのバックアップが新しくならない | 予定 `solar-drive-backup-daily` の最終結果と、`solar-drive-backup` の実行一覧。結果が権限エラー(状態コード7)で実行が1件もなければ、起動権限の欠落 | [check_scheduler_job_access_from_env.ps1](../../../scripts/check_scheduler_job_access_from_env.ps1) を `-ValidateOnly` で実行して確認し、欠落していれば `-Repair` で修復する(本番の変更なので承認が必要)。急ぐ場合は [run_drive_backup_cloud_from_env.ps1](../../../scripts/run_drive_backup_cloud_from_env.ps1) |

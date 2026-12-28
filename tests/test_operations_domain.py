@@ -64,7 +64,6 @@ def test_all_database_adapters_use_the_shared_plan_domain() -> None:
     adapters = (sqlite_ops, firestore_ops)
     for adapter in adapters:
         assert adapter._extract_hourly_forecast_from_plan is domain.extract_hourly_forecast_from_plan
-        assert adapter._is_within_window is domain.is_within_window
 
 
 def test_weather_domain_treats_malformed_provider_payload_as_missing(monkeypatch) -> None:

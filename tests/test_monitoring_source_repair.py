@@ -11,9 +11,7 @@ from app.operations import firestore as firestore_ops
 from app.operations import sqlite as sqlite_ops
 from app.operations import workflow
 from test_incremental_monitoring_backends import (
-    _Collection,
     _FirestoreClient,
-    _Query,
     _monitoring_payload,
     _write_csv,
 )
@@ -25,25 +23,10 @@ ENERGY_FIELDS = ("pv_kwh", "load_kwh", "buy_kwh", "sell_kwh", "charge_kwh", "dis
 DAILY_FIELDS = ("actual_pv_kwh", "actual_load_kwh", *ENERGY_FIELDS[2:])
 
 
-class _FullCollection(_Collection):
-    def stream(self):
-        return _Query(self.client, self.name).stream()
-
-
-class _FullClient(_FirestoreClient):
-    """Only the explicitly requested historical full materializer may scan raw."""
-
-    def collection(self, name: str) -> _FullCollection:
-        return _FullCollection(self, name)
-
-
-def _materialize(client: _FirestoreClient, *, full: bool = False, day: str = DAY) -> None:
-    if full:
-        firestore_ops.recalc_dashboard_daily_metrics(client, updated_at=NOW)
-    else:
-        firestore_ops.recalc_monitoring_daily_metrics(
-            client, calendar_dates={day}, dashboard_affected_dates={day}, updated_at=NOW,
-        )
+def _materialize(client: _FirestoreClient, *, day: str = DAY) -> None:
+    firestore_ops.recalc_monitoring_daily_metrics(
+        client, calendar_dates={day}, dashboard_affected_dates={day}, updated_at=NOW,
+    )
 
 
 def _day_rows(*, date: str = "2026/09/20") -> list[str]:
@@ -103,13 +86,12 @@ def workflow_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 
 @pytest.mark.parametrize("invalid", [None, float("nan"), float("inf"), -float("inf"), True, False, -1.0])
-@pytest.mark.parametrize("full", [False, True], ids=["bounded", "full"])
-def test_persisted_invalid_energy_stays_unknown_and_never_becomes_zero(invalid: Any, full: bool) -> None:
+def test_persisted_invalid_energy_stays_unknown_and_never_becomes_zero(invalid: Any) -> None:
     ts = f"{DAY}T00:00:00"
     bad = {**_monitoring_payload(ts), **dict.fromkeys(ENERGY_FIELDS, invalid)}
     good_ts = f"{DAY}T00:30:00"
-    client = _FullClient({"monitoring_samples": {ts: bad, good_ts: _monitoring_payload(good_ts)}})
-    _materialize(client, full=full)
+    client = _FirestoreClient({"monitoring_samples": {ts: bad, good_ts: _monitoring_payload(good_ts)}})
+    _materialize(client)
     metrics = client.data["dashboard_daily_metrics"][DAY]
     assert all(metrics[field] is None for field in DAILY_FIELDS)
     assert metrics["night_buy_kwh"] is None
@@ -119,11 +101,10 @@ def test_persisted_invalid_energy_stays_unknown_and_never_becomes_zero(invalid: 
     assert not [w for w in client.writes if w[0] == "monitoring_samples"]
 
 
-@pytest.mark.parametrize("full", [False, True], ids=["bounded", "full"])
-def test_observed_zero_is_preserved_but_absent_night_observation_is_unknown(full: bool) -> None:
+def test_observed_zero_is_preserved_but_absent_night_observation_is_unknown() -> None:
     noon = f"{DAY}T12:00:00"
-    client = _FullClient({"monitoring_samples": {noon: {**_monitoring_payload(noon), **dict.fromkeys(ENERGY_FIELDS, 0.0)}}})
-    _materialize(client, full=full)
+    client = _FirestoreClient({"monitoring_samples": {noon: {**_monitoring_payload(noon), **dict.fromkeys(ENERGY_FIELDS, 0.0)}}})
+    _materialize(client)
     metrics = client.data["dashboard_daily_metrics"][DAY]
     assert all(metrics[field] == 0.0 for field in DAILY_FIELDS)
     assert metrics["day_buy_kwh"] == 0.0
@@ -131,16 +112,15 @@ def test_observed_zero_is_preserved_but_absent_night_observation_is_unknown(full
     assert metrics["review_night_charge_kwh"] is None
     midnight = f"{DAY}T00:00:00"
     client.data["monitoring_samples"][midnight] = {**_monitoring_payload(midnight), **dict.fromkeys(ENERGY_FIELDS, 0.0)}
-    _materialize(client, full=full)
+    _materialize(client)
     metrics = client.data["dashboard_daily_metrics"][DAY]
     assert metrics["review_night_charge_kwh"] == metrics["day_buy_kwh"] == metrics["night_buy_kwh"] == 0.0
 
 
-@pytest.mark.parametrize("full", [False, True], ids=["bounded", "full"])
-def test_night_only_observation_does_not_fabricate_day_purchase_zero(full: bool) -> None:
+def test_night_only_observation_does_not_fabricate_day_purchase_zero() -> None:
     ts = f"{DAY}T00:00:00"
-    client = _FullClient({"monitoring_samples": {ts: {**_monitoring_payload(ts), "buy_kwh": 0.0}}})
-    _materialize(client, full=full)
+    client = _FirestoreClient({"monitoring_samples": {ts: {**_monitoring_payload(ts), "buy_kwh": 0.0}}})
+    _materialize(client)
     metrics = client.data["dashboard_daily_metrics"][DAY]
     assert metrics["buy_kwh"] == metrics["night_buy_kwh"] == 0.0
     assert metrics["day_buy_kwh"] is None

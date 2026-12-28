@@ -13,7 +13,6 @@ from app.configuration.environment import (
     env_int,
     load_dotenv_if_present,
 )
-from app.domain.constants import clamp_percent
 from app.parsing.numbers import parse_csv_float, to_float, to_int
 
 
@@ -98,12 +97,9 @@ def test_to_float_patterns(raw: object, expected: float | None) -> None:
         assert result == pytest.approx(expected)
 
 
-def test_to_int_and_clamp_helpers() -> None:
+def test_to_int_and_csv_float_helpers() -> None:
     assert to_int("12.9") == 12
     assert to_int("bad") is None
-    assert clamp_percent(-1.0) == 0.0
-    assert clamp_percent(34.5) == 34.5
-    assert clamp_percent(101.0) == 100.0
     assert parse_csv_float("bad", default=9.0) == 9.0
     assert parse_csv_float("1,234.5 kWh", default=None) == 1234.5
     assert parse_csv_float("bad", default=None) is None

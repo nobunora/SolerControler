@@ -12,12 +12,12 @@ from app.domain.tariff import tiered_day_increment_cost
 from app.operations.sqlite import (
     ensure_schema,
     ingest_settings_summary,
-    ingest_monitoring_csvs,
     ingest_sunshine_from_night_plan,
     open_db,
-    recalc_battery_pv_charge_end_soc,
+    recalc_battery_pv_charge_end_soc_for_dates,
     recalc_model_hit_rates,
-    recalc_cost_daily,
+    recalc_cost_daily_from,
+    sync_monitoring_csvs,
     upsert_battery_daily_metrics,
     upsert_model_parameters_from_plan,
 )
@@ -81,9 +81,9 @@ def test_ingest_and_cost_daily(tmp_path: Path) -> None:
             ),
             encoding="utf-8",
         )
-        count = ingest_monitoring_csvs(conn, csv_paths=[csv_path], ingested_at="2026-05-02T00:00:00Z")
+        count = sync_monitoring_csvs(conn, csv_paths=[csv_path], ingested_at="2026-05-02T00:00:00Z").changed_count
         assert count == 2
-        recalc_cost_daily(conn, policy=DailyCostPolicy(day_rate_yen_per_kwh=31.0), updated_at="2026-05-02T00:00:00Z")
+        recalc_cost_daily_from(conn, start_date="2026-05-01", end_ts="2026-05-02T00:00:00", policy=DailyCostPolicy(day_rate_yen_per_kwh=31.0), updated_at="2026-05-02T00:00:00Z")
         row = conn.execute("SELECT self_consumption_kwh, savings_yen FROM cost_daily WHERE date='2026-05-01'").fetchone()
         assert row is not None
         # self = (load-buy) = (0.8-0.2)+(0.7-0.1)=1.2
@@ -112,11 +112,13 @@ def test_recalc_cost_daily_night8_tiered(tmp_path: Path) -> None:
             ),
             encoding="utf-8",
         )
-        count = ingest_monitoring_csvs(conn, csv_paths=[csv_path], ingested_at="2026-05-02T00:00:00Z")
+        count = sync_monitoring_csvs(conn, csv_paths=[csv_path], ingested_at="2026-05-02T00:00:00Z").changed_count
         assert count == 5
 
-        recalc_cost_daily(
+        recalc_cost_daily_from(
             conn,
+            start_date="2026-05-01",
+            end_ts="2026-05-03T00:00:00",
             policy=DailyCostPolicy(
                 day_rate_yen_per_kwh=31.0,
                 tariff_mode="night8_tiered",
@@ -195,8 +197,10 @@ def test_recalc_cost_daily_characterizes_missing_negative_and_day_boundaries(tmp
         )
         conn.commit()
 
-        recalc_cost_daily(
+        recalc_cost_daily_from(
             conn,
+            start_date="2026-05-01",
+            end_ts="2026-05-03T00:00:00",
             policy=DailyCostPolicy(
                 day_rate_yen_per_kwh=31.0,
                 tariff_mode="night8_tiered",
@@ -221,8 +225,10 @@ def test_recalc_cost_daily_empty_input_writes_no_rows(tmp_path: Path) -> None:
     try:
         ensure_schema(conn)
 
-        recalc_cost_daily(
+        recalc_cost_daily_from(
             conn,
+            start_date="2026-05-01",
+            end_ts="2026-05-03T00:00:00",
             policy=DailyCostPolicy(day_rate_yen_per_kwh=31.0, tariff_mode="night8_tiered"),
             updated_at="2026-05-03T00:00:00Z",
         )
@@ -435,7 +441,7 @@ def test_recalc_battery_pv_charge_end_soc_uses_latest_solar_charge_sample_per_da
         )
         conn.commit()
 
-        updated = recalc_battery_pv_charge_end_soc(conn, updated_at="2026-05-03T00:00:00Z")
+        updated = recalc_battery_pv_charge_end_soc_for_dates(conn, dates={"2026-05-01", "2026-05-02"}, updated_at="2026-05-03T00:00:00Z")
         assert updated == 2
         rows = conn.execute(
             "SELECT date, pv_charge_end_soc_percent, pv_charge_end_at FROM battery_daily_metrics ORDER BY date"

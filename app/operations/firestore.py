@@ -32,8 +32,6 @@ from app.operations.domain import (
     extract_final_pv_source_from_plan as _extract_final_pv_source_from_plan,
     extract_final_pv_totals_from_plan as _extract_final_pv_totals_from_plan,
     extract_hourly_forecast_from_plan as _extract_hourly_forecast_from_plan,
-    is_within_window as _is_within_window,  # noqa: F401
-    iter_monitoring_rows as _iter_monitoring_rows,
     read_json_if_exists as _read_json_if_exists,
     read_summary as _read_summary,
 )
@@ -87,36 +85,6 @@ def upsert_pipeline_run(
         },
         merge=True,
     )
-
-
-def ingest_monitoring_csvs(
-    client: Any,
-    *,
-    csv_paths: list[Path],
-    ingested_at: str,
-) -> int:
-    upserted = 0
-    batch = client.batch()
-    batch_count = 0
-    for csv_path in csv_paths:
-        for row in _iter_monitoring_rows(csv_path):
-            doc_ref = client.collection("monitoring_samples").document(row["ts"])
-            payload = {
-                **row,
-                "source_csv": str(csv_path),
-                "ingested_at": ingested_at,
-            }
-            batch.set(doc_ref, payload, merge=True)
-            upserted += 1
-            batch_count += 1
-            # Keep below Firestore's 500-write batch limit to leave room for bookkeeping writes.
-            if batch_count >= 450:
-                batch.commit()
-                batch = client.batch()
-                batch_count = 0
-    if batch_count > 0:
-        batch.commit()
-    return upserted
 
 
 def sync_monitoring_csvs(
@@ -363,55 +331,6 @@ def record_planned_day_mode(client: Any, *, settings_summary_path: Path, recorde
     )
 
 
-def recalc_cost_daily(
-    client: Any,
-    *,
-    policy: DailyCostPolicy,
-    updated_at: str,
-) -> None:
-    rows = []
-    for doc in client.collection("monitoring_samples").order_by("ts").stream():
-        x = doc.to_dict() or {}
-        x["ts"] = x.get("ts", doc.id)
-        rows.append(x)
-
-    results = calculate_daily_costs(
-        [
-            EnergyInterval(
-                timestamp=str(row.get("ts", "")),
-                load_kwh=row.get("load_kwh"),
-                buy_kwh=row.get("buy_kwh"),
-            )
-            for row in rows
-        ],
-        policy,
-    )
-    batch = client.batch()
-    batch_count = 0
-    for result in results:
-        doc_ref = client.collection("cost_daily").document(result.date)
-        batch.set(
-            doc_ref,
-            {
-                "date": result.date,
-                "self_consumption_kwh": result.self_consumption_kwh,
-                "savings_yen": result.savings_yen,
-                "cumulative_kwh": result.cumulative_kwh,
-                "cumulative_yen": result.cumulative_yen,
-                "updated_at": updated_at,
-            },
-            merge=True,
-        )
-        batch_count += 1
-        if batch_count >= 450:
-            batch.commit()
-            batch = client.batch()
-            batch_count = 0
-    if batch_count > 0:
-        batch.commit()
-    return
-
-
 def _monitoring_recalc_rpc(deadline: float | None) -> dict[str, Any]:
     if deadline is None:
         return {}
@@ -606,62 +525,6 @@ def upsert_battery_daily_metrics(
     )
 
 
-# readable-code-audit: skip STRUCT-04 — this scan filters one source collection and writes the last valid value for each day in the same batch boundary
-def recalc_battery_pv_charge_end_soc(client: Any, *, updated_at: str) -> int:
-    latest_by_day: dict[str, tuple[str, float]] = {}
-    for doc in client.collection("monitoring_samples").stream():
-        row = doc.to_dict() or {}
-        ts = str(row.get("ts", doc.id)).strip()
-        if len(ts) < 10:
-            continue
-        try:
-            pv_kwh = float(row.get("pv_kwh") or 0.0)
-            charge_kwh = float(row.get("charge_kwh") or 0.0)
-        except (TypeError, ValueError):
-            continue
-        if pv_kwh <= 0.0 or charge_kwh <= 0.0:
-            continue
-        soc_raw = row.get("soc_percent")
-        if soc_raw is None:
-            continue
-        try:
-            soc = float(soc_raw)
-        except (TypeError, ValueError):
-            continue
-        day = ts[:10]
-        prev = latest_by_day.get(day)
-        if prev is None or ts > prev[0]:
-            latest_by_day[day] = (ts, soc)
-
-    if not latest_by_day:
-        return 0
-
-    batch = client.batch()
-    count = 0
-    updated = 0
-    for day, (ts, soc) in latest_by_day.items():
-        ref = client.collection("battery_daily_metrics").document(day)
-        batch.set(
-            ref,
-            {
-                "date": day,
-                "pv_charge_end_soc_percent": soc,
-                "pv_charge_end_at": ts,
-                "updated_at": updated_at,
-            },
-            merge=True,
-        )
-        count += 1
-        updated += 1
-        if count >= 450:
-            batch.commit()
-            batch = client.batch()
-            count = 0
-    if count > 0:
-        batch.commit()
-    return updated
-
-
 # readable-code-audit: skip STRUCT-04 — Firestore aggregation and writes must use one consistent document-read snapshot for dashboard materialization
 def _monitoring_energy(value: Any) -> float | None:
     """Keep missing/invalid source energy distinct from a measured zero."""
@@ -685,89 +548,6 @@ def _log_monitoring_daily_source_quality(day: str, metrics: dict[str, float | st
         print(json.dumps({"event": "monitoring_daily_source_incomplete", "date": day,
                           "reason_code": "missing_energy" if missing else "incomplete_intervals",
                           "sample_count": count, "missing_fields": missing}), flush=True)
-
-
-def recalc_dashboard_daily_metrics(client: Any, *, updated_at: str) -> int:
-    """Materialize daily monitoring totals for fast dashboard reads."""
-
-    by_day: dict[str, dict[str, float | str | None]] = {}
-    review_night_charge_by_day: dict[str, float | None] = defaultdict(float)
-    for doc in client.collection("monitoring_samples").stream():
-        row = doc.to_dict() or {}
-        ts = str(row.get("ts", doc.id)).strip()
-        if len(ts) < 10:
-            continue
-        day = ts[:10]
-        acc = by_day.setdefault(
-            day,
-            {
-                "actual_pv_kwh": 0.0,
-                "actual_load_kwh": 0.0,
-                "buy_kwh": 0.0,
-                "sell_kwh": 0.0,
-                "charge_kwh": 0.0,
-                "discharge_kwh": 0.0,
-                "morning_soc_percent": None,
-                "morning_soc_at": None,
-                "soc_min_percent": None,
-                "soc_max_percent": None,
-                "day_soc_max_percent": None,
-                "sample_count": 0.0,
-                "first_sample_at": ts,
-                "latest_sample_at": ts,
-            },
-        )
-        for field in ("pv_kwh", "load_kwh", "buy_kwh", "sell_kwh", "charge_kwh", "discharge_kwh"):
-            target = "actual_pv_kwh" if field == "pv_kwh" else "actual_load_kwh" if field == "load_kwh" else field
-            _add_monitoring_energy(acc, target, row.get(field))
-        minute = ts[11:16]
-        if "07:00" <= minute < "23:00":
-            _add_monitoring_energy(acc, "day_buy_kwh", row.get("buy_kwh"))
-        else:
-            _add_monitoring_energy(acc, "night_buy_kwh", row.get("buy_kwh"))
-        charge_kwh = _monitoring_energy(row.get("charge_kwh"))
-        review_day = day
-        if minute >= "23:00":
-            review_day = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
-        if minute < "07:00" or minute >= "23:00":
-            previous_charge = review_night_charge_by_day[review_day]
-            review_night_charge_by_day[review_day] = (
-                previous_charge + charge_kwh if previous_charge is not None and charge_kwh is not None else None
-            )
-        soc = to_float(row.get("soc_percent"))
-        if soc is not None:
-            soc_at = csv_soc_effective_at(datetime.fromisoformat(ts))
-            soc_minute = soc_at.strftime("%H:%M")
-            acc["measurement_time_basis"] = CSV_TIME_BASIS
-            acc["soc_min_percent"] = soc if acc["soc_min_percent"] is None else min(float(acc["soc_min_percent"]), soc)
-            acc["soc_max_percent"] = soc if acc["soc_max_percent"] is None else max(float(acc["soc_max_percent"]), soc)
-            if "07:00" <= soc_minute < "23:00":
-                acc["day_soc_max_percent"] = soc if acc["day_soc_max_percent"] is None else max(float(acc["day_soc_max_percent"]), soc)
-            if soc_minute == "07:00":
-                acc["morning_soc_percent"] = soc
-                acc["morning_soc_at"] = soc_at.isoformat()
-        acc["sample_count"] = float(acc["sample_count"] or 0.0) + 1.0
-        if ts < str(acc["first_sample_at"] or ""):
-            acc["first_sample_at"] = ts
-        if ts > str(acc["latest_sample_at"] or ""):
-            acc["latest_sample_at"] = ts
-
-    batch = client.batch()
-    count = 0
-    for day, metrics in by_day.items():
-        metrics.setdefault("day_buy_kwh", None)
-        metrics.setdefault("night_buy_kwh", None)
-        metrics["review_night_charge_kwh"] = review_night_charge_by_day.get(day)
-        _log_monitoring_daily_source_quality(day, metrics)
-        batch.set(client.collection("dashboard_daily_metrics").document(day), {"date": day, **metrics, "updated_at": updated_at}, merge=True)
-        count += 1
-        if count >= 450:
-            batch.commit()
-            batch = client.batch()
-            count = 0
-    if count:
-        batch.commit()
-    return len(by_day)
 
 
 def recalc_monitoring_daily_metrics(
@@ -954,12 +734,6 @@ def recalc_monitoring_daily_metrics(
         _commit_monitoring_recalc(batch, stage="daily", unit_index=unit_index, documents=documents,
                                  source_count=len(rows), deadline=deadline, on_progress=on_progress, started=started)
     return {"dashboard": dashboard_updated, "pv_charge_end": pv_updated}
-
-
-def recalc_battery_end_of_day_soc(client: Any, *, updated_at: str) -> int:
-    # Backward-compatible entry point. The dashboard now tracks the SOC at the
-    # last PV charging sample, not the final sample of the day.
-    return recalc_battery_pv_charge_end_soc(client, updated_at=updated_at)
 
 
 def upsert_model_parameters_from_plan(client: Any, *, night_plan_path: Path, updated_at: str) -> None:

@@ -4,56 +4,24 @@ from typing import Any
 
 import pytest
 
-from app.operations.firestore import recalc_dashboard_daily_metrics
+from app.operations.firestore import recalc_monitoring_daily_metrics
+from test_incremental_monitoring_backends import _FirestoreClient
 
 
-class _Snapshot:
-    def __init__(self, row: dict[str, Any]) -> None:
-        self.id = str(row["ts"])
-        self._row = row
-
-    def to_dict(self) -> dict[str, Any]:
-        return dict(self._row)
+DAY = "2026-07-16"
 
 
-class _Collection:
-    def __init__(self, client: "_Client", name: str) -> None:
-        self.client = client
-        self.name = name
-
-    def stream(self) -> list[_Snapshot]:
-        return [_Snapshot(row) for row in self.client.rows] if self.name == "monitoring_samples" else []
-
-    def document(self, document_id: str) -> tuple[str, str]:
-        return self.name, document_id
-
-
-class _Batch:
-    def __init__(self, client: "_Client") -> None:
-        self.client = client
-
-    def set(self, ref: tuple[str, str], value: dict[str, Any], *, merge: bool) -> None:
-        del merge
-        self.client.writes[ref] = value
-
-    def commit(self) -> None:
-        return None
-
-
-class _Client:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = rows
-        self.writes: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def collection(self, name: str) -> _Collection:
-        return _Collection(self, name)
-
-    def batch(self) -> _Batch:
-        return _Batch(self)
+def _daily_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    client = _FirestoreClient({"monitoring_samples": {row["ts"]: row for row in rows}})
+    result = recalc_monitoring_daily_metrics(
+        client, calendar_dates={DAY}, dashboard_affected_dates={DAY}, updated_at="2026-07-17T00:00:00Z",
+    )
+    assert result["dashboard"] == 1
+    return client.data["dashboard_daily_metrics"][DAY]
 
 
 def test_dashboard_metrics_materialize_review_night_window_and_morning_soc() -> None:
-    client = _Client(
+    metrics = _daily_metrics(
         [
             {"ts": "2026-07-15T23:00:00", "charge_kwh": 1.0, "buy_kwh": 2.0, "soc_percent": 20},
             {"ts": "2026-07-16T00:00:00", "charge_kwh": 2.0, "buy_kwh": 3.0, "soc_percent": 30},
@@ -65,9 +33,6 @@ def test_dashboard_metrics_materialize_review_night_window_and_morning_soc() -> 
             {"ts": "2026-07-16T23:00:00", "charge_kwh": 6.0, "buy_kwh": 0.0, "soc_percent": 35},
         ]
     )
-
-    assert recalc_dashboard_daily_metrics(client, updated_at="2026-07-17T00:00:00Z") == 2
-    metrics = client.writes[("dashboard_daily_metrics", "2026-07-16")]
 
     assert metrics["review_night_charge_kwh"] == pytest.approx(3.0)
     assert metrics["day_buy_kwh"] == pytest.approx(9.0)
@@ -81,7 +46,6 @@ def test_dashboard_metrics_materialize_review_night_window_and_morning_soc() -> 
 
 
 def test_missing_exact_morning_state_is_not_replaced_by_later_csv_soc() -> None:
-    client = _Client([{"ts": "2026-07-16T07:00:00", "soc_percent": 80}])
-    recalc_dashboard_daily_metrics(client, updated_at="2026-07-17T00:00:00Z")
-    assert client.writes[("dashboard_daily_metrics", "2026-07-16")]["morning_soc_percent"] is None
-    assert client.writes[("dashboard_daily_metrics", "2026-07-16")]["morning_soc_at"] is None
+    metrics = _daily_metrics([{"ts": "2026-07-16T07:00:00", "soc_percent": 80}])
+    assert metrics["morning_soc_percent"] is None
+    assert metrics["morning_soc_at"] is None

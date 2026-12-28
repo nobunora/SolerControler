@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.operations.sqlite import ensure_schema, ingest_monitoring_csvs, open_db
+from app.operations.sqlite import ensure_schema, open_db, sync_monitoring_csvs
 from app.backup.weekly import create_weekly_diff_backup
 
 
@@ -17,13 +17,13 @@ def test_create_weekly_diff_backup(tmp_path: Path) -> None:
         csv_path.write_text(
             "\n".join(
                 [
-                    "年月日,時刻,発電電力量[kWh],消費電力量[kWh],売電電力量[kWh],放電電力量[kWh],充電電力量[kWh],蓄電残量(SOC)[%]",
-                    "2026/05/01,07:00,1.2,0.8,0.1,0.2,0.5,55",
+                    "年月日,時刻,発電電力量[kWh],消費電力量[kWh],売電電力量[kWh],買電電力量[kWh],放電電力量[kWh],充電電力量[kWh],蓄電残量(SOC)[%]",
+                    "2026/05/01,07:00,1.2,0.8,0.1,0.0,0.2,0.5,55",
                 ]
             ),
             encoding="utf-8",
         )
-        ingest_monitoring_csvs(conn, csv_paths=[csv_path], ingested_at="2026-05-02T00:00:00Z")
+        sync_monitoring_csvs(conn, csv_paths=[csv_path], ingested_at="2026-05-02T00:00:00Z")
         result = create_weekly_diff_backup(
             conn,
             backend="sqlite",
