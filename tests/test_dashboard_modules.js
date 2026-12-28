@@ -90,6 +90,8 @@ assert.deepEqual(period.createPeriodState(), { mode: "month", month: null, year:
     () => api.fetchSlice({}, async () => ({ ok: false, status: 503 })),
     /api_error_503/,
   );
+  // 通常ゲートでカードの書き方も照合する。
+  await require("./test_dashboard_card_format.js").run();
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
