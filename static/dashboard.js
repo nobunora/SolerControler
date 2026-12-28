@@ -409,7 +409,7 @@
       const bars = segments.map((s) => {
         const left = (s.start / 1440) * 100;
         const width = Math.max(0.6, ((s.end - s.start) / 1440) * 100);
-        return `<div class="gantt-bar ${s.cssClass}" style="left:${left}%;width:${width}%">${s.label}</div>`;
+        return `<div class="gantt-bar ${s.cssClass}" style="left:${left}%;width:${width}%">${escapeHtml(s.label)}</div>`;
       }).join("");
       return `<div class="gantt-row"><div class="gantt-label">${title}</div><div class="gantt-track">${bars}</div></div>`;
     }
@@ -423,8 +423,9 @@
       }
       const statusIcon = settingsOk ? `<span class="gantt-status-icon ok">✓ 設定正常完了</span>`
         : `<span class="gantt-status-icon warn">! 設定未確認</span>`;
-      return `${statusIcon}更新: ${sch.recorded_at || "-"} / 完了確認: ${sch.settings_completed_at || sch.recorded_at || "-"}`
+      const recorded = `更新: ${sch.recorded_at || "-"} / 完了確認: ${sch.settings_completed_at || sch.recorded_at || "-"}`
         + ` / スロット: ${sch.slot || "-"} / プロファイル: ${sch.settings_completed_profile || sch.profile || sch.mode || "-"}`;
+      return statusIcon + escapeHtml(recorded);
     }
 
     function chargeTimeNote(sch) {
@@ -446,13 +447,13 @@
       const fixedNotes = ((sch.constraints && sch.constraints.fixed) || [])
         .filter((x) => x && x.enabled !== false)
         .slice(0, 4)
-        .map((x) => `<code>${x.id || ""}</code> ${x.description || ""}`)
+        .map((x) => `<code>${escapeHtml(x.id || "")}</code> ${escapeHtml(x.description || "")}`)
         .join(" / ");
       const notes = [
-        `SOC(安心)=${sch.soc_safety_mode ?? "-"} / SOC(経済・グリーン)=${sch.soc_economy_mode ?? "-"} / 充電時間帯SOC上限=${sch.soc_charge_mode ?? "-"}`,
+        escapeHtml(`SOC(安心)=${sch.soc_safety_mode ?? "-"} / SOC(経済・グリーン)=${sch.soc_economy_mode ?? "-"} / 充電時間帯SOC上限=${sch.soc_charge_mode ?? "-"}`),
         scheduleStatusNote(sch),
         fixedNotes,
-        chargeTimeNote(sch),
+        escapeHtml(chargeTimeNote(sch)),
       ].filter(Boolean).join("<br>");
 
       root.innerHTML = `
