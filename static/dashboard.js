@@ -216,6 +216,10 @@
       return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
     }
 
+    function monthLabelOf({ year, month }) {
+      return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+    }
+
     function addMonthsParts(year, month, delta) {
       const index = year * 12 + (month - 1) + delta;
       return { year: Math.floor(index / 12), month: (index % 12) + 1 };
@@ -238,14 +242,8 @@
     function accountingMonthLabel(dateStr) {
       const p = isoParts(dateStr);
       if (!p) return null;
-      let year = p.year;
-      let month = p.month;
-      if (p.day > effectiveCloseDay(year, month)) {
-        const next = addMonthsParts(year, month, 1);
-        year = next.year;
-        month = next.month;
-      }
-      return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+      // 締め日を過ぎた日は翌月分に入る。
+      return monthLabelOf(p.day > effectiveCloseDay(p.year, p.month) ? addMonthsParts(p.year, p.month, 1) : p);
     }
 
     function accountingMonthBounds(monthLabel) {
@@ -387,101 +385,102 @@
       segments.push({ start: 0, end: endMin, cssClass, label });
     }
 
+    function hasPlannedChargeTime(sch) {
+      return sch.charge_time_source === "plan_projection" || sch.charge_time_source === "plan_cutoff";
+    }
+
+    function scheduleSegments(sch) {
+      const dayStart = minuteOf(sch.day_discharge_window_start, DAY_START_MINUTE);
+      const dayEnd = minuteOf(sch.day_discharge_window_end, NIGHT_START_MINUTE);
+      const dayText = `${sch.day_discharge_window_start || "07:00"}-${sch.day_discharge_window_end || "23:00"}`;
+      const plan = [];
+      // 開始時刻が未記録なら pushRange が何も追加しない。
+      pushRange(plan, minuteOf(sch.charge_start_time, null), minuteOf(sch.charge_end_time, DAY_START_MINUTE), "bar-plan-night",
+        `夜間充電${hasPlannedChargeTime(sch) ? "（計画）" : ""} ${sch.charge_start_time || "--:--"}-${sch.charge_end_time || "--:--"}`);
+      pushRange(plan, dayStart, dayEnd, "bar-plan-day", `日中放電 ${dayText}`);
+      const fixed = [];
+      pushRange(fixed, minuteOf(sch.night_window_start, NIGHT_START_MINUTE), minuteOf(sch.night_window_end, DAY_START_MINUTE), "bar-fixed-stop",
+        `放電禁止 ${sch.night_window_start || "23:00"}-${sch.night_window_end || "07:00"}`);
+      pushRange(fixed, dayStart, dayEnd, "bar-fixed-free", `放電許可 ${dayText}`);
+      return { plan, fixed };
+    }
+
+    function ganttRowHtml(title, segments) {
+      const bars = segments.map((s) => {
+        const left = (s.start / 1440) * 100;
+        const width = Math.max(0.6, ((s.end - s.start) / 1440) * 100);
+        return `<div class="gantt-bar ${s.cssClass}" style="left:${left}%;width:${width}%">${s.label}</div>`;
+      }).join("");
+      return `<div class="gantt-row"><div class="gantt-label">${title}</div><div class="gantt-track">${bars}</div></div>`;
+    }
+
+    // 実機への設定結果。計画の時刻だけがある日は、設定の異常と読める表示にせず、記録がないことをそのまま示す。
+    function scheduleStatusNote(sch) {
+      const completedStatus = String(sch.settings_completed_status || sch.status || "");
+      const settingsOk = sch.settings_completed === true || completedStatus === "applied" || completedStatus === "skipped-no-change";
+      if (hasPlannedChargeTime(sch) && !settingsOk && !sch.recorded_at) {
+        return `<span class="gantt-status-icon">計画値</span>計画更新: ${formatJstTimestamp(sch.plan_updated_at)} / 実機への設定結果はこの画面に記録がありません`;
+      }
+      const statusIcon = settingsOk ? `<span class="gantt-status-icon ok">✓ 設定正常完了</span>`
+        : `<span class="gantt-status-icon warn">! 設定未確認</span>`;
+      return `${statusIcon}更新: ${sch.recorded_at || "-"} / 完了確認: ${sch.settings_completed_at || sch.recorded_at || "-"}`
+        + ` / スロット: ${sch.slot || "-"} / プロファイル: ${sch.settings_completed_profile || sch.profile || sch.mode || "-"}`;
+    }
+
+    function chargeTimeNote(sch) {
+      if (minuteOf(sch.charge_start_time, null) === null) {
+        return "夜間充電の開始時刻は未記録のため、最新の夜間充電量からの推定または未表示になる場合があります。";
+      }
+      if (!hasPlannedChargeTime(sch)) return "";
+      const stop = sch.charge_time_source === "plan_projection" ? `${sch.charge_end_time} 停止見込み` : `遅くとも ${sch.charge_end_time} 停止`;
+      return `夜間充電は採用中の計画の時間帯です（${sch.charge_start_time} 開始、${stop}）。目標SOCに達した時点で停止するため、実際の停止時刻とは異なる場合があります。`;
+    }
+
     function renderConstraintGantt() {
       const root = document.getElementById("constraintGantt");
       if (!root) return;
       const sch = store.latestSchedule || {};
-      const chargeStart = minuteOf(sch.charge_start_time, null);
-      const chargeEnd = minuteOf(sch.charge_end_time, DAY_START_MINUTE);
-      const dayStart = minuteOf(sch.day_discharge_window_start, DAY_START_MINUTE);
-      const dayEnd = minuteOf(sch.day_discharge_window_end, NIGHT_START_MINUTE);
-      const nightStart = minuteOf(sch.night_window_start, NIGHT_START_MINUTE);
-      const nightEnd = minuteOf(sch.night_window_end, DAY_START_MINUTE);
-      const planTimed = sch.charge_time_source === "plan_projection" || sch.charge_time_source === "plan_cutoff";
-
-      const planSegments = [];
-      // 開始時刻が未記録なら pushRange が何も追加しない。
-      pushRange(
-        planSegments,
-        chargeStart,
-        chargeEnd,
-        "bar-plan-night",
-        `夜間充電${planTimed ? "（計画）" : ""} ${sch.charge_start_time || "--:--"}-${sch.charge_end_time || "--:--"}`
-      );
-      pushRange(
-        planSegments,
-        dayStart,
-        dayEnd,
-        "bar-plan-day",
-        `日中放電 ${sch.day_discharge_window_start || "07:00"}-${sch.day_discharge_window_end || "23:00"}`
-      );
-
-      const fixedSegments = [];
-      pushRange(
-        fixedSegments,
-        nightStart,
-        nightEnd,
-        "bar-fixed-stop",
-        `放電禁止 ${sch.night_window_start || "23:00"}-${sch.night_window_end || "07:00"}`
-      );
-      pushRange(
-        fixedSegments,
-        dayStart,
-        dayEnd,
-        "bar-fixed-free",
-        `放電許可 ${sch.day_discharge_window_start || "07:00"}-${sch.day_discharge_window_end || "23:00"}`
-      );
-
-      const hours = [];
-      for (let h = 0; h <= 24; h += 1) {
-        const left = (h / 24) * 100;
-        const label = `${String(h).padStart(2, "0")}:00`;
-        hours.push(`<span style="left:${left}%">${label}</span>`);
-      }
-
-      const renderRow = (title, segments) => {
-        const bars = segments.map((s) => {
-          const left = (s.start / 1440) * 100;
-          const width = Math.max(0.6, ((s.end - s.start) / 1440) * 100);
-          return `<div class="gantt-bar ${s.cssClass}" style="left:${left}%;width:${width}%">${s.label}</div>`;
-        }).join("");
-        return `<div class="gantt-row"><div class="gantt-label">${title}</div><div class="gantt-track">${bars}</div></div>`;
-      };
-
+      const segments = scheduleSegments(sch);
+      const hours = Array.from({ length: 25 }, (_, h) =>
+        `<span style="left:${(h / 24) * 100}%">${String(h).padStart(2, "0")}:00</span>`);
       const fixedNotes = ((sch.constraints && sch.constraints.fixed) || [])
         .filter((x) => x && x.enabled !== false)
         .slice(0, 4)
         .map((x) => `<code>${x.id || ""}</code> ${x.description || ""}`)
         .join(" / ");
-      const noteSoc = `SOC(安心)=${sch.soc_safety_mode ?? "-"} / SOC(経済・グリーン)=${sch.soc_economy_mode ?? "-"} / 充電時間帯SOC上限=${sch.soc_charge_mode ?? "-"}`;
-      const completedStatus = String(sch.settings_completed_status || sch.status || "");
-      const settingsOk = sch.settings_completed === true || completedStatus === "applied" || completedStatus === "skipped-no-change";
-      // 計画の時刻だけがある日は、設定の異常と読める表示にせず、記録がないことをそのまま示す。
-      const planOnly = planTimed && !settingsOk && !sch.recorded_at;
-      const statusIcon = settingsOk
-        ? `<span class="gantt-status-icon ok">✓ 設定正常完了</span>`
-        : planOnly ? `<span class="gantt-status-icon">計画値</span>`
-        : `<span class="gantt-status-icon warn">! 設定未確認</span>`;
-      const completedAt = sch.settings_completed_at || sch.recorded_at || "-";
-      const completedProfile = sch.settings_completed_profile || sch.profile || sch.mode || "-";
-      const planUpdated = sch.plan_updated_at ? new Date(sch.plan_updated_at) : null;
-      const planUpdatedText = planUpdated && Number.isFinite(planUpdated.getTime())
-        ? planUpdated.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", hour12: false }) : "-";
-      const noteMeta = planOnly
-        ? `${statusIcon}計画更新: ${planUpdatedText} / 実機への設定結果はこの画面に記録がありません`
-        : `${statusIcon}更新: ${sch.recorded_at || "-"} / 完了確認: ${completedAt} / スロット: ${sch.slot || "-"} / プロファイル: ${completedProfile}`;
-      const notePlan = chargeStart == null
-        ? "夜間充電の開始時刻は未記録のため、最新の夜間充電量からの推定または未表示になる場合があります。"
-        : planTimed
-          ? `夜間充電は採用中の計画の時間帯です（${sch.charge_start_time} 開始、${sch.charge_time_source === "plan_projection" ? `${sch.charge_end_time} 停止見込み` : `遅くとも ${sch.charge_end_time} 停止`}）。目標SOCに達した時点で停止するため、実際の停止時刻とは異なる場合があります。`
-          : "";
+      const notes = [
+        `SOC(安心)=${sch.soc_safety_mode ?? "-"} / SOC(経済・グリーン)=${sch.soc_economy_mode ?? "-"} / 充電時間帯SOC上限=${sch.soc_charge_mode ?? "-"}`,
+        scheduleStatusNote(sch),
+        fixedNotes,
+        chargeTimeNote(sch),
+      ].filter(Boolean).join("<br>");
 
       root.innerHTML = `
         <div class="gantt-axis"><div>時間（JST）</div><div class="gantt-hours">${hours.join("")}</div></div>
-        ${renderRow("実行計画", planSegments)}
-        ${renderRow("制約レイヤー", fixedSegments)}
-        <div class="gantt-notes">${noteSoc}<br>${noteMeta}${fixedNotes ? `<br>${fixedNotes}` : ""}${notePlan ? `<br>${notePlan}` : ""}</div>
+        ${ganttRowHtml("実行計画", segments.plan)}
+        ${ganttRowHtml("制約レイヤー", segments.fixed)}
+        <div class="gantt-notes">${notes}</div>
       `;
+    }
+
+    function setText(id, text) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    }
+
+    function formatKwh(value) {
+      return displayFinite(value) === null ? "-" : `${value.toFixed(2)} kWh`;
+    }
+
+    function formatJstTimestamp(value) {
+      const at = value ? new Date(value) : null;
+      return at && Number.isFinite(at.getTime()) ? at.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", hour12: false }) : "-";
+    }
+
+    // 集計カード1枚。sub は値の下に添える補足。
+    function kpiHtml({ label, value, sub, wide }) {
+      return `<div class="diag-kpi${wide ? " diag-kpi-wide" : ""}"><span class="diag-label">${escapeHtml(label)}</span>`
+        + `<span class="diag-value">${escapeHtml(value)}</span>${sub ? `<small class="diag-subvalue">${escapeHtml(sub)}</small>` : ""}</div>`;
     }
 
     function escapeHtml(value) {
@@ -516,80 +515,102 @@
       root.innerHTML = `<ul class="warning-list">${items}</ul>`;
     }
 
-    function renderDailyReview() {
-      const review = store.dailyReview || {};
-      const note = document.getElementById("dailyReviewNote");
+    function updateReviewNavigation(review) {
+      const oldest = oldestAvailableDate();
+      const yesterday = isoDateAdd(todayIsoJst(), -1);
       const dateInput = document.getElementById("dailyReviewDate");
-      const prevButton = document.getElementById("dailyReviewPrevBtn");
-      const nextButton = document.getElementById("dailyReviewNextBtn");
-      const grid = document.getElementById("dailyReviewGrid");
-      const findings = document.getElementById("dailyReviewFindings");
-      if (!note || !grid || !findings) return;
       if (dateInput) {
         dateInput.value = store.selectedReviewDate || review.date || "";
-        dateInput.min = oldestAvailableDate() || "";
-        dateInput.max = isoDateAdd(todayIsoJst(), -1);
+        dateInput.min = oldest || "";
+        dateInput.max = yesterday;
       }
-      const latestButton = document.getElementById("dailyReviewLatestBtn");
-      if (latestButton) latestButton.disabled = !store.selectedReviewDate;
+      const setDisabled = (id, disabled) => {
+        const button = document.getElementById(id);
+        if (button) button.disabled = disabled;
+      };
+      setDisabled("dailyReviewLatestBtn", !store.selectedReviewDate);
       // 読込済みのレビューに限らず、カレンダーで選べる範囲の端まで1日ずつ移動できる。
-      const oldest = oldestAvailableDate();
-      if (prevButton) prevButton.disabled = !review.date || !oldest || review.date <= oldest;
-      if (nextButton) nextButton.disabled = !review.date || review.date >= isoDateAdd(todayIsoJst(), -1);
-      if (!review.date) {
-        note.textContent = "24時間分が揃った予実レビュー対象日がまだありません。";
-        grid.innerHTML = "";
-        findings.innerHTML = "";
-        return;
-      }
-      if (store.selectedReviewDate && !store.dailyReviews.has(store.selectedReviewDate)) {
-        note.textContent = reviewDateRequests.has(store.selectedReviewDate)
-          ? `${store.selectedReviewDate} の予実レビューを読み込んでいます。`
-          : `${store.selectedReviewDate} の予実レビューは保存されていません。`;
-        grid.innerHTML = "";
-        findings.innerHTML = "";
-        return;
-      }
-      const kwh = (value) => displayFinite(value) === null ? "-" : `${value.toFixed(2)} kWh`;
+      setDisabled("dailyReviewPrevBtn", !review.date || !oldest || review.date <= oldest);
+      setDisabled("dailyReviewNextBtn", !review.date || review.date >= yesterday);
+    }
+
+    // 表示できるレビューがない理由。表示できる場合は空文字。
+    function missingReviewReason(review) {
+      if (!review.date) return "24時間分が揃った予実レビュー対象日がまだありません。";
+      const selected = store.selectedReviewDate;
+      if (!selected || store.dailyReviews.has(selected)) return "";
+      return reviewDateRequests.has(selected) ? `${selected} の予実レビューを読み込んでいます。`
+        : `${selected} の予実レビューは保存されていません。`;
+    }
+
+    // 類似日の補足（類似度・天気・気温）。
+    function analogDayNote(review) {
+      if (!review.analog_date) return "類似日データなし";
+      const temperature = (value) => value == null ? "-" : `${n(value).toFixed(1)}℃`;
+      const temperatures = review.analog_max_temp_c == null && review.analog_min_temp_c == null ? "気温 -"
+        : `最高 ${temperature(review.analog_max_temp_c)} / 最低 ${temperature(review.analog_min_temp_c)}`;
+      const similarity = review.analog_similarity == null ? "-" : `${(n(review.analog_similarity) * 100).toFixed(1)}%`;
+      return `類似度 ${similarity}・${review.analog_weather || "-"}・${temperatures}`;
+    }
+
+    function reviewSummaryItems(review) {
       const pct = (value) => displayFinite(value) === null ? "-" : `${value.toFixed(0)}%`;
       const yen = (value) => displayFinite(value) === null ? "-" : `${Math.round(value).toLocaleString("ja-JP")} 円`;
-      const signedKwh = (value) => `${n(value) >= 0 ? "+" : ""}${n(value).toFixed(2)} kWh`;
-      const pvGap = displayFinite(review.forecast_pv_kwh) === null || displayFinite(review.actual_pv_kwh) === null
-        || review.forecast_available_hour_count !== 24 || review.complete_day !== true ? null : review.actual_pv_kwh - review.forecast_pv_kwh;
-      const chargeGap = displayFinite(review.forecast_night_charge_kwh) === null || displayFinite(review.actual_night_charge_kwh) === null ? null : review.actual_night_charge_kwh - review.forecast_night_charge_kwh;
+      const planAndActual = (name) => `${formatKwh(review[`forecast_${name}_kwh`])} / 実績 ${formatKwh(review[`actual_${name}_kwh`])}`;
+      const gap = (name) => {
+        const forecast = displayFinite(review[`forecast_${name}_kwh`]);
+        const actual = displayFinite(review[`actual_${name}_kwh`]);
+        if (forecast === null || actual === null) return "";
+        const difference = actual - forecast;
+        return `差分 ${difference >= 0 ? "+" : ""}${difference.toFixed(2)} kWh`;
+      };
       const arrival = (item) => {
         if (!item || !item.date) return "期間内到達なし";
         return `${item.date}${item.status === "forecast" ? "（予想）" : "（到達）"}`;
       };
-      const analogTemps = review.analog_max_temp_c == null && review.analog_min_temp_c == null
-        ? "気温 -"
-        : `最高 ${review.analog_max_temp_c == null ? "-" : `${n(review.analog_max_temp_c).toFixed(1)}℃`} / 最低 ${review.analog_min_temp_c == null ? "-" : `${n(review.analog_min_temp_c).toFixed(1)}℃`}`;
-      const analogSub = review.analog_date
-        ? `類似度 ${review.analog_similarity == null ? "-" : `${(n(review.analog_similarity) * 100).toFixed(1)}%`}・${review.analog_weather || "-"}・${analogTemps}`
-        : "類似日データなし";
+      // 発電量の差は、予測と実績の両方が1日分そろった場合だけ比べる。
+      const fullDay = review.forecast_available_hour_count === 24 && review.complete_day === true;
       const billingPeriod = review.billing_period_start && review.billing_period_end
-        ? `${review.billing_period_start}〜${review.billing_period_end}`
-        : "";
-      const items = [
+        ? `${review.billing_period_start}〜${review.billing_period_end}` : "";
+      return [
         { label: "設定SOC（予想）", value: pct(review.target_soc_percent) },
         { label: "朝7時SOC（実績）", value: pct(review.actual_morning_soc_percent) },
-        { label: "夜間充電", value: `${kwh(review.forecast_night_charge_kwh)} / 実績 ${kwh(review.actual_night_charge_kwh)}`, sub: chargeGap == null ? "" : `差分 ${signedKwh(chargeGap)}` },
-        { label: "PV発電", value: `${kwh(review.forecast_pv_kwh)} / 実績 ${kwh(review.actual_pv_kwh)}`, sub: pvGap == null ? "" : `差分 ${signedKwh(pvGap)}` },
-        { label: "家の消費", value: `${kwh(review.forecast_load_kwh)} / 実績 ${kwh(review.actual_load_kwh)}` },
-        { label: "日中買電", value: `${kwh(review.forecast_day_buy_kwh)} / 実績 ${kwh(review.actual_day_buy_kwh)}` },
-        { label: "売電", value: `${kwh(review.forecast_sell_kwh)} / 実績 ${kwh(review.actual_sell_kwh)}` },
+        { label: "夜間充電", value: planAndActual("night_charge"), sub: gap("night_charge") },
+        { label: "PV発電", value: planAndActual("pv"), sub: fullDay ? gap("pv") : "" },
+        { label: "家の消費", value: planAndActual("load") },
+        { label: "日中買電", value: planAndActual("day_buy") },
+        { label: "売電", value: planAndActual("sell") },
         { label: "SOC範囲", value: `${pct(review.actual_soc_min_percent)} - ${pct(review.actual_soc_max_percent)}` },
-        { label: "夜間電力累計", value: kwh(review.cumulative_night_buy_kwh), sub: billingPeriod },
-        { label: "昼間電力累計", value: kwh(review.cumulative_day_buy_kwh), sub: billingPeriod },
+        { label: "夜間電力累計", value: formatKwh(review.cumulative_night_buy_kwh), sub: billingPeriod },
+        { label: "昼間電力累計", value: formatKwh(review.cumulative_day_buy_kwh), sub: billingPeriod },
         { label: "電力量料金予想", value: yen(review.projected_energy_cost_yen), sub: `昼 ${yen(review.projected_day_cost_yen)} / 夜 ${yen(review.projected_night_cost_yen)}` },
         { label: "段階到達日", value: `第2 ${arrival(review.tier2_arrival)} / 第3 ${arrival(review.tier3_arrival)}` },
-        { label: "最も近い類似日", value: review.analog_date || "-", sub: analogSub, wide: true },
+        { label: "最も近い類似日", value: review.analog_date || "-", sub: analogDayNote(review), wide: true },
       ];
-      grid.innerHTML = items.map((item) => `<div class="diag-kpi${item.wide ? " diag-kpi-wide" : ""}"><span class="diag-label">${escapeHtml(item.label)}</span><span class="diag-value">${escapeHtml(item.value)}</span>${item.sub ? `<small class="diag-subvalue">${escapeHtml(item.sub)}</small>` : ""}</div>`).join("");
-      const coverage = Number.isInteger(review.forecast_available_hour_count) && review.forecast_available_hour_count >= 0
-        && review.forecast_available_hour_count <= 24 ? review.forecast_available_hour_count : null;
-      const coverageText = coverage === null ? "予測区間数 未確認（旧資料）"
-        : coverage === 24 ? "予測24/24区間" : `予測は部分値 ${coverage}/24区間`;
+    }
+
+    function reviewCoverageText(review) {
+      const count = review.forecast_available_hour_count;
+      if (!Number.isInteger(count) || count < 0 || count > 24) return "予測区間数 未確認（旧資料）";
+      return count === 24 ? "予測24/24区間" : `予測は部分値 ${count}/24区間`;
+    }
+
+    function renderDailyReview() {
+      const review = store.dailyReview || {};
+      const note = document.getElementById("dailyReviewNote");
+      const grid = document.getElementById("dailyReviewGrid");
+      const findings = document.getElementById("dailyReviewFindings");
+      if (!note || !grid || !findings) return;
+      updateReviewNavigation(review);
+      const missing = missingReviewReason(review);
+      if (missing) {
+        note.textContent = missing;
+        grid.innerHTML = "";
+        findings.innerHTML = "";
+        return;
+      }
+      grid.innerHTML = reviewSummaryItems(review).map(kpiHtml).join("");
+      const coverageText = reviewCoverageText(review);
       const bindingText = review.plan_forecast_binding === "matched" ? "計画と予測の原本一致"
         : review.plan_forecast_binding === "mismatched" ? "計画と予測の原本不一致（該当する計画予想値は未確認）"
           : "計画と予測の由来未確認（旧資料）";
@@ -642,8 +663,7 @@
         if (store.selectedReviewDate === date) {
           renderDailyReview();
           renderHourlyForecast();
-          const note = document.getElementById("hourlyForecastNote");
-          if (note) note.textContent = `${date} の時間別データの読込に失敗しました。日付を選び直してください。`;
+          setText("hourlyForecastNote", `${date} の時間別データの読込に失敗しました。日付を選び直してください。`);
         }
         return;
       }
@@ -779,8 +799,7 @@
     function moveAccountingMonth(monthLabel, delta) {
       const p = isoParts(`${monthLabel}-01`);
       if (!p) return monthLabel;
-      const moved = addMonthsParts(p.year, p.month, delta);
-      return `${String(moved.year).padStart(4, "0")}-${String(moved.month).padStart(2, "0")}`;
+      return monthLabelOf(addMonthsParts(p.year, p.month, delta));
     }
 
     function clampAccountingMonth(monthLabel) {
@@ -1107,14 +1126,17 @@
       return todayIsoJst();
     }
 
+    function energyOrNull(value) {
+      return displayFinite(value) !== null && value >= 0 ? value : null;
+    }
+
     function hourlyDisplayState(rows, date, schedule) {
-      const energy = (value) => displayFinite(value) !== null && value >= 0 ? value : null;
       const summarize = (key, forecastOnly) => {
         const byHour = new Map();
         for (const row of rows) {
           if (row.date !== date || !Number.isInteger(row.hour) || row.hour < 0 || row.hour > 23
               || (forecastOnly && !isForecastRow(row))) continue;
-          const value = energy(row[key]);
+          const value = energyOrNull(row[key]);
           if (value !== null) byHour.set(row.hour, value);
         }
         return { count: byHour.size, total: byHour.size ? [...byHour.values()].reduce((a, b) => a + b, 0) : null };
@@ -1149,159 +1171,106 @@
       };
     }
 
-    function renderHourlyForecast() {
-      const chart = charts.hourlyForecast;
-      if (!chart) return;
-      const note = document.getElementById("hourlyForecastNote");
+    function renderMissingHourlyForecast(chart, date) {
+      chart.data.labels = [];
+      for (const dataset of chart.data.datasets) dataset.data = [];
+      setText("hourlyForecastNote", !store.selectedReviewDate ? `${date} の予測は未生成です。前日の予測は転用しません。`
+        : reviewDateRequests.has(date) ? `${date} の時間別データを読み込んでいます。`
+          : `${date} の時間別データは保存されていません。`);
       const grid = document.getElementById("hourlyForecastGrid");
-      const date = hourlyForecastDate();
-      const title = document.getElementById("hourlyForecastTitle");
-      if (title) title.textContent = store.selectedReviewDate
-        ? `2. 時間別予測（${date}）` : `2. 時間別予測（${date}・当日）`;
-      const rows = date ? (store.hourly.get(date) || []) : [];
-      if (!rows.length) {
-        chart.data.labels = [];
-        chart.data.datasets[0].data = [];
-        chart.data.datasets[1].data = [];
-        chart.data.datasets[2].data = [];
-        chart.data.datasets[3].data = [];
-        chart.data.datasets[4].data = [];
-        chart.data.datasets[5].data = [];
-        chart.data.datasets.slice(6).forEach((dataset) => { dataset.data = []; });
-        if (note) note.textContent = store.selectedReviewDate
-          ? reviewDateRequests.has(date) ? `${date} の時間別データを読み込んでいます。`
-            : `${date} の時間別データは保存されていません。`
-          : `${date} の予測は未生成です。前日の予測は転用しません。`;
-        if (grid) grid.innerHTML = "";
-        ensureVisibleChartRanges(chart);
-        chart.update("none");
+      if (grid) grid.innerHTML = "";
+      drawChart(chart);
+    }
+
+    // 保存計画に時間別SOCがない日の参考値。計算できない場合は null。
+    function referenceHourlySoc(rows, date, state) {
+      if (state.hasSaved || state.invalidSaved || state.mixedRuns) return null;
+      if (state.boundSchedule) {
+        const estimated = estimateHourlyForecastSoc(rows, date);
+        return { kind: "参考SOC（保存計画未連携）", points: usableReferencePoints(rows, state, estimated, false) };
+      }
+      const capacities = new Set(rows.map((row) => row.date === date ? displayFinite(row.forecast_capacity_kwh) : null)
+        .filter((value) => value !== null && value > 0));
+      if (capacities.size !== 1 || !state.pointSources.includes("observed")) return null;
+      const efficiency = Math.sqrt(Math.max(0.5, Math.min(1.0, modelParam("battery_round_trip_efficiency", 0.9))));
+      const estimated = forecastSocFromLatestActual(rows, [...capacities][0], efficiency, efficiency);
+      return { kind: "最新実測起点の参考SOC（保存計画未連携）", points: usableReferencePoints(rows, state, estimated, true) };
+    }
+
+    // 実測のある時間は参考値を出さず、予測が欠けた時間より後は前提が崩れるため出さない。
+    function usableReferencePoints(rows, state, estimated, actualAnchored) {
+      let dependencyMissing = false;
+      return estimated.map((point, index) => {
+        const row = rows[index];
+        const observed = state.pointSources[index] === "observed";
+        if (actualAnchored && observed) {
+          dependencyMissing = false;
+          return null;
+        }
+        const value = !observed && !dependencyMissing && displayFinite(point) !== null && point >= 0 && point <= 100
+          && isForecastRow(row) ? point : null;
+        const completeInterval = energyOrNull(row.forecast_charge_kwh) > 0
+          || (energyOrNull(row.forecast_pv_kwh) !== null && energyOrNull(row.forecast_load_kwh) !== null);
+        if ((actualAnchored || row.hour >= 7) && !completeInterval) dependencyMissing = true;
+        return value;
+      });
+    }
+
+    function measuredSocPoints(rows, date) {
+      return rows.flatMap((row) => (row.actual_soc_points || []).map((point) => {
+        const at = String(point.at || "");
+        const hour = Number(at.slice(11, 13));
+        const minute = Number(at.slice(14, 16));
+        const nextMidnight = at.slice(0, 10) !== date && hour === 0 && minute === 0;
+        return { x: nextMidnight ? 24 : hour + minute / 60,
+          y: displayFinite(point.percent), csv_label_at: point.csv_label_at };
+      }));
+    }
+
+    function setActualSocSeries(chart, rows, date, actualSoc, timeAligned) {
+      const dataset = chart.data.datasets[HOURLY.actualSoc];
+      if (!timeAligned) {
+        Object.assign(dataset, { data: actualSoc, parsing: true, showLine: false, label: "実績SOC（元CSVラベル・測定時刻未連携）(%)" });
         return;
       }
-      const state = hourlyDisplayState(rows, date, store.latestSchedule);
-      const labels = rows.map((row) => `${String(Number(row.hour)).padStart(2, "0")}:00`);
-      const energy = (value) => displayFinite(value) !== null && value >= 0 ? value : null;
-      const pv = rows.map((row) => energy(row.forecast_pv_kwh));
-      const charge = rows.map((row) => energy(row.forecast_charge_kwh));
-      const load = rows.map((row) => energy(row.forecast_load_kwh));
-      const batteryRow = store.battery.get(date);
-      const scheduleNight = energy(state.boundSchedule?.planned_night_charge_kwh);
-      const nightAmount = scheduleNight !== null ? scheduleNight : energy(batteryRow?.night_charge_kwh);
-      const nightGridCharge = rows.map((row) => !state.mixedRuns && row.date === date
-        && isForecastRow(row) ? energy(row.forecast_grid_charge_kwh) : null);
-      let soc = state.points;
-      let socKind = state.hasSaved && !state.mixedRuns ? "計画SOC" : "SOC未連携";
-      let estimated = null;
-      let actualAnchoredEstimate = false;
-      if (!state.hasSaved && !state.invalidSaved && !state.mixedRuns) {
-        if (state.boundSchedule) {
-          estimated = estimateHourlyForecastSoc(rows, date);
-          socKind = "参考SOC（保存計画未連携）";
-        } else {
-          const capacities = new Set(rows.map((row) => row.date === date ? displayFinite(row.forecast_capacity_kwh) : null)
-            .filter((value) => value !== null && value > 0));
-          if (capacities.size === 1 && state.pointSources.includes("observed")) {
-            const efficiency = Math.sqrt(Math.max(0.5, Math.min(1.0, modelParam("battery_round_trip_efficiency", 0.9))));
-            estimated = forecastSocFromLatestActual(rows, [...capacities][0], efficiency, efficiency);
-            actualAnchoredEstimate = true;
-            socKind = "最新実測起点の参考SOC（保存計画未連携）";
-          }
-        }
-      }
-      if (estimated !== null) {
-        let dependencyMissing = false;
-        soc = estimated.map((point, index) => {
-          const row = rows[index];
-          const observed = state.pointSources[index] === "observed";
-          if (actualAnchoredEstimate && observed) {
-            dependencyMissing = false;
-            return null;
-          }
-          const value = !observed && !dependencyMissing && displayFinite(point) !== null && point >= 0 && point <= 100
-            && isForecastRow(row) ? point : null;
-          const completeInterval = (energy(row.forecast_charge_kwh) !== null && row.forecast_charge_kwh > 0)
-            || (energy(row.forecast_pv_kwh) !== null && energy(row.forecast_load_kwh) !== null);
-          if ((actualAnchoredEstimate || row.hour >= 7) && !completeInterval) {
-            dependencyMissing = true;
-          }
-          return value;
-        });
-      }
-      // HISTORICAL_FAILURE_LOCK (2026-10-17): user-approved replacement of
-      // 1dd21ae/848c3cf night composition: saved plans and observations stay separate.
-      // Preserve observed zero without capacity or a plan. Never invent missing night plans.
-      // Preserve saved 07-23 values and their peak. See test_dashboard_hourly_display.js.
-      soc = soc.map((point, index) => rows[index].hour < 7 ? state.points[index] : point);
-      const actualSoc = rows.map((row) => {
-        const value = displayFinite(Object.prototype.hasOwnProperty.call(row, "actual_soc_at_hour_start_percent")
-          ? row.actual_soc_at_hour_start_percent : row.actual_soc_percent);
-        return row.date === date && Number.isInteger(row.hour) && row.hour >= 0 && row.hour <= 23
-          && value !== null && value >= 0 && value <= 100 ? value : null;
-      });
-      // End of protected 00-06 SOC separation.
-      const latestActual = rows
-        .map((row) => row.latest_sample_at || "")
-        .filter(Boolean)
-        .sort()
-        .pop();
-      const timeAligned = rows.some((row) => Array.isArray(row.actual_soc_points));
-      chart.data.labels = timeAligned ? [...labels, "24:00"] : labels;
-      chart.data.datasets[0].data = pv;
-      chart.data.datasets[1].data = charge;
-      chart.data.datasets[2].data = load;
-      chart.data.datasets[3].data = nightGridCharge;
-      chart.data.datasets[4].data = soc;
-      chart.data.datasets[4].label = `${socKind === "SOC未連携" ? "計画SOC（未連携）" : socKind}(%)`;
-      chart.data.datasets[5].data = actualSoc;
-      if (timeAligned) {
-        const measuredPoints = rows.flatMap((row) => (row.actual_soc_points || []).map((point) => {
-          const at = String(point.at || "");
-          const hour = Number(at.slice(11, 13));
-          const minute = Number(at.slice(14, 16));
-          const nextMidnight = at.slice(0, 10) !== date && hour === 0 && minute === 0;
-          return { x: nextMidnight ? 24 : hour + minute / 60,
-            y: displayFinite(point.percent), csv_label_at: point.csv_label_at };
-        }));
-        // Recreate the controller when changing from indexed to timestamped data.
-        chart.data.datasets[5] = { ...chart.data.datasets[5], data: measuredPoints, parsing: false };
-        chart.data.datasets[5].label = "実績SOC（CSV区間末換算・暫定）(%)";
-        chart.data.datasets[5].showLine = true;
-        chart.options.interaction = { mode: "nearest", axis: "x", intersect: false };
-        chart.options.plugins.tooltip.callbacks.title = (items) => {
-          const minute = Math.round(Number(items[0]?.parsed?.x) * 60);
-          return Number.isFinite(minute) ? `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")} JST` : "";
-        };
-      } else {
-        chart.data.datasets[5].parsing = true;
-        chart.data.datasets[5].showLine = false;
-        chart.data.datasets[5].label = "実績SOC（元CSVラベル・測定時刻未連携）(%)";
-      }
-      chart.data.datasets[6].data = rows.map((row) => row.hour < 7 && energy(row.forecast_soc_percent) === null
-        && energy(row.retained_forecast_soc_percent) <= 100 ? energy(row.retained_forecast_soc_percent) : null);
-      chart.data.datasets[7].data = rows.map((row) => row.hour < 7 && energy(row.forecast_grid_charge_kwh) === null
-        ? energy(row.retained_forecast_grid_charge_kwh) : null);
-      chart.data.datasets[8].data = rows.map((row) => energy(row.actual_pv_kwh));
-      chart.data.datasets[9].data = rows.map((row) => energy(row.actual_load_kwh));
-      // Apply interval rendering after all energy series have been populated.
-      for (const index of [0, 1, 2, 3, 7, 8, 9]) {
+      // Recreate the controller when changing from indexed to timestamped data.
+      chart.data.datasets[HOURLY.actualSoc] = { ...dataset, data: measuredSocPoints(rows, date), parsing: false, showLine: true,
+        label: "実績SOC（CSV区間末換算・暫定）(%)" };
+      chart.options.interaction = { mode: "nearest", axis: "x", intersect: false };
+      chart.options.plugins.tooltip.callbacks.title = (items) => {
+        const minute = Math.round(Number(items[0]?.parsed?.x) * 60);
+        return Number.isFinite(minute) ? `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")} JST` : "";
+      };
+    }
+
+    // 電力量は1時間の合計なので、時刻付きの表示では区間の始まりから終わりまで水平に描く。
+    function setEnergySeries(chart, series, timeAligned) {
+      for (const [key, values] of Object.entries(series)) {
+        const index = HOURLY[key];
         const dataset = chart.data.datasets[index];
+        dataset.data = values;
         const hidden = chart.isDatasetVisible ? !chart.isDatasetVisible(index) : Boolean(dataset.hidden);
         if (timeAligned) {
           // Both edges belong to this interval, even if the next one is missing.
           chart.data.datasets[index] = { ...dataset, hidden, parsing: false, hourlyIntervals: true, stepped: "after",
-            data: dataset.data.flatMap((value, hour) => [{ x: hour, y: value }, { x: hour + 1, y: value }]) };
+            data: values.flatMap((value, hour) => [{ x: hour, y: value }, { x: hour + 1, y: value }]) };
         } else if (dataset.parsing === false) {
           chart.data.datasets[index] = { ...dataset, hidden, parsing: true, hourlyIntervals: false };
         }
       }
+    }
+
+    // Display-only boundary segment: retain both originals and never use an
+    // observation or interpolate a missing forecast to connect plan versions.
+    function planConnectorPoints(rows, state, soc, retainedSoc, socKind) {
       const six = rows.findIndex((row) => row.hour === 6);
       const seven = rows.findIndex((row) => row.hour === 7);
-      // Display-only boundary segment: retain both originals and never use an
-      // observation or interpolate a missing forecast to connect plan versions.
-      const connectNight = six >= 0 && seven === six + 1 && soc[six] === null
-        && chart.data.datasets[6].data[six] !== null && socKind === "計画SOC"
-        && state.pointSources[seven] === "saved_plan" && soc[seven] !== null;
-      chart.data.datasets[10].data = rows.map((_, index) => connectNight && index === six
-        ? chart.data.datasets[6].data[six] : connectNight && index === seven ? soc[seven] : null);
+      const connected = six >= 0 && seven === six + 1 && soc[six] === null && retainedSoc[six] !== null
+        && socKind === "計画SOC" && state.pointSources[seven] === "saved_plan" && soc[seven] !== null;
+      return rows.map((_, index) => !connected ? null : index === six ? retainedSoc[six] : index === seven ? soc[seven] : null);
+    }
+
+    function setHourlyAxes(chart) {
       chart.options.scales.y = {
         min: 0,
         max: 5,
@@ -1318,36 +1287,100 @@
         grid: { drawOnChartArea: false },
         border: { color: "#9a7a00" },
       };
-      if (note || grid) {
-        const sch = state.boundSchedule || {};
-        const daytimeSaved = state.points.map((point, index) => rows[index].hour >= 7 ? point : null);
-        const daytimeSavedCount = daytimeSaved.filter((point) => point !== null).length;
-        const socPeak = maxForecastSocPoint(labels, socKind === "計画SOC" ? daytimeSaved
-          : soc.map((point, index) => state.pointSources[index] === "observed" ? null : point));
-        const planUpdated = sch.plan_updated_at ? new Date(sch.plan_updated_at) : null;
-        const totalText = (value, count) => count === 24 && value !== null ? `${value.toFixed(2)} kWh` : `未完 ${count}/24`;
-        const socLabel = socPeak ? socKind === "計画SOC"
-          ? daytimeSavedCount === 17 ? "計画SOC最大" : `取得済み計画SOC最大 ${daytimeSavedCount}/17`
-          : "参考SOC最大" : "SOC";
-        const nightKnown = state.boundSchedule && nightAmount !== null;
-        const items = [
-          { label: "全日発電予測", value: totalText(state.forecastPvTotal, state.pvCount) },
-          { label: "PV余剰充電予測", value: totalText(state.forecastChargeTotal, state.chargeCount) },
-          { label: "夜間系統充電予測", value: nightKnown ? `${nightAmount.toFixed(2)} kWh` : "時間帯未連携",
-            sub: nightKnown && nightGridCharge.every((value) => value === null) ? "時間別計画未確定" : "" },
-          { label: "全日消費予測", value: totalText(state.forecastLoadTotal, state.loadCount) },
-          { label: socLabel, value: socPeak ? `${socPeak.value.toFixed(0)}%` : socKind, sub: socPeak ? socPeak.label : "" },
-          { label: "発電実績（取得分）", value: state.actualPvSubtotal === null ? "-" : `${state.actualPvSubtotal.toFixed(2)} kWh`, sub: `${state.actualPvCount}/24区間` },
-          { label: "消費実績（取得分）", value: state.actualLoadSubtotal === null ? "-" : `${state.actualLoadSubtotal.toFixed(2)} kWh`, sub: `${state.actualCount}/24区間` },
-          { label: "最新実績", value: latestActual ? latestActual.replace("T", " ") : "観測時刻未連携" },
-          { label: "計画更新", value: planUpdated && !Number.isNaN(planUpdated.getTime())
-            ? planUpdated.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", hour12: false }) : "-" },
-        ];
-        if (grid) grid.innerHTML = items.map((item) => `<div class="diag-kpi"><span class="diag-label">${escapeHtml(item.label)}</span><span class="diag-value">${escapeHtml(item.value)}</span>${item.sub ? `<small class="diag-subvalue">${escapeHtml(item.sub)}</small>` : ""}</div>`).join("");
-        if (note) note.textContent = `${date} の時間別表示。${!state.forecastComplete ? " 予測は未生成または不足しています。" : ""}${state.mixedRuns ? " 予測生成元が混在しています。" : ""}`;
+    }
+
+    // SOCの最大値カード。計画値は07時以降の保存分だけ、参考値は実測のない時間だけを対象にする。
+    function socPeakItem(rows, labels, state, soc, socKind) {
+      const planned = socKind === "計画SOC";
+      const candidates = planned ? state.points.map((point, index) => rows[index].hour >= 7 ? point : null)
+        : soc.map((point, index) => state.pointSources[index] === "observed" ? null : point);
+      const peak = maxForecastSocPoint(labels, candidates);
+      if (!peak) return { label: "SOC", value: socKind };
+      const savedCount = candidates.filter((point) => point !== null).length;
+      const label = !planned ? "参考SOC最大" : savedCount === 17 ? "計画SOC最大" : `取得済み計画SOC最大 ${savedCount}/17`;
+      return { label, value: `${peak.value.toFixed(0)}%`, sub: peak.label };
+    }
+
+    function hourlySummaryItems(rows, date, state, gridCharge, socPeak) {
+      const total = (value, count) => count === 24 && value !== null ? formatKwh(value) : `未完 ${count}/24`;
+      const nightAmount = energyOrNull(state.boundSchedule?.planned_night_charge_kwh) ?? energyOrNull(store.battery.get(date)?.night_charge_kwh);
+      const nightKnown = state.boundSchedule && nightAmount !== null;
+      const latestActual = rows.map((row) => row.latest_sample_at || "").sort().pop();
+      return [
+        { label: "全日発電予測", value: total(state.forecastPvTotal, state.pvCount) },
+        { label: "PV余剰充電予測", value: total(state.forecastChargeTotal, state.chargeCount) },
+        { label: "夜間系統充電予測", value: nightKnown ? formatKwh(nightAmount) : "時間帯未連携",
+          sub: nightKnown && gridCharge.every((value) => value === null) ? "時間別計画未確定" : "" },
+        { label: "全日消費予測", value: total(state.forecastLoadTotal, state.loadCount) },
+        socPeak,
+        { label: "発電実績（取得分）", value: formatKwh(state.actualPvSubtotal), sub: `${state.actualPvCount}/24区間` },
+        { label: "消費実績（取得分）", value: formatKwh(state.actualLoadSubtotal), sub: `${state.actualCount}/24区間` },
+        { label: "最新実績", value: latestActual ? latestActual.replace("T", " ") : "観測時刻未連携" },
+        { label: "計画更新", value: formatJstTimestamp(state.boundSchedule?.plan_updated_at) },
+      ];
+    }
+
+    function renderHourlyForecast() {
+      const chart = charts.hourlyForecast;
+      if (!chart) return;
+      const date = hourlyForecastDate();
+      setText("hourlyForecastTitle", store.selectedReviewDate ? `2. 時間別予測（${date}）` : `2. 時間別予測（${date}・当日）`);
+      const rows = store.hourly.get(date) || [];
+      if (!rows.length) {
+        renderMissingHourlyForecast(chart, date);
+        return;
       }
-      ensureVisibleChartRanges(chart);
-      chart.update("none");
+      const state = hourlyDisplayState(rows, date, store.latestSchedule);
+      const reference = referenceHourlySoc(rows, date, state);
+      const socKind = reference ? reference.kind : state.hasSaved && !state.mixedRuns ? "計画SOC" : "SOC未連携";
+      let soc = state.points;
+      if (reference) soc = reference.points;
+      // HISTORICAL_FAILURE_LOCK (2026-10-17): user-approved replacement of
+      // 1dd21ae/848c3cf night composition: saved plans and observations stay separate.
+      // Preserve observed zero without capacity or a plan. Never invent missing night plans.
+      // Preserve saved 07-23 values and their peak. See test_dashboard_hourly_display.js.
+      soc = soc.map((point, index) => rows[index].hour < 7 ? state.points[index] : point);
+      const actualSoc = rows.map((row) => {
+        const value = displayFinite(Object.prototype.hasOwnProperty.call(row, "actual_soc_at_hour_start_percent")
+          ? row.actual_soc_at_hour_start_percent : row.actual_soc_percent);
+        return row.date === date && Number.isInteger(row.hour) && row.hour >= 0 && row.hour <= 23
+          && value !== null && value >= 0 && value <= 100 ? value : null;
+      });
+      // End of protected 00-06 SOC separation.
+      const labels = rows.map((row) => `${String(Number(row.hour)).padStart(2, "0")}:00`);
+      const timeAligned = rows.some((row) => Array.isArray(row.actual_soc_points));
+      const energy = (key) => rows.map((row) => energyOrNull(row[key]));
+      const gridCharge = rows.map((row) => !state.mixedRuns && row.date === date
+        && isForecastRow(row) ? energyOrNull(row.forecast_grid_charge_kwh) : null);
+      // 夜間の計画がない時間だけ、保存済みの以前の計画を別系列で示す。
+      const retained = (row, key) => row.hour < 7 && energyOrNull(row[`forecast_${key}`]) === null
+        ? energyOrNull(row[`retained_forecast_${key}`]) : null;
+      const retainedSoc = rows.map((row) => retained(row, "soc_percent")).map((value) => value <= 100 ? value : null);
+
+      chart.data.labels = timeAligned ? [...labels, "24:00"] : labels;
+      setEnergySeries(chart, {
+        forecastPv: energy("forecast_pv_kwh"),
+        forecastCharge: energy("forecast_charge_kwh"),
+        forecastLoad: energy("forecast_load_kwh"),
+        gridCharge,
+        retainedGridCharge: rows.map((row) => retained(row, "grid_charge_kwh")),
+        actualPv: energy("actual_pv_kwh"),
+        actualLoad: energy("actual_load_kwh"),
+      }, timeAligned);
+      const plannedSoc = chart.data.datasets[HOURLY.plannedSoc];
+      plannedSoc.data = soc;
+      plannedSoc.label = `${socKind === "SOC未連携" ? "計画SOC（未連携）" : socKind}(%)`;
+      setActualSocSeries(chart, rows, date, actualSoc, timeAligned);
+      chart.data.datasets[HOURLY.retainedSoc].data = retainedSoc;
+      chart.data.datasets[HOURLY.planConnector].data = planConnectorPoints(rows, state, soc, retainedSoc, socKind);
+      setHourlyAxes(chart);
+
+      const grid = document.getElementById("hourlyForecastGrid");
+      if (grid) {
+        grid.innerHTML = hourlySummaryItems(rows, date, state, gridCharge, socPeakItem(rows, labels, state, soc, socKind)).map(kpiHtml).join("");
+      }
+      setText("hourlyForecastNote", `${date} の時間別表示。${!state.forecastComplete ? " 予測は未生成または不足しています。" : ""}${state.mixedRuns ? " 予測生成元が混在しています。" : ""}`);
+      drawChart(chart);
     }
 
     function estimateHourlyForecastSoc(rows, date) {
@@ -1527,11 +1560,6 @@
       ].filter(Boolean).join(" / ");
     }
 
-    function setText(id, text) {
-      const el = document.getElementById(id);
-      if (el) el.textContent = text;
-    }
-
     // 期間ごとの棒と取得済み累計の折れ線。値がない期間は累計も描かない。
     function renderPeriodAndTotal(chart, buckets, key, { quantity, unit, periodName, barColor, lineColor }) {
       const amounts = buckets.map((bucket) => sumBucket(bucket, store.cost, key));
@@ -1684,6 +1712,41 @@
       });
     }
 
+    // Local date rollover only: no import, history fetch or invented forecast.
+    function watchCalendarDay() {
+      let displayedDay = todayIsoJst();
+      const updateCalendarDay = () => {
+        const day = todayIsoJst();
+        if (day !== displayedDay) {
+          displayedDay = day;
+          rebuildDateIndex();
+          renderHourlyForecast();
+        }
+      };
+      const checkCalendarDay = () => {
+        updateCalendarDay();
+        setTimeout(checkCalendarDay, 1000);
+      };
+      setTimeout(checkCalendarDay, 1000);
+      document.addEventListener?.("visibilitychange", updateCalendarDay);
+      window.addEventListener("pageshow", updateCalendarDay);
+    }
+
+    function bindResize() {
+      const resizeAll = () => {
+        renderConstraintGantt();
+        renderDashboardWarnings();
+        renderDailyReview();
+        for (const c of Object.values(charts)) c.resize();
+        renderHourlyForecast();
+        renderWindow();
+        renderMonthly();
+        updatePeriodControls();
+      };
+      window.addEventListener("orientationchange", () => setTimeout(resizeAll, 120));
+      window.addEventListener("resize", () => setTimeout(resizeAll, 80));
+    }
+
     async function main() {
       buildCharts();
       bindPeriodControls();
@@ -1704,35 +1767,7 @@
 
       await refreshDashboard();
 
-      // Local date rollover only: no import, history fetch or invented forecast.
-      let displayedDay = todayIsoJst();
-      const updateCalendarDay = () => {
-        const day = todayIsoJst();
-        if (day !== displayedDay) {
-          displayedDay = day;
-          rebuildDateIndex();
-          renderHourlyForecast();
-        }
-      };
-      const checkCalendarDay = () => {
-        updateCalendarDay();
-        setTimeout(checkCalendarDay, 1000);
-      };
-      setTimeout(checkCalendarDay, 1000);
-      document.addEventListener?.("visibilitychange", updateCalendarDay);
-      window.addEventListener("pageshow", updateCalendarDay);
-
-      const resizeAll = () => {
-        renderConstraintGantt();
-        renderDashboardWarnings();
-        renderDailyReview();
-        for (const c of Object.values(charts)) c.resize();
-        renderHourlyForecast();
-        renderWindow();
-        renderMonthly();
-        updatePeriodControls();
-      };
-      window.addEventListener("orientationchange", () => setTimeout(resizeAll, 120));
-      window.addEventListener("resize", () => setTimeout(resizeAll, 80));
+      watchCalendarDay();
+      bindResize();
     }
     main();
