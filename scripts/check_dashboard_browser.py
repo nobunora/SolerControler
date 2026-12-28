@@ -71,6 +71,8 @@ def run_browser(url: str, output: Path) -> dict[str, Any]:
 
             def capture(name: str) -> None:
                 page.wait_for_load_state("networkidle", timeout=30000)
+                # 通信待ちの判定は一度満たすと、後から始まる履歴の読込を待たない。画面の文言でも完了を待つ。
+                page.locator("#statusMsg", has_text="読み込んでいます").wait_for(state="detached", timeout=30000)
                 page.screenshot(path=str(output / f"{name}.png"), full_page=True)
                 snapshot = page.evaluate("""() => {
                     const legend = Chart.getChart(document.getElementById('hourlyForecastChart')).legend;
