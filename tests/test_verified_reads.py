@@ -82,7 +82,7 @@ def test_reader_without_a_usable_checkpoint_reads_directly_instead_of_everything
     if damage == "absent":
         bucket.saved = None
     elif damage == "expired":
-        server.advance(hours=73)
+        server.advance(days=30, hours=1)
     else:
         server.advance(minutes=45)
         server.delete("cost_daily", OLD_DAY)

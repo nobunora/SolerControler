@@ -32,7 +32,9 @@ WINDOW_LIMIT = 24 * 1096
 WINDOW_REREAD_SECONDS = 6 * 3600
 # 1回の処理の中で件数を数え直す間隔。監視は毎回行う。
 RECOUNT_SECONDS = 60
-FULL_VERIFICATION_SECONDS = 72 * 3600
+# 手で直した古い行のような、時刻も件数も変わらない書換えだけのための保険。1回約22,000件を読む。
+# 急ぐときは修復の依頼(revision_full_check)を残せば、次の取込みで全件を照合する。
+FULL_VERIFICATION_SECONDS = 30 * 24 * 3600
 # これより新しい照合結果は、課金が増えないうちに全コレクションの監視を再開できる。
 RESUME_SECONDS = 25 * 60
 
