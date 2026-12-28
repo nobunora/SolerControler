@@ -262,7 +262,7 @@ async function collect({ harness, fixture }) {
   resized.context.setTimeout = (callback) => { timers.set(timers.size + 1, callback); return timers.size; };
   resized.context.clearTimeout = (id) => { if (timers.has(id)) timers.set(id, () => {}); };
   for (const name of ["orientationchange", "resize", "resize", "resize"]) resized.fire(name);
-  for (const callback of [...timers.values()]) callback();
+  for (const callback of timers.values()) callback();
   results.after_resize = capture(resized);
 
   const offline = await harness({});
