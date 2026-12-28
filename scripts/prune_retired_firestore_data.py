@@ -4,6 +4,7 @@
 1. soc_decision_feedback: 読み書きする処理を2026-12-27に削除した。
 2. dashboard_actual_import_runs の publication_resume: 再開に使うのは、保存済みで表示の公開だけが
    失敗した実行の控えだけ。それ以外の控え(1件約60KB)を外す。実行記録そのものは残す。
+   --include-checkpoints を付けたときだけ消す。
 消す前の内容を artifacts/private/ へ書き出し、読み戻して件数とSHA-256を確かめてから消す。
 """
 from __future__ import annotations
@@ -72,21 +73,26 @@ def prune(client: Any, feedback: list[Any], runs: list[Any], delete_field: Any) 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="控えを保存してから消す")
+    parser.add_argument("--include-checkpoints", action="store_true", help="再開に使えない控えも対象にする")
     args = parser.parse_args()
     from google.cloud import firestore
     from app.operations.firestore import open_firestore
 
     client = open_firestore()
     feedback, runs = collect(client)
-    print(json.dumps({"retired_feedback_documents": len(feedback), "unused_checkpoints": len(runs), "apply": args.apply}))
+    print(json.dumps({"retired_feedback_documents": len(feedback), "unused_checkpoints": len(runs), "apply": args.apply,
+                      "include_checkpoints": args.include_checkpoints}))
+    if not args.include_checkpoints:
+        runs = []
     if not args.apply or not (feedback or runs):
         return 0
     path = save_copy(ROOT / "artifacts" / "private" / "retired_firestore", feedback, runs)
     print(f"copy saved: {path.relative_to(ROOT).as_posix()}")
     prune(client, feedback, runs, firestore.DELETE_FIELD)
     left = collect(client)
+    remaining = [*left[0], *(left[1] if args.include_checkpoints else [])]
     print(json.dumps({"remaining_feedback_documents": len(left[0]), "remaining_unused_checkpoints": len(left[1])}))
-    return 0 if not any(left) else 1
+    return 1 if remaining else 0
 
 
 if __name__ == "__main__":

@@ -59,3 +59,16 @@ def test_nothing_is_removed_when_the_saved_copy_does_not_match(tmp_path, monkeyp
     monkeypatch.setattr(prune.gzip, "decompress", lambda _: b'{"soc_decision_feedback": {}, "dashboard_actual_import_runs.publication_resume": {}}')
     with pytest.raises(ValueError, match="nothing was deleted"):
         prune.save_copy(tmp_path, feedback, runs)
+
+
+@pytest.mark.parametrize("extra, expected", [([], []), (["--include-checkpoints"], ["done", "failed-early"])])
+def test_checkpoints_are_removed_only_when_named(extra, expected, tmp_path, monkeypatch) -> None:
+    from app.operations import firestore as operations
+
+    monkeypatch.setattr(operations, "open_firestore", _Client)
+    monkeypatch.setattr(prune, "ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["prune", "--apply", *extra])
+    removed: list[list[str]] = []
+    monkeypatch.setattr(prune, "prune", lambda _, feedback, runs, __: removed.append([item.id for item in runs]))
+    prune.main()
+    assert removed == [expected]
