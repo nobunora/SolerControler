@@ -69,6 +69,7 @@ if (Test-Path -LiteralPath $StatePath) {
             adapter_proof = [ordered]@{ status = 'not_started' };
             jobs = [ordered]@{ status = 'not_started' };
             verification = [ordered]@{ status = 'not_started' };
+            backup_image = [ordered]@{ status = 'not_started' };
             settings_roundtrip = [ordered]@{ status = 'skipped_not_applicable' }
         }
     }
@@ -222,4 +223,22 @@ Invoke-Stage 'verification' {
     }
 }
 $state.status = 'complete'; Save-State
+
+# 予測の反映はここで完了している。Driveバックアップ用Jobも同じimageへ合わせる(手作業では忘れたことがある)。
+# 合わせられなくても予測の反映は失敗にせず、戻しもしない。理由を残し、-Resumeでこの工程だけをやり直せる。
+$backupStage = $state.stages.backup_image
+if ($backupStage.status -ne 'success') {
+    # 途中で強制終了しても再開を塞がないように、runningは使わない。付け替えは何度実行しても同じ結果になる。
+    $backupStage.status = 'deferred'; $backupStage.reason = 'Interrupted before the result was recorded.'; Save-State
+    try {
+        & (Join-Path $PSScriptRoot 'repin_drive_backup_image_from_env.ps1') -Apply
+        $backupStage.status = 'success'; $backupStage.Remove('reason')
+    } catch {
+        $backupStage.reason = $_.Exception.Message
+        Write-Warning "The forecast release is complete, but the Drive backup job image was not updated: $($backupStage.reason)"
+        Write-Warning 'Run later: pwsh -NoProfile -File scripts/repin_drive_backup_image_from_env.ps1 -Apply (or repeat this deployment command with -Resume).'
+        $global:LASTEXITCODE = 0
+    }
+    Save-State
+}
 Write-Host 'Separated forecast release complete; control and device settings were not changed.'

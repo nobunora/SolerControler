@@ -153,7 +153,7 @@ def test_failure_alert_readback_does_not_go_through_the_cloud_cli() -> None:
 
 
 def test_drive_backup_repin_changes_only_the_image_and_is_opt_in() -> None:
-    # 予測だけの反映はバックアップ用Jobを変えないため、修正が届かなかった(2026-12-27)。
+    # 予測だけの反映がバックアップ用Jobを変えなかったため、修正が届かなかった(2026-12-27)。
     script = _read("scripts/repin_drive_backup_image_from_env.ps1")
     plan_exit = script.index("Rerun with -Apply to change it.")
     update = script.index("run jobs update $targetJob")

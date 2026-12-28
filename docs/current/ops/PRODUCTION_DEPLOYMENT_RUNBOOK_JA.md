@@ -224,7 +224,7 @@ pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
   -StatePath artifacts/deployment_state/production-<開始時刻>.json
 ```
 
-`-DeploymentScope forecast` は計算用imageを1回buildし、`solar-forecast-daily`だけを新しいimageへ更新する正式な非制御経路です。23/03/07 Job revision、dashboard、Scheduler、KP-NET import、Drive backup、機器settingsを更新しません。合格判定ではdeploy前後の23/03/07 Schedulerのschedule/time-zone/targetをread-only比較し、**実効変更が0**であることを必須とします。
+`-DeploymentScope forecast` は計算用imageを1回buildし、`solar-forecast-daily`を新しいimageへ更新し、検証の成功後に`solar-drive-backup`のimageだけを同じdigestへ合わせる正式な非制御経路です。23/03/07 Job revision、dashboard、Scheduler、KP-NET import、機器settingsを更新しません。Drive backupは実行しません。合格判定ではdeploy前後の23/03/07 Schedulerのschedule/time-zone/targetをread-only比較し、**実効変更が0**であることを必須とします。
 
 ```powershell
 pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
@@ -236,7 +236,7 @@ pwsh -NoProfile -File scripts/deploy_production_from_env.ps1 `
 
 この`forecast` scopeは明示指定専用です。`auto`は全体反映なので、レビューで変更がforecast-only ownerに限定され、23/03/07を更新しないことが証明できる場合にのみ使用します。
 
-正式入口は明示`forecast`を`deploy_separated_forecast_from_env.ps1`へ渡す。最終merged commitの全必須preflight成功と、そのcommitに固定した`AdapterProofFixturePath`、明示`StatePath`を要求する。`cloudbuild.planner.yaml`で`Dockerfile.planner`だけを一度buildし、固定digestの既存SDK proofを成功・cleanup・専用検証Job復元まで確認してから、`solar-forecast-daily`のimageと既存の`PLAN_SOURCE_REVISION`/`PLAN_IMAGE_DIGEST`だけを更新する。23/03/07、backup、Scheduler、web、IAM、secret、計算条件は変更しない。SDK proofは専用settings-roundtrip Jobのテストcommandを一時更新・復元するため、そのJobのrevisionは変わり得るが設定specの前後一致を必須とする。機器SETは実行しない。通常制御Jobのrevisionは維持する。画像buildとSDK proofを別stageで記録し、SDK失敗を理由に成功済みimageを再buildしない。running/unknownからのblind Resumeは禁止する。
+正式入口は明示`forecast`を`deploy_separated_forecast_from_env.ps1`へ渡す。最終merged commitの全必須preflight成功と、そのcommitに固定した`AdapterProofFixturePath`、明示`StatePath`を要求する。`cloudbuild.planner.yaml`で`Dockerfile.planner`だけを一度buildし、固定digestの既存SDK proofを成功・cleanup・専用検証Job復元まで確認してから、`solar-forecast-daily`のimageと既存の`PLAN_SOURCE_REVISION`/`PLAN_IMAGE_DIGEST`だけを更新する。23/03/07、Scheduler、web、IAM、secret、計算条件は変更しない。`solar-drive-backup`は`verification`工程まで不変を必須とし、その成功後の`backup_image`工程でimageだけを合わせる(下記「Driveバックアップ用Jobのimageの付け替え」)。SDK proofは専用settings-roundtrip Jobのテストcommandを一時更新・復元するため、そのJobのrevisionは変わり得るが設定specの前後一致を必須とする。機器SETは実行しない。通常制御Jobのrevisionは維持する。画像buildとSDK proofを別stageで記録し、SDK失敗を理由に成功済みimageを再buildしない。running/unknownからのblind Resumeは禁止する。
 
 計算側と画面の共通表示ロジックを修正した場合は、同じcommitで明示`forecast`と明示`dashboard`を別StatePathで実行する。計算Job実行・表示データ再生成は既存`run_cloud_job_from_env.ps1 -Slot forecast -ExecutionReceiptPath ...`で終端と失敗task 0まで確認する。bootstrapに加え、既存のbounded `/api/dashboard?end_date=...&window_days=...`で請求境界を検証する。機器試験や通常制御Jobの手動実行を追加しない。
 
@@ -430,8 +430,10 @@ Schedulerの呼び出し先がDriveバックアップJobでない場合は、権
 
 ### Driveバックアップ用Jobのimageの付け替え
 
-明示`forecast`の反映は`solar-drive-backup`を変更しない。バックアップの処理(`app/backup/`、`scripts/backup_drive.py`)を
-直したときは、予測の反映が成功した後に、同じ検証済みimageへこのJobのimageだけを合わせる(本番の変更なので利用者の承認を得てから行う)。
+明示`forecast`の反映は、検証に成功した後の最後の`backup_image`工程で、同じ検証済みimageへ`solar-drive-backup`のimageだけを自動で合わせる。
+`forecast`の反映の承認にはこの付け替えを含む。バックアップが実行中、または付け替えに失敗した場合も、予測の反映は成功のまま戻さない。
+stateの`backup_image`を`deferred`とし、理由とやり直しの命令を警告で表示する。やり直しは、元の命令に`-Resume`を付けて再実行する
+(この工程だけが動く。同じcommitの作業ツリーが必要)か、下の命令を直接実行する。直接実行は本番の変更なので利用者の承認を得てから行う。
 command、args、memory、環境変数、secret参照、service account、Schedulerは変更しない。
 
 ```powershell
@@ -488,7 +490,8 @@ pwsh -NoProfile -File scripts/run_cloud_job_from_env.ps1 -Slot 07 -DryRun
 
 - stateの `jobs.status=success`
 - stateの `settings_roundtrip.status=skipped_not_applicable`
-- `solar-forecast-daily`だけが今回buildした計算用imageへ更新されている
+- `solar-forecast-daily`が今回buildした計算用imageへ更新されている
+- stateの `backup_image.status=success`(`solar-drive-backup`も同じdigest)。`deferred`なら予測の反映は成功しているが、付け替えが残っている。`reason`を確認して後でやり直す
 - 23/03/07 Job revisionがdeploy前後で不変。settings-roundtrip JobはSDK proof後の設定specの復元一致
 - forecast Schedulerを明示skipした場合、そのschedule/time-zone/targetが不変
 - 23/03/07 Schedulerはdeploy前後のschedule/time-zone/targetが一致し、実効変更0
