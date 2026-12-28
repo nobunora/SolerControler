@@ -286,6 +286,17 @@ async function tests() {
     dataset: alignedChart.data.datasets[9], dataIndex: 37, parsed: { y: 1.183 }, chart: alignedChart,
   }), /18:00〜19:00/, "the ending edge identifies its actual interval, rather than inventing a 19:00 value");
   assert.doesNotMatch(alignedView.elements.get("hourlyForecastNote").textContent, /正時・半時の合計|共通時刻契約|メーカー仕様|請求対象買電/);
+  // 途中の時間が保存されていない日も、後ろの時間を前へ詰めずに実際の時刻へ描く。
+  const gap = JSON.parse(JSON.stringify(aligned));
+  gap.forecast_hourly = gap.forecast_hourly.filter((row) => row.hour !== 5 && row.hour !== 6);
+  const gapView = await harness(gap);
+  const gapChart = gapView.chart("hourlyForecastChart");
+  assert.equal(gapChart.data.labels.length, 25);
+  assert.equal(gapChart.data.labels[18], "18:00");
+  assert.deepEqual(JSON.parse(JSON.stringify(gapChart.data.datasets[9].data.filter((p) => p.y !== null))), [{ x: 18, y: 1.183 }, { x: 19, y: 1.183 }]);
+  assert.equal(gapChart.data.datasets[4].data[23], 99, "saved SOC stays at its own hour");
+  assert.deepEqual([5, 6].map((hour) => gapChart.data.datasets[4].data[hour]), [null, null], "missing hours stay missing");
+  assert.match(summaryText(gapView), /全日発電予測 未完 22\/24/);
   await alignedView.replace(fixture());
   assert.equal(alignedChart.data.datasets[5].parsing, true);
   assert.equal(alignedChart.data.datasets[9].parsing, true);

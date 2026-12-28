@@ -1171,6 +1171,14 @@
       };
     }
 
+    // 時刻付きの表示は並び順を時刻として描くため、保存されていない時間を空の行で補う。
+    function hourlyRowsFor(date) {
+      const rows = store.hourly.get(date) || [];
+      if (!rows.some((row) => Array.isArray(row.actual_soc_points))) return rows;
+      const byHour = new Map(rows.map((row) => [Number(row.hour), row]));
+      return Array.from({ length: 24 }, (_, hour) => byHour.get(hour) || { date, hour });
+    }
+
     function renderMissingHourlyForecast(chart, date) {
       chart.data.labels = [];
       for (const dataset of chart.data.datasets) dataset.data = [];
@@ -1325,7 +1333,7 @@
       if (!chart) return;
       const date = hourlyForecastDate();
       setText("hourlyForecastTitle", store.selectedReviewDate ? `2. 時間別予測（${date}）` : `2. 時間別予測（${date}・当日）`);
-      const rows = store.hourly.get(date) || [];
+      const rows = hourlyRowsFor(date);
       if (!rows.length) {
         renderMissingHourlyForecast(chart, date);
         return;
