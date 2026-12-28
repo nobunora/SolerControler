@@ -65,8 +65,8 @@ async function harness(payload = fixture(), { now = "2026-07-20T12:00:00Z" } = {
   for (const id of ids) element(id);
   let created = 0;
   class Chart {
-    constructor(target, config) { this.target = target; this.data = config.data; this.options = config.options; Chart.instances.push(this); }
-    update() {}
+    constructor(target, config) { this.target = target; this.data = config.data; this.options = config.options; this.updates = 0; Chart.instances.push(this); }
+    update() { this.updates += 1; }
     resize() {}
   }
   Chart.instances = [];
@@ -104,6 +104,7 @@ async function harness(payload = fixture(), { now = "2026-07-20T12:00:00Z" } = {
   return {
     context, run, elements, requests, template,
     setNow(value) { now = value; events.get("pageshow")?.(); },
+    fire(name) { events.get(name)?.(); },
     chart: (id) => Chart.instances.find((chart) => chart.target.id === id),
     table: () => element("#learningParamsTable tbody").children.map((row) => row.children.map((cell) => cell.textContent)),
     async replace(next) { context.__replacement = next; run("absorbSlice(__replacement, true)"); await run("refreshDashboard()"); },
@@ -332,6 +333,8 @@ async function tests() {
   assert.doesNotMatch(gantt(), /bar-plan-night/);
   assert.match(gantt(), /! 設定未確認.*開始時刻は未記録/s);
   assert.equal(d.requests.length, 0);
+  // 通常ゲートで描画結果の固定値も照合する。
+  await require("./test_dashboard_render_characterization.js").run({ harness, fixture });
   console.log("dashboard model display: PASS");
 }
 
