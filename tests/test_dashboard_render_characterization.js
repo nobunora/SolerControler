@@ -255,6 +255,16 @@ async function collect({ harness, fixture }) {
   nextDay.setNow("2026-07-20T15:00:00Z");
   results.after_midnight = capture(nextDay);
 
+  // 画面サイズの連続した変更では、最後に1回だけ描き直す。
+  const resized = await harness(fullPayload());
+  capture(resized);
+  const timers = new Map();
+  resized.context.setTimeout = (callback) => { timers.set(timers.size + 1, callback); return timers.size; };
+  resized.context.clearTimeout = (id) => { if (timers.has(id)) timers.set(id, () => {}); };
+  for (const name of ["orientationchange", "resize", "resize", "resize"]) resized.fire(name);
+  for (const callback of [...timers.values()]) callback();
+  results.after_resize = capture(resized);
+
   const offline = await harness({});
   results.bootstrap_failed = capture(offline);
   return results;

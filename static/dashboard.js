@@ -1765,8 +1765,14 @@
         renderMonthly();
         updatePeriodControls();
       };
-      window.addEventListener("orientationchange", () => setTimeout(resizeAll, 120));
-      window.addEventListener("resize", () => setTimeout(resizeAll, 80));
+      // 画面サイズの変更は連続して届くため、最後の通知から少し待って1回だけ描き直す。
+      let pending = null;
+      const scheduleResize = (delayMs) => {
+        clearTimeout(pending);
+        pending = setTimeout(resizeAll, delayMs);
+      };
+      window.addEventListener("orientationchange", () => scheduleResize(120));
+      window.addEventListener("resize", () => scheduleResize(80));
     }
 
     async function main() {

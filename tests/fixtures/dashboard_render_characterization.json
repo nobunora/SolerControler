@@ -595,6 +595,9 @@
   "hourlyForecastNote": {"textContent":"2026-07-21 の予測は未生成です。前日の予測は転用しません。"},
   "hourlyForecastGrid": null
 },
+"after_resize": {
+
+},
 "bootstrap_failed": {
   "hourlyForecastChart.dataset0": {"backgroundColor":"#147efb","borderColor":"#147efb","borderDash":[2,4],"data":[],"label":"予想発電量(kWh/h)","pointHoverRadius":0,"pointRadius":0},
   "hourlyForecastChart.dataset1": {"backgroundColor":"#14b86f","borderColor":"#14b86f","borderDash":[2,4],"data":[],"label":"PV余剰充電予測(kWh/h)","pointHoverRadius":0,"pointRadius":0},
