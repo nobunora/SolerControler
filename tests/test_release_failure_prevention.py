@@ -64,7 +64,8 @@ def test_gate_requires_every_check(tmp_path: Path, partial: bool) -> None:
     scripts.mkdir()
     shutil.copy(ROOT / "scripts/production_deployment_gate.ps1", scripts)
     (scripts / "check_release_prerequisites.ps1").write_text("$global:LASTEXITCODE = 0", encoding="utf-8")
-    for name in ("backup_local.ps1", "deploy_production_from_env.ps1", "pre_release_integration.ps1"):
+    for name in ("backup_local.ps1", "deploy_production_from_env.ps1", "check_firestore_reads_from_env.ps1",
+                 "pre_release_integration.ps1"):
         (scripts / name).write_text("$global:LASTEXITCODE = 0", encoding="utf-8")
     rules = tmp_path / "docs/current/ops"
     rules.mkdir(parents=True)
@@ -86,6 +87,38 @@ function python { $global:LASTEXITCODE = 0 }
     assert state["status"] == ("failed" if partial else "passed")
     assert len(state["failure_rules_sha256"]) == 64
     assert any(check["status"] == "not_run" for check in state["checks"]) is partial
+
+
+@pytest.mark.parametrize("exit_code,detail", [(0, None), (1, "FAILED"), (2, "INCONCLUSIVE")])
+def test_gate_never_passes_an_unproven_firestore_read_check(tmp_path: Path, exit_code: int, detail: str | None) -> None:
+    import json
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("production_deployment_gate.ps1", "check_firestore_reads_from_env.ps1", "production_env.ps1"):
+        shutil.copy(ROOT / "scripts" / name, scripts)
+    for name in ("check_release_prerequisites.ps1", "backup_local.ps1", "deploy_production_from_env.ps1",
+                 "pre_release_integration.ps1"):
+        (scripts / name).write_text("$global:LASTEXITCODE = 0", encoding="utf-8")
+    rules = tmp_path / "docs/current/ops"
+    rules.mkdir(parents=True)
+    (rules / "DEPLOYMENT_FAILURE_RULES_JA.md").write_text("rules", encoding="utf-8")
+    (tmp_path / ".env").write_text("FIRESTORE_PROJECT_ID=test-owned\nFIRESTORE_DATABASE_ID=test-owned\n", encoding="utf-8")
+    command = """
+function git {
+    $global:LASTEXITCODE = 0
+    if ($args[0] -eq 'rev-parse') { return ('a' * 40) }
+    if ($args[0] -eq 'branch') { return 'test' }
+}
+function python { $global:LASTEXITCODE = if ("$args" -like '*check_firestore_reads.py*') { __CODE__ } else { 0 } }
+""".replace("__CODE__", str(exit_code))
+    result = run_pwsh(command + "& ./scripts/production_deployment_gate.ps1 -RunPreRelease "
+                      "-StatePath artifacts/deployment_state/test.json", tmp_path)
+    state = json.loads((tmp_path / "artifacts/deployment_state/test.json").read_text(encoding="utf-8-sig"))
+    check = next(item for item in state["checks"] if item["name"] == "firestore_read_compatibility")
+    assert (result.returncode == 0) is (exit_code == 0)
+    assert (check["status"], state["status"]) == (("success", "passed") if exit_code == 0 else ("failed", "failed"))
+    assert detail is None or detail in check["error_detail"]
 
 
 def test_canonical_pytest_preserves_native_handles() -> None:

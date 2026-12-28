@@ -285,7 +285,7 @@ async function tests() {
   assert.match(rowOf("充電1kWhあたりのSOC上昇")[4], /今回の学習値を採用/);
   assert.equal(d.table().some((row) => row[2].startsWith("10.8507")), false);
   // 劣化に関する係数は残す。
-  for (const name of ["計画に使う蓄電容量", "蓄電池の往復効率", "初期容量", "実測の残り容量", "1サイクルあたりの容量低下率", "気温1℃あたりの容量変化率"]) {
+  for (const name of ["計画に使う蓄電容量", "蓄電池の片道の効率", "初期容量", "実測の残り容量", "1サイクルあたりの容量低下率", "気温1℃あたりの容量変化率"]) {
     assert.equal(rowOf(name)[0], "蓄電池の劣化");
   }
   assert.deepEqual(rowOf("1サイクルあたりの容量低下率").slice(2, 4), ["0.00018", "満充電→空 10 回"]);

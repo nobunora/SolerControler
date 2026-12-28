@@ -46,7 +46,7 @@ def test_dashboard_template_keeps_critical_dom_and_nonce() -> None:
         "window.__DASHBOARD_DATA__ =",
         bundle,
         "Dashboard.api.preloadBootstrap(window.__DASHBOARD_DATA__);",
-        'src="https://cdn.jsdelivr.net/npm/chart.js"',
+        'src="https://cdn.jsdelivr.net/npm/chart.js@4.6.4/dist/chart.umd.min.js" integrity="sha384-',
         "Dashboard.app.start();",
     )
     assert [html.index(step) for step in steps] == sorted(html.index(step) for step in steps)
