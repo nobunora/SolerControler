@@ -10,6 +10,7 @@ import pytest
 from app.dashboard import incremental_revisions, snapshots
 from app.dashboard.incremental_revisions import IncrementalRevisionClient, encode_state
 from app.dashboard.revision_full_check import request_full_check, rewriting_old_sources
+from app.dashboard.revision_window import FULL_VERIFICATION_SECONDS
 from revision_world import NOW, OLD_DAY, world as world, write
 
 
@@ -220,7 +221,11 @@ def test_silent_old_rewrite_is_found_by_the_periodic_full_verification(world, ca
     client = IncrementalRevisionClient(server)
     assert epochs(client) != epochs(server)
     client.save_checkpoint()
-    server.advance(hours=71, minutes=30)
+    server.advance(days=29)
+    capsys.readouterr()
+    assert epochs(IncrementalRevisionClient(server)) != epochs(server)
+    assert '"mode": "recent_window"' in capsys.readouterr().out
+    server.advance(days=1)
     _, event, events = import_and_compare(server, capsys)
     assert event["mode"] == "bootstrap"
     assert any(row.get("reason") == "verification_expired" for row in events)
@@ -234,12 +239,13 @@ def test_failed_request_never_stops_the_repair(capsys):
 
 
 @pytest.mark.parametrize("moment", ["2026-12-28T14:59:50+00:00", "2026-12-28T15:00:10+00:00",
-                                    "2026-12-31T14:59:50+00:00", "2026-12-31T15:00:10+00:00"])
+                                    "2026-12-31T14:59:50+00:00", "2026-12-31T15:00:10+00:00",
+                                    "2027-01-31T14:59:50+00:00"])
 def test_day_rollover_and_month_start(world, capsys, moment):
     server, _ = world
     server.clock = datetime.fromisoformat(moment)
     client = IncrementalRevisionClient(server)
-    expired = server.clock - NOW > timedelta(hours=72)
+    expired = server.clock - NOW > timedelta(seconds=FULL_VERIFICATION_SECONDS)
     epochs(client)
     server.advance(seconds=30)
     write(server, "monitoring_samples", "2027-01-01T00:00:00", ts="2027-01-01T00:00:00")
