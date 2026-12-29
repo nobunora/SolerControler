@@ -4,14 +4,14 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from app.energy_plan.battery_dispatch import dispatch_soc
 from app.energy_plan.battery_planning import build_planning_battery_response
 from app.energy_plan.battery_response import BatterySocResponse
 from app.energy_plan.energy_model import compute_night_charge_target, to_dict
-from app.energy_plan.hourly_pv_bias import PvBiasDay, PvBiasModel, ReplayErrors, forecast_weather_by_hour, select_hourly_pv_bias
+from app.energy_plan.hourly_pv_bias import PvBiasDay, ReplayErrors, forecast_weather_by_hour, select_hourly_pv_bias
 from app.energy_plan.plan_quality import _soc_cost_model_from_env, _to_optional_float
 from app.energy_plan.soc_cost import SocCostModel
 from app.runtime.forced_charge_monitor import estimate_forced_charge_rate_percent_per_hour
@@ -53,24 +53,9 @@ def _pv_replay(day: PvBiasDay, pv: dict[int, float], cost_model: SocCostModel) -
     return ReplayErrors(sum(soc_errors) / 32, sum(buy_errors) / 32, sum(fee_errors) / 32)
 
 
-def _previous_pv_model(payload: Any) -> PvBiasModel | None:
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return PvBiasModel(
-            {(int(row["hour"]), str(row["weather_class"])): float(row["delta_kwh"])
-             for row in payload["deltas"]},
-            tuple(str(day) for day in payload["training_days"]),
-            datetime.fromisoformat(payload["validated_at"]), str(payload["source_sha256"]),
-        )
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return None
-
-
 def prepare_empirical_planning(
     context: EnergyModelContext, consumption: ConsumptionForecastBundle,
     pv: PvForecastBundle, night: NightChargePreparation, *, as_of: datetime,
-    load_previous: bool,
 ) -> tuple[EnergyModelContext, PvForecastBundle, NightChargePreparation]:
     from app.energy_plan import estimate_sunset_hour
     from app.energy_plan.clear_ghi_adapter import _prepare_night_charge_from_hourly
@@ -79,11 +64,6 @@ def prepare_empirical_planning(
     if as_of.utcoffset() is None:
         raise ValueError("empirical planning requires an aware as_of")
     as_of = as_of.astimezone(ZoneInfo(context.config.timezone))
-    previous = context.previous_calibration_state
-    if load_previous:
-        from app.operations.battery_calibration_state import load_previous_battery_calibration
-
-        previous = load_previous_battery_calibration(target_date=context.target_date, as_of=as_of) or {}
     cost = apply_financial_contract(_soc_cost_model_from_env(
         battery_round_trip_efficiency=context.coefficients.battery_round_trip_efficiency,
         target_date=context.target_date,
@@ -96,39 +76,25 @@ def prepare_empirical_planning(
         rows=context.battery_training_rows if context.battery_training_rows is not None else context.rows,
         coefficients=context.coefficients, capacity_kwh=night.result.effective_capacity_kwh,
         forecast=context.forecast, as_of=as_of, cost_model=cost,
-        previous_payload=previous.get("battery_calibration"),
         weather_observations=weather_rows if isinstance(weather_rows, list) else None,
     )
     context = replace(context, battery_response=calibration.response,
-                      battery_calibration=calibration.diagnostics, previous_calibration_state=previous)
+                      battery_calibration=calibration.diagnostics)
     if (pv.ideal_max_provenance is not None and pv.hourly_pv_max_kwh is not None
             and pv.ideal_max_provenance.get("weather_training_eligible") is not False):
         if pv.hourly_pv_training_days is not None:
-            from app.energy_plan.pv_bias_training import MODEL_ID as TRAINING_MODEL_ID, select_training_bias
-            saved = previous.get("hourly_pv_bias_model")
-            fingerprint = pv.ideal_max_provenance.get("calibration_pack", {}).get("geometry_fingerprint")
-            compatible = (isinstance(saved, dict) and saved.get("model_id") == TRAINING_MODEL_ID
-                          and saved.get("geometry_fingerprint") == fingerprint
-                          and saved.get("calibration_sha256") == pv.ideal_max_provenance.get("calibration_sha256"))
+            from app.energy_plan.pv_bias_training import select_training_bias
             corrected, diagnostics, model = select_training_bias(
                 days=pv.hourly_pv_training_days, coefficients=pv.pv_coefficient_history,
                 as_of=as_of, target_date=context.target_date, forecast_pv=pv.hourly_pv_kwh,
                 maximum=pv.hourly_pv_max_kwh, weather=forecast_weather_by_hour(context.forecast),
-                economic_days=pv.hourly_pv_bias_days, evaluate_day=lambda day, values: _pv_replay(day, values, cost),
-                previous_model=_previous_pv_model(saved) if compatible else None)
+                economic_days=pv.hourly_pv_bias_days, evaluate_day=lambda day, values: _pv_replay(day, values, cost))
         else:
-            saved_pv_model = previous.get("hourly_pv_bias_model")
-            if pv.ideal_max_provenance.get("model_id") == "physical_pv_ideal_max_local_v1":
-                if (not isinstance(saved_pv_model, dict)
-                        or saved_pv_model.get("geometry_fingerprint") != pv.ideal_max_provenance.get("calibration_pack", {}).get("geometry_fingerprint")
-                        or saved_pv_model.get("calibration_sha256") != pv.ideal_max_provenance.get("calibration_sha256")):
-                    saved_pv_model = None
             corrected, diagnostics, model = select_hourly_pv_bias(
                 days=pv.hourly_pv_bias_days, as_of=as_of, target_date=context.target_date,
                 forecast_pv=pv.hourly_pv_kwh, maximum=pv.hourly_pv_max_kwh,
                 weather_by_hour=forecast_weather_by_hour(context.forecast),
                 evaluate_day=lambda day, values: _pv_replay(day, values, cost),
-                previous_model=_previous_pv_model(saved_pv_model),
             )
         diagnostics["evaluation"] = "frozen_response_observed_start_soc_uniform_halfhour_current_contract_revaluation"
         old_bias = pv.ideal_max_provenance.get("hourly_pv_bias", {})

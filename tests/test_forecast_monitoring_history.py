@@ -218,7 +218,6 @@ def _build_plan(monkeypatch, tmp_path, rows):
     from app.energy_plan import workflow
     from app.energy_plan.energy_model import EnergyModelCoefficients
     from app.forecasting.consumption import ConsumptionForecast
-    from app.operations import battery_calibration_state
     from test_clear_ghi_runtime import NOW, pack
 
     target = "2026-10-15"
@@ -240,7 +239,6 @@ def _build_plan(monkeypatch, tmp_path, rows):
     monkeypatch.setattr(workflow, "load_monitoring_history", lambda **_: rows)
     monkeypatch.setattr(workflow, "_forecast_from_env_or_api", lambda **_: weather)
     monkeypatch.setattr(workflow, "load_occupancy_events_from_env", lambda: [])
-    monkeypatch.setattr(battery_calibration_state, "load_previous_battery_calibration", lambda **_: {})
     monkeypatch.setattr(workflow, "fit_coefficients_from_rows", lambda _: EnergyModelCoefficients(
         10., 10., 0., .9, 10., .7, .5, .2, 2., -.01, -.01))
     daily = ConsumptionForecast(date(2026, 10, 15), .6, 8., "synthetic", 7, [])
