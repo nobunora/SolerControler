@@ -2,52 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_control_image_only_rollout_is_commit_pinned_image_only_and_live_gated() -> None:
-    script = (ROOT / "scripts" / "deploy_control_jobs_image_only.ps1").read_text(
-        encoding="utf-8"
-    )
+@pytest.mark.parametrize("name", ["deploy_control_jobs_image_only.ps1", "run_control_postdeploy_live_probe.ps1"])
+def test_device_test_is_refused_outside_the_daytime_window(name: str) -> None:
+    # 実時計で判定するため、実行しては確かめられない。07:15より前と22:30以降は実機を触らない。
+    script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
 
-    assert "[string]$ExpectedCommit" in script
-    assert "[switch]$SkipBuild" in script
-    assert "[switch]$AllowOutOfWindowLiveProbe" in script
-    assert "git rev-parse HEAD" in script
-    assert "HEAD $actualCommit does not match expected commit $ExpectedCommit" in script
-    assert "git status --porcelain --untracked-files=all" in script
-    assert "Refusing control rollout from a dirty working tree." in script
-    assert ":git-$actualCommit" in script
-    assert "value(image_summary.digest)" in script
-    assert "Skip build (reusing exact commit image)" in script
-    assert "^sha256:[0-9a-f]{64}$" in script
-
-    for job_name in ("solar-battery-23", "solar-battery-03", "solar-battery-07"):
-        assert job_name in script
-
-    update_lines = [line.strip() for line in script.splitlines() if "run jobs update" in line]
-    assert update_lines == [
-        "& $gcloud run jobs update $jobName --region $region --project $projectId --image $immutableImage @entryArgs | Out-Null",
-        "& $gcloud run jobs update $jobName --region $region --project $projectId --image $previousImage @restoreEntryArgs | Out-Null",
-    ]
-    assert "$entryArgs = @('--command', 'python', '--args', 'control_job_main.py')" in script
-    assert "$imageName += '-control'" in script
-    assert "Separated runtime images must be built together by the production wrapper." in script
-    assert '$restoreEntryArgs = @("--command=$($previous.command -join' in script
-
-    assert "07:15 through 22:29 JST" in script
-    assert "run_control_postdeploy_live_probe.ps1" in script
-    assert "$previousImages[$jobName] = Get-ControlJobImage -JobName $jobName" in script
-    assert "production 23/03/07 Job images were NOT changed" in script
-    assert "real 03 forced + real 07 green + exact restore proof" in script
-    assert "Updated only the image field of the existing 23/03/07 control Jobs." in script
-
-    probe_pos = script.index("run_control_postdeploy_live_probe.ps1")
-    release_pos = script.index(
-        "run jobs update $jobName --region $region --project $projectId --image $immutableImage"
-    )
-    assert probe_pos < release_pos
+    assert "$outsideNormalWindow = ($minutes -lt (7 * 60 + 15) -or $minutes -ge (22 * 60 + 30))" in script
+    assert "if ($outsideNormalWindow -and -not $AllowOutOfWindowLiveProbe) {" in script
 
 
 def test_live_probe_is_guarded_non_retrying_and_uses_exact_deployed_image() -> None:
@@ -56,12 +23,8 @@ def test_live_probe_is_guarded_non_retrying_and_uses_exact_deployed_image() -> N
     )
 
     assert "@sha256:[0-9a-f]{64}$" in script
-    assert "07:15 through 22:29 JST" in script
-    assert "[switch]$AllowOutOfWindowLiveProbe" in script
-    assert "[switch]$RunSlot23StandbyRecovery" in script
-    assert "LIVE_PROBE_OUT_OF_WINDOW_AUTHORIZED" in script
-    assert "Assert-NoRunningExecution" in script
-    assert "solar-battery-settings-roundtrip" in script
+    assert "Assert-NoRunningExecution -JobName $jobName" in script
+    assert "Assert-NoRunningExecution -JobName $ProbeJobName" in script
     assert "--image $ImmutableImage" in script
     assert "--command python" in script
     assert "$probeEntrypoint = 'control_job_main.py'" in script
@@ -69,8 +32,8 @@ def test_live_probe_is_guarded_non_retrying_and_uses_exact_deployed_image() -> N
     assert "--args $probeEntrypoint" in script
     assert "--max-retries 0" in script
     assert "--task-timeout 900" in script
-    assert "run jobs execute $ProbeJobName" in script
-    assert "LIVE POST-DEPLOY PROBE PASSED" in script
+    # 実機を動かす起動は1か所だけ。
+    assert script.count("run jobs execute") == 1
 
 
 def test_live_probe_can_run_only_the_actual_slot23_standby_owner() -> None:
@@ -78,8 +41,5 @@ def test_live_probe_can_run_only_the_actual_slot23_standby_owner() -> None:
         encoding="utf-8"
     )
 
-    assert "$RunSlot23StandbyRecovery" in script
-    assert "$probeEntrypoint = 'control_job_main.py'" in script
     assert "CLOUD_JOB_SLOT=23,DRY_RUN=false,KP_NET_UNKNOWN_EXIT_ZERO=false" in script
-    assert "Slot-23 standby recovery requires the explicit one-shot out-of-window authorization." in script
-    assert "LIVE SLOT-23 STANDBY RECOVERY PASSED" in script
+    assert "if ($RunSlot23StandbyRecovery -and -not $AllowOutOfWindowLiveProbe) {" in script

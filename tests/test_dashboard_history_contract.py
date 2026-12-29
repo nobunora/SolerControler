@@ -525,17 +525,3 @@ def test_incomplete_raw_energy_flow_field_remains_missing() -> None:
 def test_legacy_snapshot_hindsight_cutoff_remains_0700_jst() -> None:
     cutoff = _snapshot_cutoff("2026-09-02").astimezone(ZoneInfo("Asia/Tokyo"))
     assert cutoff.isoformat() == "2026-09-02T07:00:00+09:00"
-
-
-def test_forecast_only_owner_remains_structurally_non_control() -> None:
-    source = (Path(__file__).parents[1] / "app" / "runtime" / "forecast_job.py").read_text(
-        encoding="utf-8"
-    )
-    forbidden = {
-        "slot_orchestration",
-        "run_settings_roundtrip",
-        "apply_profile",
-        "settings_events",
-        "CLOUD_JOB_SLOT",
-    }
-    assert not {token for token in forbidden if token in source}

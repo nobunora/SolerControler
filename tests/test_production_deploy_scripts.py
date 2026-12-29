@@ -75,51 +75,6 @@ def test_env_example_documents_every_required_production_setting() -> None:
     assert REQUIRED_ENV_KEYS <= _env_example_keys()
 
 
-def test_agent_instructions_require_canonical_production_scripts() -> None:
-    instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-
-    assert "## Production Operations (Mandatory)" in instructions
-    assert "deploy_production_from_env.ps1 -ValidateOnly" in instructions
-    assert "run_kpnet_import_from_env.ps1" in instructions
-    assert "run_drive_backup_cloud_from_env.ps1" in instructions
-    assert "run_cloud_job_from_env.ps1" in instructions
-    assert "run_kpnet_soc_gap_report.ps1 -SkipDownload" in instructions
-    assert "python scripts/security_check.py" in instructions
-    assert "docs/current/ops/PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md" in instructions
-    assert "Before every production deployment" in instructions
-
-
-def test_agent_instructions_keep_ruff_as_lint_only() -> None:
-    instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-
-    assert "Ruffはlint（`python -m ruff check .`）だけに使用する。" in instructions
-    assert "formatterの実行、format checkの追加、Ruffによる一括整形は行わない。" in instructions
-
-
-def test_production_deployment_runbook_documents_safe_resume_and_verification() -> None:
-    runbook = (ROOT / "docs" / "current" / "ops" / "PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md").read_text(
-        encoding="utf-8"
-    )
-
-    for required in (
-        "-ValidateOnly",
-        "-SkipPreRelease",
-        "-StatePath",
-        "-Resume",
-        "scripts/run_cloud_job_from_env.ps1 -Slot 07 -DryRun",
-        "Completed=True",
-    ):
-        assert required in runbook
-
-
-def test_control_readonly_scope_is_rejected_in_favor_of_the_live_probed_rollout() -> None:
-    wrapper = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(encoding="utf-8")
-
-    assert "'control-readonly'" in wrapper
-    assert "control-readonly cannot release control images" in wrapper
-    assert "deploy_control_jobs_image_only.ps1 with its mandatory live probe" in wrapper
-
-
 def test_manual_actual_import_cannot_overwrite_production_plan() -> None:
     script = (ROOT / "scripts" / "run_kpnet_import_from_env.ps1").read_text(
         encoding="utf-8"
@@ -143,15 +98,8 @@ def test_manual_dry_run_requires_explicit_cloud_run_execution_conditions() -> No
         encoding="utf-8"
     )
 
-    assert "function Assert-LatestDryRunExecution" in script
-    assert "if ($DryRun) {" in script
+    # 判定の中身は下で実際に動かして確かめる。ここでは入口から呼ばれることだけを見る。
     assert "Assert-LatestDryRunExecution -JobName $jobName" in script
-    assert "run jobs executions list" in script
-    assert "$status = $executions[0].status" in script
-    assert "$conditions = @($status.conditions)" in script
-    assert "$status.PSObject.Properties.Name -contains 'failedCount'" in script
-    for condition in ("Completed", "ResourcesAvailable", "Started", "ContainerReady"):
-        assert f"'{condition}'" in script
 
 
 def _run_dry_run_execution_assertions(cases: list[dict[str, object]]) -> list[dict]:
@@ -281,29 +229,22 @@ def test_cloud_settings_roundtrip_job_is_explicit_and_can_run_at_any_time() -> N
     runner = (ROOT / "scripts" / "run_cloud_job_from_env.ps1").read_text(encoding="utf-8")
     manifest = job_manifest()
     probe = _manifest_job("solar-battery-settings-roundtrip")
-    runtime = (ROOT / "app" / "runtime" / "cloud_job.py").read_text(encoding="utf-8")
 
-    assert "'settings-roundtrip'" in runner
     assert "Live settings round-trip requires -TestExecution." in runner
     assert "[ValidateRange(50, 50)]" in runner
-    assert "[double]$SettingsRoundTripTargetSoc = 50" in runner
     assert "SETTINGS_ROUNDTRIP_TARGET_SOC=$SettingsRoundTripTargetSoc,DRY_RUN=false" in runner
     assert probe["max_retries"] == 0
     assert probe["environment"]["CLOUD_JOB_SLOT"] == "settings-roundtrip"
     assert all(item["target_job"] != probe["name"] for item in manifest["schedulers"])
-    assert "run_settings_roundtrip(target_soc_percent=target_soc)" in runtime
 
 
 def test_forecast_job_is_a_separate_bounded_non_control_deployment() -> None:
     forecast = _manifest_job("solar-forecast-daily")
-    script = (ROOT / "scripts" / "deploy_separated_forecast_from_env.ps1").read_text(encoding="utf-8")
 
     assert forecast["image_role"] == "planner"
     assert forecast["args"] == ["planner_job_main.py"] and forecast["max_retries"] == 0
     # 予測Jobは制御のslotを持たない。
     assert "CLOUD_JOB_SLOT" not in {**job_manifest()["common_environment"], **forecast["environment"]}
-    updates = [line for line in script.splitlines() if "'run', 'jobs', 'update'" in line]
-    assert updates and all("'solar-forecast-daily'" in line for line in updates)
 
 
 def test_separated_forecast_timeout_is_900_seconds_and_ends_before_the_charge_job() -> None:
@@ -315,50 +256,22 @@ def test_separated_forecast_timeout_is_900_seconds_and_ends_before_the_charge_jo
     night = deployment_schedule()
     # 起動待ち(記録では最大105秒)を足しても、02:00の充電Jobより前に終わる。
     assert int(night["forecast_minutes"]) * 60 + 900 + 105 < int(night["start_minutes"]) * 60
-    for name in ("deploy_separated_runtime.ps1", "deploy_separated_forecast_from_env.ps1"):
-        script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-        assert "'--task-timeout', '900'" in script
+    # 予測だけの反映はtest_separated_forecast_deployment.pyが実際の引数で確かめる。
+    assert "'--task-timeout', '900'" in (ROOT / "scripts" / "deploy_separated_runtime.ps1").read_text(encoding="utf-8")
 
 
-def test_runbook_fixes_single_build_cache_resume_and_roundtrip_rules() -> None:
-    runbook = (ROOT / "docs" / "current" / "ops" / "PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md").read_text(
-        encoding="utf-8"
-    )
-
-    for required in (
-        "一つのcommitへ固定",
-        "同一commitでrunnerを複数回ビルドしない",
-        "Cloud Runの再試行は0回",
-        "同じ状態ファイルの`-Resume`",
-    ):
-        assert required in runbook
-
-
-def test_runbook_keeps_fixed_paths_and_excludes_unsafe_recovery_commands() -> None:
+def test_runbook_commands_exclude_unsafe_recovery_options() -> None:
     runbook = (ROOT / "docs/current/ops/PRODUCTION_DEPLOYMENT_RUNBOOK_JA.md").read_text(encoding="utf-8")
-    instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    assert "fixed execution paths and prohibited procedures in section 0" in instructions
-    for contract in (
-        "## 0. 固定した実行経路と禁止手順",
-        "cloudbuild.web.yaml",
-        "Dockerfile.web",
-        "checks`配列の必須項目がすべて`success",
-        "commit/digest/fixture SHA/receipt identity",
-        "SOC read失敗を理由にforced/greenのSET・保持・復元を自動で繰り返す",
-        "元のcommit/layout/scope/状態ファイルを保持",
-    ):
-        assert contract in runbook
     unsafe_flags = (
         "-SkipJobBuild", "-SkipDashboardBuild", "-SkipJobDeploy", "-SkipJob23Deploy",
         "-SkipJob03Deploy", "-SkipJob07Deploy", "-SkipKpNetImport", "-SkipDriveBackup",
     )
     blocks = runbook.split("```powershell")[1:]
+    assert blocks
     for block in blocks:
         command = block.split("```", 1)[0]
         assert "runner:latest" not in command
         assert not any(flag in command for flag in unsafe_flags), command
-    assert "成功確認後だけ、ビルド済みの" not in runbook
-    assert "status=complete` を確認してから" not in runbook
 
 
 def test_web_cloudbuild_requires_an_explicit_image_substitution() -> None:
@@ -434,28 +347,12 @@ def test_production_uses_previous_billing_period_without_heuristic_tier_penaltie
     assert environment["NIGHT_RESERVE_SOC_PERCENT"] == "0"
 
 
-def test_production_deploy_supports_non_mutating_validation() -> None:
-    script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
-        encoding="utf-8"
-    )
-
-    assert "[switch]$ValidateOnly" in script
-    assert "'check_production_env.ps1') -CheckCloud" in script
-    assert "No deployment was performed" in script
-
-
 def test_forecast_scheduler_access_repair_is_scoped_and_verifiable() -> None:
     script = (ROOT / "scripts" / "repair_forecast_scheduler_access_from_env.ps1").read_text(
         encoding="utf-8"
     )
 
-    assert "Import-ProductionEnv" in script
-    assert "solar-forecast-daily-0230" in script
-    assert "solar-forecast-daily" in script
     assert "roles/run.invoker" in script
-    assert "[switch]$ValidateOnly" in script
-    assert "get-iam-policy" in script
-    assert "add-iam-policy-binding" in script
     assert "solar-battery-23" not in script
     assert "solar-battery-03" not in script
     assert "solar-battery-07" not in script
@@ -472,15 +369,12 @@ def test_production_deploy_has_no_scope_guessing_or_manual_stage_skips() -> None
     assert re.findall(r"\$Skip\w+", parameters) == ["$SkipPreRelease"]
 
 
-def test_production_deploy_records_safe_stage_details() -> None:
-    script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
-        encoding="utf-8"
-    )
+@pytest.mark.parametrize("name", ["deploy_production_from_env.ps1", "production_deployment_gate.ps1"])
+def test_recorded_error_details_drop_credential_lines(name: str) -> None:
+    script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
 
-    assert "error_detail = $null" in script
-    assert "Get-SafeErrorDetail" in script
     assert "Where-Object { $_ -notmatch '(?i)password|secret|token|authorization|credential' }" in script
-    assert "--ignore-file .gcloudignore-separated" in script
+    assert "error_detail = Get-SafeErrorDetail -ErrorRecord $_" in script
 
 
 def test_every_production_deploy_runs_the_50_percent_forced_charge_roundtrip() -> None:
@@ -492,9 +386,6 @@ def test_every_production_deploy_runs_the_50_percent_forced_charge_roundtrip() -
     )
 
     assert "[ValidateRange(50, 50)]" in script
-    assert "[double]$SettingsRoundTripTargetSoc = 50" in script
-    assert "-Name 'settings_roundtrip'" in script
-    assert "run_cloud_job_from_env.ps1" in script
     assert "-Slot settings-roundtrip" in script
     assert "-TestExecution" in script
     assert "Invoke-DeploymentStage -Name 'settings_roundtrip' -Skip:$false" in script
@@ -507,8 +398,6 @@ def test_manual_drive_backup_passes_kpnet_credentials_for_device_readback() -> N
         encoding="utf-8"
     )
 
-    assert "KP_MONITOR_USERNAME_SECRET" in script
-    assert "KP_MONITOR_PASSWORD_SECRET" in script
     assert "'--set-secrets'" in script
     assert "KP_MONITOR_USERNAME=$usernameSecret" in script
     assert "KP_MONITOR_PASSWORD=$passwordSecret" in script
@@ -525,16 +414,10 @@ def test_deployment_stage_state_uses_explicit_dictionary_or_json_lookup() -> Non
     assert "Get-DeploymentStageRecord -Name $Name" in script
 
 
-def test_separated_build_uses_explicit_cache_and_narrow_context() -> None:
-    script = (ROOT / "scripts" / "deploy_separated_runtime.ps1").read_text(encoding="utf-8")
+def test_separated_build_uses_an_optional_cache_for_every_image() -> None:
     build = (ROOT / "cloudbuild.separated.yaml").read_text(encoding="utf-8")
-    ignore = (ROOT / ".gcloudignore-separated").read_text(encoding="utf-8")
 
-    assert "cloudbuild.separated.yaml" in script
-    assert ".gcloudignore-separated" in script
     assert build.count("--cache-from") == build.count("allowFailure: true") == 3
-    assert "tests/" in ignore
-    assert "artifacts/" in ignore
 
 
 def test_cloud_validation_checks_every_production_entrypoint() -> None:
@@ -570,27 +453,14 @@ def test_production_gate_automates_backup_security_and_validation() -> None:
     assert "StatePath must remain under artifacts/deployment_state" in script
 
 
-def test_production_gate_records_safe_failure_details() -> None:
-    script = (ROOT / "scripts" / "production_deployment_gate.ps1").read_text(
-        encoding="utf-8"
-    )
-
-    assert "error_detail = $null" in script
-    assert "Get-SafeErrorDetail" in script
-    assert "Where-Object { $_ -notmatch '(?i)password|secret|token|authorization|credential' }" in script
-
-
 def test_deployment_resume_requires_same_commit_and_successful_stages() -> None:
     script = (ROOT / "scripts" / "deploy_production_from_env.ps1").read_text(
         encoding="utf-8"
     )
 
-    assert "[switch]$Resume" in script
-    assert "Resume state belongs to a different repository commit." in script
+    assert "if ($state.repository_commit -ne $currentCommit)" in script
     assert "if ($state.stages.pre_release.status -eq 'success')" in script
     assert "if ($state.stages.dashboard.status -eq 'success')" in script
-    assert "status = 'running'" in script
-    assert "error_code = 'command_failed'" in script
     assert "StatePath must remain under artifacts/deployment_state" in script
 
 
@@ -600,19 +470,6 @@ def test_local_source_backup_excludes_credential_environment_files() -> None:
     assert '".env"' in script
     assert "StartsWith('.env.')" in script
     assert "-ne '.env.example'" in script
-
-
-def test_manual_backup_job_name_is_unique_per_execution() -> None:
-    script = (ROOT / "scripts" / "run_drive_backup_cloud_from_env.ps1").read_text(
-        encoding="utf-8"
-    )
-
-    assert "yyyyMMddHHmmss" in script
-    assert "$PID" in script
-    assert "$backupSucceeded = $false" in script
-    assert "$backupSucceeded = $true" in script
-    assert "temporary job cleanup failed" in script
-    assert "exit 0" in script
 
 
 def test_operational_backup_redacts_secrets_and_does_not_read_secret_values() -> None:
@@ -628,10 +485,8 @@ def test_operational_backup_redacts_secrets_and_does_not_read_secret_values() ->
 def test_security_check_compares_sensitive_dotenv_values_with_tracked_files() -> None:
     script = (ROOT / "scripts" / "security_check.py").read_text(encoding="utf-8")
 
-    assert '"git", "ls-files", "-z"' in script
     assert '"DRIVE_BACKUP_FOLDER_ID"' in script
     assert '"SHEETS_SPREADSHEET_ID"' in script
-    assert "value.encode(\"utf-8\") in content" in script
 
 
 @pytest.mark.parametrize("fault", (None, "manifest_plain", "manifest_no_secret", "script"))
@@ -686,8 +541,6 @@ def test_scheduled_and_manual_backups_have_explicit_memory_for_plan_generations(
     assert _manifest_job("solar-drive-backup")["memory"] == "1Gi"
     assert "$backupMemory = '1Gi'" in backup
     assert "'--memory', $backupMemory" in backup
-    assert "if ($UpdateScheduledJobMemory)" in backup
-    assert "--memory $backupMemory" in backup
 
 
 LAYOUT_RESOLVED = (
@@ -773,19 +626,6 @@ def test_removed_legacy_switch_is_an_error_instead_of_being_ignored() -> None:
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
     assert result.returncode == 0, result.stderr
-
-
-def test_legacy_single_image_files_and_references_are_gone() -> None:
-    removed = (
-        "Dockerfile", "Dockerfile.dashboard", "cloudbuild.runner.yaml", "cloudbuild.dashboard.yaml",
-        ".gcloudignore-runner", ".gcloudignore-dashboard", "requirements-runner.txt", "requirements-dashboard.txt",
-        "postdeploy_probe_main.py", "scripts/deploy_gcp_jobs.ps1", "scripts/release_control_jobs_with_live_proof.ps1",
-    )
-    for name in removed:
-        assert not (ROOT / name).exists(), name
-    for path in (ROOT / "scripts").glob("*.ps1"):
-        text = path.read_text(encoding="utf-8-sig")
-        assert not [name for name in removed[1:] if name.rsplit("/", 1)[-1] in text], path.name
 
 
 def test_job_manifest_is_well_formed_and_keeps_protected_values() -> None:

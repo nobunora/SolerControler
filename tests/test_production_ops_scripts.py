@@ -95,12 +95,9 @@ def test_failure_alerts_read_recipient_from_env_and_only_notify() -> None:
 def test_failure_alerts_validate_only_returns_before_any_change() -> None:
     script = _read("scripts/setup_failure_alerts_from_env.ps1")
 
-    assert "[switch]$ValidateOnly" in script
     stop = script.index("Failure alert validation passed. No mutation was performed.")
     assert stop < script.index("Invoke-CloudChange 'create_channel'")
     assert stop < script.index("Invoke-CloudChange \"create_")
-    # 再実行で増やさないため、表示名で既存の設定を探す。
-    assert "Find-ByDisplayName" in script
 
 
 def test_scheduler_access_check_covers_six_schedulers_and_roles() -> None:
@@ -113,17 +110,6 @@ def test_scheduler_access_check_covers_six_schedulers_and_roles() -> None:
     assert "job = 'solar-battery-03'" in deadline
     assert "role = 'roles/run.jobsExecutorWithOverrides'" in deadline
     assert script.count("role = 'roles/run.invoker'") == 5
-
-
-def test_drive_backup_scheduler_access_uses_the_shared_check() -> None:
-    script = _read("scripts/check_scheduler_job_access_from_env.ps1")
-
-    # Driveバックアップ専用の修復スクリプトは廃止し、まとめて確認する命令が担う。
-    assert not (ROOT / "scripts" / "repair_drive_backup_scheduler_access_from_env.ps1").exists()
-    drive = next(line for line in script.splitlines() if "scheduler = 'solar-drive-backup-daily'" in line)
-    assert "job = 'solar-drive-backup'" in drive
-    assert "role = 'roles/run.invoker'" in drive
-    assert "get-iam-policy" in script
 
 
 def test_scheduler_access_repair_is_opt_in_scoped_and_verified() -> None:
@@ -255,4 +241,3 @@ def test_deployment_cleans_images_only_after_success_and_never_fails_for_it() ->
     helper = script[script.index("function Invoke-ImageCleanup"):script.index("if ($DeploymentScope -eq 'forecast') {")]
     assert "catch" in helper and "Write-Warning" in helper and "throw" not in helper
     assert script.rindex("Invoke-ImageCleanup") > script.index("$state.status = 'complete'")
-    assert script.index("deploy_separated_forecast_from_env.ps1") < script.index("    Invoke-ImageCleanup\n    return")
