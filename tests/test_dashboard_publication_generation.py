@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import copy
-import base64
 import gzip
 import hashlib
 import json
-import io
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -333,7 +331,6 @@ def test_producer_clears_cache_before_materializing_and_reports_compressed_bytes
     monkeypatch.setenv("DASHBOARD_SNAPSHOT_GCS_PREFIX", "")
     monkeypatch.setenv("NIGHT_PLAN_ARCHIVE_GCS_PREFIX", "")
     monkeypatch.setenv("DASHBOARD_SNAPSHOT_LOCAL_DIR", str(tmp_path))
-    monkeypatch.setenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", "false")
     calls = []
     monkeypatch.setattr(snapshots, "clear_dashboard_cache", lambda: calls.append("clear"))
     monkeypatch.setattr(snapshots, "load_dashboard_slice", lambda *args, **kwargs: calls.append(kwargs) or object())
@@ -434,7 +431,6 @@ def new100_publication(monkeypatch, *, invalid=False):
                "pv_forecast_diagnostics": {"plan_date": "2099-01-01", "physical": {"selected_method": "physical_global"}}}
     monkeypatch.setenv("DATA_BACKEND", "firestore")
     monkeypatch.setenv("DASHBOARD_SNAPSHOT_GCS_PREFIX", "gs://test/dashboard")
-    monkeypatch.setenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", "false")
     loads = []
     monkeypatch.setattr(snapshots, "load_dashboard_slice", lambda *args, **kwargs: loads.append(kwargs) or object())
     monkeypatch.setattr(snapshots, "build_bootstrap_payload", lambda value: copy.deepcopy(payload))
@@ -488,19 +484,16 @@ def test_producer_does_not_stamp_summary_for_same_date_wrong_run(tmp_path, monke
 def history_producer(monkeypatch):
     monkeypatch.setenv("DATA_BACKEND", "firestore")
     monkeypatch.setenv("DASHBOARD_SNAPSHOT_GCS_PREFIX", "gs://test/dashboard")
-    monkeypatch.setenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", "false")
     client, blob = RevisionClient(), PublicationBlob()
     previous = snapshots._read_dashboard_source_epoch(client, history_scope=True)
     history = {"meta": {"snapshot_kind": "history", "snapshot_schema_version": 1},
                "cost_daily": [{"date": "2024-01-01", "savings_yen": 1}]}
-    monkeypatch.setattr(snapshots, "_read_history_publication", lambda **kwargs: (copy.deepcopy(history), previous))
     plan, payload = adopted_payload(generated="2026-10-11T04:00:00Z")
     calls = []
-    def build(db_path, *, existing_history):
-        calls.append(existing_history)
-        value = copy.deepcopy(history if existing_history is None else existing_history)
-        if existing_history is None:
-            value["cost_daily"][0]["savings_yen"] = client.rows["cost_daily"][0].value.get("savings_yen", 1)
+    def build(db_path):
+        calls.append(db_path)
+        value = copy.deepcopy(history)
+        value["cost_daily"][0]["savings_yen"] = client.rows["cost_daily"][0].value.get("savings_yen", 1)
         return {"bootstrap": copy.deepcopy(payload), "history": value}
     monkeypatch.setattr(snapshots, "build_dashboard_snapshot_payloads", build)
     return client, blob, previous, history, plan, payload, calls, build
@@ -519,7 +512,7 @@ def test_repair_history_writer_updates_history_only_and_pins_native_readback(tmp
         source_client=client, storage_client=storage_for(blob))
     assert result["status"] == "verified" and result["generation"] == "1"
     assert result["publication_identity"]["raw_plan_sha256"] == plan.sha256
-    assert len(blob.uploads) == 1 and calls == [None] and len(downloads) == 1
+    assert len(blob.uploads) == 1 and len(calls) == 1 and len(downloads) == 1
     published = json.loads(gzip.decompress(blob.uploads[0][0]))
     assert published["meta"]["snapshot_kind"] == "history"
     assert not (tmp_path / "bootstrap.json.gz").exists()
@@ -535,55 +528,20 @@ def test_repair_history_mixed_generation_prevents_every_upload(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("explicit_plan", [False, True])
-def test_adopted_new_plan_normally_updates_history_incrementally(tmp_path, monkeypatch, explicit_plan):
-    client, blob, previous, history, plan, _, calls, _ = history_producer(monkeypatch)
-    client.rows["forecast_hourly"][0].update_time += timedelta(seconds=1)
-    if not explicit_plan:
-        stamp = datetime(2026, 10, 11, 4, tzinfo=timezone.utc)
-        client.rows["forecast_plans"] = [RevisionDocument(plan.target_date, {"date": plan.target_date,
-                                                                          "control_version_id": plan.version_id, "raw_plan_sha256": plan.sha256}, stamp)]
-        client.rows["control_plan_versions"] = [RevisionDocument(plan.version_id, {"payload": json.dumps(plan.to_document())}, stamp)]
-    result = snapshots.write_dashboard_snapshots(tmp_path / "unused.db", update_history=True, published_plan=plan if explicit_plan else None,
+def test_publication_updates_only_the_bootstrap_of_the_adopted_plan(tmp_path, monkeypatch, explicit_plan):
+    client, blob, _, _, plan, payload, calls, _ = history_producer(monkeypatch)
+    stamp = datetime(2026, 10, 11, 4, tzinfo=timezone.utc)
+    client.rows["night_charge_plans"].append(RevisionDocument("latest", {"date": plan.target_date}, stamp))
+    client.rows["forecast_plans"] = [RevisionDocument(plan.target_date, {"date": plan.target_date,
+                                                                      "control_version_id": plan.version_id, "raw_plan_sha256": plan.sha256}, stamp)]
+    client.rows["control_plan_versions"] = [RevisionDocument(plan.version_id, {"payload": json.dumps(plan.to_document())}, stamp)]
+    monkeypatch.setattr(snapshots, "load_dashboard_slice", lambda *args, **kwargs: object())
+    monkeypatch.setattr(snapshots, "build_bootstrap_payload", lambda value: copy.deepcopy(payload))
+    monkeypatch.setattr(snapshots, "_published_history_for_health", lambda storage_client: None)
+    result = snapshots.write_dashboard_snapshots(tmp_path / "unused.db", published_plan=plan if explicit_plan else None,
                                                  source_client=client, storage_client=storage_for(blob))
-    assert result["history"]["rebuild_mode"] == "incremental"
-    assert calls == [history]
-    assert len(blob.uploads) == 2
-    epoch = json.loads(gzip.decompress(base64.b64decode(blob.previous[1]["source_epoch"])))
-    assert epoch["compare_retained/cost_daily"] == previous["retained/cost_daily"]
-
-
-@pytest.mark.parametrize("legacy", [False, True])
-def test_past_actual_correction_or_legacy_history_uses_bounded_existing_rebuild(tmp_path, monkeypatch, legacy):
-    client, blob, previous, _, plan, _, calls, _ = history_producer(monkeypatch)
-    if legacy:
-        previous.clear()
-    else:
-        client.rows["cost_daily"][0].value["savings_yen"] = 2
-        client.rows["cost_daily"][0].update_time += timedelta(seconds=1)
-    result = snapshots.write_dashboard_snapshots(tmp_path / "unused.db", update_history=True, published_plan=plan,
-                                                 source_client=client, storage_client=storage_for(blob))
-    assert result["history"]["rebuild_mode"] == "full"
-    assert calls == [None]
-    restored = json.loads(gzip.decompress(blob.uploads[-1][0]))
-    assert restored["cost_daily"][0]["savings_yen"] == (1 if legacy else 2)
-
-
-def test_history_boundary_advance_refreshes_newly_retained_day(tmp_path, monkeypatch):
-    client, blob, _, _, _, payload, calls, _ = history_producer(monkeypatch)
-    plan, new_payload = adopted_payload(day="2026-10-12", generated="2026-10-12T04:00:00Z")
-    payload.clear()
-    payload.update(new_payload)
-    client.rows["forecast_hourly"][0].value["date"] = plan.target_date
-    client.rows["forecast_hourly"][0].update_time += timedelta(days=1)
-    edge = {"meta": {}, "cost_daily": [{"date": "2026-09-11", "savings_yen": 3}]}
-    reads = []
-    monkeypatch.setattr(snapshots, "load_dashboard_slice", lambda *args, **kwargs: reads.append(kwargs) or object())
-    monkeypatch.setattr(snapshots, "_payload_from_slice", lambda value: edge)
-    result = snapshots.write_dashboard_snapshots(tmp_path / "unused.db", update_history=True, published_plan=plan,
-                                                 source_client=client, storage_client=storage_for(blob))
-    assert result["history"]["rebuild_mode"] == "incremental"
-    assert reads == [{"end_date": "2026-09-11", "window_days": 1, "include_static": False}]
-    assert any(row["date"] == "2026-09-11" and row["savings_yen"] == 3 for row in calls[0]["cost_daily"])
+    assert set(result) == {"bootstrap"} and calls == [] and len(blob.uploads) == 1
+    assert blob.previous[1]["raw_plan_sha256"] == plan.sha256
 
 
 def test_history_correction_then_materialization_drift_retains_existing_assets(tmp_path, monkeypatch):
@@ -597,8 +555,8 @@ def test_history_correction_then_materialization_drift_retains_existing_assets(t
         return value
     monkeypatch.setattr(snapshots, "build_dashboard_snapshot_payloads", build_with_drift)
     with pytest.raises(ValueError, match="during materialization"):
-        snapshots.write_dashboard_snapshots(tmp_path / "unused.db", update_history=True, published_plan=plan,
-                                           source_client=client, storage_client=storage_for(blob))
+        snapshots.write_dashboard_history_snapshot(tmp_path / "unused.db", published_plan=plan,
+                                                   source_client=client, storage_client=storage_for(blob))
     assert blob.uploads == []
     assert blob.previous == previous
 
@@ -609,51 +567,9 @@ def test_history_full_rebuild_source_budget_never_publishes_partial_history(tmp_
     stamp = datetime(2026, 10, 11, 3, tzinfo=timezone.utc)
     client.rows["cost_daily"] = [RevisionDocument(str(day), {"date": (date(2000, 1, 1) + timedelta(days=day)).isoformat()}, stamp) for day in range(3661)]
     with pytest.raises(ValueError, match="3660"):
-        snapshots.write_dashboard_snapshots(tmp_path / "unused.db", update_history=True, published_plan=plan,
-                                           source_client=client, storage_client=storage_for(blob))
+        snapshots.write_dashboard_history_snapshot(tmp_path / "unused.db", published_plan=plan,
+                                                   source_client=client, storage_client=storage_for(blob))
     assert calls == [] and blob.uploads == []
-
-
-@pytest.mark.parametrize("conflict", [False, True])
-def test_history_producer_pins_payload_and_metadata_to_one_gcs_generation(monkeypatch, conflict):
-    monkeypatch.setenv("DASHBOARD_SNAPSHOT_GCS_PREFIX", "gs://test/dashboard")
-    history = {"meta": {"snapshot_kind": "history", "snapshot_schema_version": 1}}
-    epoch = {"history_retained_before": "2026-09-11"}
-    calls = []
-    def download(**kwargs):
-        calls.append(kwargs)
-        if conflict:
-            raise PreconditionFailed("history changed")
-        return gzip.compress(json.dumps(history).encode())
-    blob = SimpleNamespace(generation="7", metadata={"source_epoch": base64.b64encode(gzip.compress(json.dumps(epoch).encode())).decode()},
-                           reload=lambda **kwargs: None, download_as_bytes=download)
-    if conflict:
-        with pytest.raises(PreconditionFailed):
-            snapshots._read_history_publication(storage_client=storage_for(blob))
-    else:
-        assert snapshots._read_history_publication(storage_client=storage_for(blob)) == (history, epoch)
-    assert calls == [{"if_generation_match": 7, "timeout": 4, "retry": None}]
-
-
-def test_real_gcs_sdk_history_read_serializes_generation_precondition(monkeypatch):
-    monkeypatch.setenv("DASHBOARD_SNAPSHOT_GCS_PREFIX", "gs://test/dashboard")
-    history = {"meta": {"snapshot_kind": "history", "snapshot_schema_version": 1}}
-    raw = gzip.compress(json.dumps(history).encode())
-    epoch = {"history_retained_before": "2026-09-11"}
-    encoded = base64.b64encode(gzip.compress(json.dumps(epoch).encode())).decode()
-    requests_seen = []
-    def request(method, url, **kwargs):
-        requests_seen.append((method, url))
-        response = requests.Response()
-        response.status_code = 200
-        response._content = raw if "alt=media" in url else json.dumps({"name": "dashboard/history.json.gz", "generation": "7", "metadata": {"source_epoch": encoded}}).encode()
-        response.headers = {"content-type": "application/gzip" if "alt=media" in url else "application/json"}
-        response.raw = requests.packages.urllib3.response.HTTPResponse(body=io.BytesIO(response._content), headers=response.headers, preload_content=False)
-        return response
-    client = StorageClient(project="publication-local", credentials=AnonymousCredentials(), _http=SimpleNamespace(request=request, is_mtls=False))
-    assert snapshots._read_history_publication(storage_client=client) == (history, epoch)
-    assert len(requests_seen) == 2
-    assert "ifGenerationMatch=7" in requests_seen[1][1]
 
 
 def test_gcs_cas_keeps_payload_and_rechecks_source_on_every_retry(monkeypatch):

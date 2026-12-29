@@ -38,8 +38,8 @@ def published(monkeypatch):
     monkeypatch.setattr(date_snapshots.storage, "Client", lambda: storage)
     builds = []
 
-    def build(_db_path, *, existing_history):
-        builds.append(existing_history)
+    def build(db_path):
+        builds.append(db_path)
         weather = {row.id: row.value["weather"] for row in client.rows["sunshine_daily"]}
         return {"bootstrap": copy.deepcopy(bootstrap), "history": {"meta": {"snapshot_kind": "history"}, "pv_daily": [
             {"date": day, "weather": weather[day]} for day in sorted(weather)]}}
@@ -47,7 +47,7 @@ def published(monkeypatch):
     monkeypatch.setattr(snapshots, "build_dashboard_snapshot_payloads", build)
     identity = {"target_date": plan.target_date, "generated_at": json.loads(plan.raw_json)["generated_at"],
                 "control_version_id": plan.version_id, "raw_plan_sha256": plan.sha256}
-    for kind, payload in build(None, existing_history=None).items():
+    for kind, payload in build(None).items():
         snapshots._upload_artifact(
             snapshots.artifact_from_payload(kind, payload), storage_client=storage, publication_identity=identity,
             source_epoch=snapshots._read_dashboard_source_epoch(client, history_scope=kind == "history"),
@@ -70,7 +70,7 @@ def test_old_weather_backfill_rebuilds_history_once_and_continues(published, cap
     assert captured["payloads"]["history"]["pv_daily"] == [
         {"date": "2026-08-01", "weather": "晴れ"}, {"date": "2026-08-02", "weather": "くもり"},
         {"date": "2026-10-10", "weather": "晴れ"}]
-    assert builds == [None] and len(blobs["history"].uploads) == 2
+    assert len(builds) == 1 and len(blobs["history"].uploads) == 2
     assert len(blobs["bootstrap"].uploads) == 1, "初期表示のデータは作り直さない"
     epoch = json.loads(gzip.decompress(base64.b64decode(blobs["history"].metadata["source_epoch"])))
     assert epoch["retained/sunshine_daily"].split("|")[1] == "2"
@@ -80,7 +80,7 @@ def test_old_weather_backfill_rebuilds_history_once_and_continues(published, cap
 
     # 次の取り込みでは差がないので、作り直しは起きない。
     date_snapshots.capture_date_refresh(client, "2026-10-11")
-    assert builds == [None] and len(blobs["history"].uploads) == 2
+    assert len(builds) == 1 and len(blobs["history"].uploads) == 2
 
 
 def test_unchanged_history_is_never_rebuilt(published):
