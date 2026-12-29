@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from scripts import backfill_full_discharge
 from scripts.backfill_full_discharge import backfill, measure
 
 
@@ -38,3 +39,24 @@ def test_writes_only_matching_days_and_only_when_applied():
     assert updates == []
     assert backfill(client, measured, totals, apply=True)["written"] == 1
     assert updates == [("2026-08-01", {"full_discharge_kwh": 8.0}, "time-2026-08-01")]
+
+
+@pytest.mark.parametrize("arguments,expected", [
+    (["--apply"], ["request:backfill_full_discharge", "backfill:True", "request:backfill_full_discharge"]),
+    ([], ["backfill:False"]),
+])
+def test_applying_asks_the_dashboard_to_reread_old_dates(monkeypatch, tmp_path, arguments, expected):
+    # 書込みは更新時刻を変えないので、依頼がないと過去日の値が画面に届かない。
+    calls = []
+    monkeypatch.setattr("app.operations.firestore.open_firestore", lambda: object())
+    monkeypatch.setattr("app.dashboard.revision_full_check.request_full_check", lambda _client, reason: calls.append(f"request:{reason}"))
+    monkeypatch.setattr(backfill_full_discharge, "measure", lambda _database: ({}, {}))
+
+    def record(_client, _measured, _totals, *, apply):
+        calls.append(f"backfill:{apply}")
+        return {"measured_days": 0}
+
+    monkeypatch.setattr(backfill_full_discharge, "backfill", record)
+    monkeypatch.setattr("sys.argv", ["backfill", "--database", str(tmp_path / "copy.db"), *arguments])
+    backfill_full_discharge.main()
+    assert calls == expected

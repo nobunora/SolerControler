@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sqlite3
@@ -15,6 +16,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.dashboard.revision_full_check import rewriting_old_sources  # noqa: E402
 from app.domain.battery_capacity import full_discharge_by_date  # noqa: E402
 from app.parsing.numbers import to_float  # noqa: E402
 
@@ -69,7 +71,12 @@ def main() -> None:
     args = parser.parse_args()
     from app.operations.firestore import open_firestore
 
-    result = backfill(open_firestore(), *measure(args.database), apply=args.apply)
+    client = open_firestore()
+    measured, totals = measure(args.database)
+    # 更新時刻を変えない書込みなので、依頼がないと公開側は古い日付の変化に気付けない。
+    # 書く日が残っていなくても依頼する。書込み済みの値が画面に届いていないときは、再実行で直せる。
+    with rewriting_old_sources(client, "backfill_full_discharge") if args.apply else nullcontext():
+        result = backfill(client, measured, totals, apply=args.apply)
     print(json.dumps({"event": "full_discharge_backfill", "applied": args.apply, **result}))
 
 
