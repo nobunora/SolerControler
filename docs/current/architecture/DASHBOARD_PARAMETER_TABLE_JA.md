@@ -60,3 +60,11 @@
 
 説明欄の 01:30・02:00・06:45・07:00 は `app/runtime/night_soc_time_contract.py` の定数と一致させます。
 `tests/test_dashboard_plan_decision.py::test_explanation_times_match_the_time_contract` が、時刻のずれと旧方式の説明の復活を検出します。
+
+## 夜間の充電速度の推定
+
+電池は冷えると約半分の速さ(30分で約1.04kWh、毎時約22%)で充電する。暖かい夜は毎時約40%になる。
+計画は`app/energy_plan/night_charge_rate.py`で、前日と当日の平均気温が近い過去90日の夜を重くみて速さを推定する。
+学習できる夜が5夜未満、または気温がない場合は、従来の`estimate_forced_charge_rate_percent_per_hour`(30分1.2kWh以上の区間だけを使う)に戻す。計画作成は止めない。
+この値は計画の見込み(到達時刻、時間別の充電量、目標SOCの比較)だけに使う。充電の監視へ渡す速さはplannerが従来の方法で別に求めるため、機器の制御は変わらない。
+満充電の手前(95%以上)では自然に遅くなるが、この分は見込みに含めていない。
