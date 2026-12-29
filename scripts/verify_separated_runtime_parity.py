@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 import gzip
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -24,6 +25,9 @@ from app.runtime.soc_reading import SocReading
 from app.separated_runtime import control
 from app.separated_runtime.plan import PublishedPlan
 from scripts.prepare_server_adapter_fixture import CALCULATION_PATHS
+
+# 固定した過去版から、この順で読み込む部品。後の部品は前の部品を使う。
+FROZEN_MODULES = ("app.domain.constants", "app.runtime.soc_reading")
 
 
 class ReplayClock:
@@ -66,26 +70,35 @@ def verify_calculation_source(baseline: str, approved_patch_sha256: str = "") ->
             "approved_calculation_patch_sha256": digest}
 
 
+def load_frozen_cloud_job(baseline: str) -> Any:
+    """Load the baseline cloud job with the baseline's own SOC dependencies."""
+    # The user-authorized API migration removed HTML/CSV SOC entrypoints, and
+    # later cleanups removed helpers only they used. Load the baseline's own
+    # dependencies only while importing the offline replay; never restore
+    # those retired names in production modules.
+    current = {name: importlib.import_module(name) for name in FROZEN_MODULES}
+    try:
+        for name in FROZEN_MODULES:
+            sys.modules[name] = _load_baseline_module(baseline, name)
+        return _load_baseline_module(baseline, "app.runtime.cloud_job")
+    finally:
+        sys.modules.update(current)
+
+
+def _load_baseline_module(baseline: str, name: str) -> Any:
+    path = name.replace(".", "/") + ".py"
+    source = subprocess.check_output(["git", "show", f"{baseline}:{path}"], text=True, encoding="utf-8")
+    module: Any = ModuleType("_frozen_" + name.rsplit(".", 1)[1])
+    sys.modules[module.__name__] = module
+    exec(compile(source, f"<trusted-baseline {path}>", "exec"), module.__dict__)
+    return module
+
+
 def verify(backup: Path, baseline: str, *, approved_calculation_patch_sha256: str = "") -> dict[str, Any]:
     if not re.fullmatch(r"[0-9a-f]{40}", baseline):
         raise ValueError("baseline must be a full Git commit SHA")
     calculation_evidence = verify_calculation_source(baseline, approved_calculation_patch_sha256)
-    source = subprocess.check_output(["git", "show", baseline + ":app/runtime/cloud_job.py"], text=True, encoding="utf-8")
-    old: Any = ModuleType("_frozen_cloud_job")
-    sys.modules[old.__name__] = old
-    # The user-authorized API migration removed HTML/CSV SOC entrypoints. Load
-    # the baseline's own dependency only while importing the offline replay;
-    # never restore those retired entrypoints in production modules.
-    soc_source = subprocess.check_output(["git", "show", baseline + ":app/runtime/soc_reading.py"], text=True, encoding="utf-8")
-    frozen_soc: Any = ModuleType("_frozen_soc_reading")
-    sys.modules[frozen_soc.__name__] = frozen_soc
-    exec(compile(soc_source, "<trusted-soc-baseline>", "exec"), frozen_soc.__dict__)
-    current_soc = sys.modules["app.runtime.soc_reading"]
-    try:
-        sys.modules["app.runtime.soc_reading"] = frozen_soc
-        exec(compile(source, "<trusted-git-baseline>", "exec"), old.__dict__)
-    finally:
-        sys.modules["app.runtime.soc_reading"] = current_soc
+    old = load_frozen_cloud_job(baseline)
     rate = {"percent_per_hour": 20.0, "source": "same-frozen-input-in-both-runtimes"}
     old.estimate_forced_charge_rate_percent_per_hour = lambda paths: rate
     saved_path = cloud_job._night_plan_path

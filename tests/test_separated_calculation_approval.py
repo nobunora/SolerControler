@@ -1,9 +1,11 @@
 import hashlib
+from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
-from scripts.verify_separated_runtime_parity import verify_calculation_source
+from scripts.verify_separated_runtime_parity import FROZEN_MODULES, load_frozen_cloud_job, verify_calculation_source
 
 
 @pytest.fixture
@@ -68,3 +70,20 @@ def test_pv_history_and_geometry_cannot_bypass_calculation_approval(source_repo,
     subprocess.run(["git", "add", "-N", str(added)], check=True)
     with pytest.raises(AssertionError):
         verify_calculation_source(baseline)
+
+# scripts/deploy_separated_runtime.ps1 が配備前の照合に使う固定の過去版。
+DEPLOYMENT_BASELINE = "fd022e7a94abc40d8190b639722d9f5471042d07"
+
+
+def test_deployment_baseline_still_loads_after_production_cleanups():
+    """本番コードから関数を消しても、固定した過去版を配備時に再生できる。"""
+    root = Path(__file__).resolve().parents[1]
+    deployment = (root / "scripts/deploy_separated_runtime.ps1").read_text(encoding="utf-8")
+    assert f"'--baseline', '{DEPLOYMENT_BASELINE}'" in deployment
+    if subprocess.run(["git", "cat-file", "-e", DEPLOYMENT_BASELINE + "^{commit}"], cwd=root,
+                      capture_output=True, check=False).returncode:
+        pytest.skip("浅い取得のため、固定した過去版が手元にない")
+    current = {name: sys.modules[name] for name in FROZEN_MODULES}
+    frozen = load_frozen_cloud_job(DEPLOYMENT_BASELINE)
+    assert callable(frozen._monitor_partial_forced_and_stop)
+    assert all(sys.modules[name] is module for name, module in current.items())
