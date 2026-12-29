@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.energy_plan.battery_response import BatterySocResponse
 from app.energy_plan.empirical_planning import prepare_empirical_planning
 from app.energy_plan.energy_model import (
     NightChargeInputs, compute_night_charge_target, fit_coefficients_from_csv, to_dict,
@@ -82,16 +81,12 @@ def runtime_inputs(tmp_path, monkeypatch):
     return context, consumption, pv, night
 
 
-def test_real_stage_uses_measured_response_neutral_temperature_and_immutable_capacity(runtime_inputs, monkeypatch):
-    import app.operations.battery_calibration_state as state
-
-    monkeypatch.setattr(state, "load_previous_battery_calibration", lambda **kwargs:
-                        pytest.fail("explicit injected history must not read cloud"))
+def test_real_stage_uses_measured_response_neutral_temperature_and_immutable_capacity(runtime_inputs):
     original, consumption, pv, night = runtime_inputs
     capability = deepcopy(pv.hourly_pv_max_kwh)
     trace = deepcopy(pv.ideal_max_provenance)
     context, selected, prepared = prepare_empirical_planning(
-        original, consumption, pv, night, as_of=AS_OF, load_previous=False,
+        original, consumption, pv, night, as_of=AS_OF,
     )
     assert context.battery_response.charge_soc_per_kwh == pytest.approx(8.)
     assert context.battery_response.discharge_soc_per_kwh == pytest.approx(12.)
@@ -106,34 +101,6 @@ def test_real_stage_uses_measured_response_neutral_temperature_and_immutable_cap
         max(0., prepared.result.target_soc_7_percent - original.latest_soc_percent) / 8.)
 
 
-@pytest.mark.parametrize("load_previous", [False, True])
-def test_real_stage_retains_previous_response_without_new_training(runtime_inputs, monkeypatch, load_previous):
-    import app.operations.battery_calibration_state as state
-
-    context, consumption, pv, night = runtime_inputs
-    response = BatterySocResponse(9., 13.)
-    prior = {"battery_calibration": {"as_of": "2026-11-02T02:30:00+09:00", "adopted": True,
-                                     "response": response.to_payload()}}
-    context = replace(context, previous_calibration_state=prior)
-    calls = []
-
-    def reader(**kwargs):
-        calls.append(kwargs)
-        return prior
-
-    monkeypatch.setattr(state, "load_previous_battery_calibration", reader)
-    selected, _, prepared = prepare_empirical_planning(context, consumption, pv, night,
-                                                      as_of=AS_OF, load_previous=load_previous)
-    assert selected.battery_response == response
-    assert selected.battery_calibration["reason"] == "insufficient_prior_dates"
-    assert selected.previous_calibration_state == prior
-    assert len(calls) == int(load_previous)
-    if calls:
-        assert calls[0] == {"target_date": "2026-11-03", "as_of": AS_OF}
-    assert prepared.result.required_night_charge_kwh == pytest.approx(
-        max(0., prepared.result.target_soc_7_percent - context.latest_soc_percent) / 9.)
-
-
 def test_real_stage_response_survives_plan_document_and_hourly_snapshot(runtime_inputs, monkeypatch):
     import app.energy_plan.result_builder as builder
 
@@ -145,7 +112,7 @@ def test_real_stage_response_survives_plan_document_and_hourly_snapshot(runtime_
     monkeypatch.setattr(builder, "datetime", Frozen)
     context, consumption, pv, night = runtime_inputs
     context, pv, night = prepare_empirical_planning(context, consumption, pv, night,
-                                                   as_of=AS_OF, load_previous=False)
+                                                   as_of=AS_OF)
     result = {**night.result_payload, "hourly_pv_forecast_kwh": {str(h): v for h, v in pv.hourly_pv_kwh.items()}}
     optimization = {"hourly_pv_forecast_kwh": {str(h): v for h, v in pv.hourly_pv_kwh.items()},
                     "hourly_load_forecast_kwh": {str(h): v for h, v in pv.hourly_load_kwh.items()}}
@@ -192,7 +159,7 @@ def test_csv_night_buy_calibration_is_recorded_in_generated_plan(runtime_inputs,
     context, consumption, pv, night = runtime_inputs
     context = replace(context, billing_rows=_read_rows([path]) + [context.billing_rows[-1]])
     context, pv, night = prepare_empirical_planning(context, consumption, pv, night,
-                                                   as_of=AS_OF, load_previous=False)
+                                                   as_of=AS_OF)
     result = {**night.result_payload, "hourly_pv_forecast_kwh": {str(h): v for h, v in pv.hourly_pv_kwh.items()}}
     optimization = {"hourly_pv_forecast_kwh": {str(h): v for h, v in pv.hourly_pv_kwh.items()},
                     "hourly_load_forecast_kwh": {str(h): v for h, v in pv.hourly_load_kwh.items()}}

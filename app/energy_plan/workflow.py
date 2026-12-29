@@ -174,7 +174,6 @@ class EnergyModelContext:
     battery_training_rows: list[dict[str, Any]] | None = None
     battery_response: BatterySocResponse | None = None
     battery_calibration: dict[str, Any] = field(default_factory=dict)
-    previous_calibration_state: dict[str, Any] = field(default_factory=dict)
 
     @property
     def consumption_rows(self) -> list[dict[str, Any]]:
@@ -1060,7 +1059,6 @@ def build_energy_plan(
     context, pv_bundle, night_charge = prepare_empirical_planning(
         context, consumption_bundle, pv_bundle, night_charge,
         as_of=as_of or datetime.now(utc_timezone.utc),
-        load_previous=historical_input is None,
     )
     constraints = _build_soc_constraints(context, pv_bundle, night_charge)
     legacy_decision = _run_legacy_soc_optimization(
