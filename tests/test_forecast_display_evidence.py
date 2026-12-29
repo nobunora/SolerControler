@@ -431,13 +431,13 @@ class Query:
     def document(self, key):
         def get(**kwargs):
             self.client.calls.append(("get", self.name, kwargs))
-            assert 0 < kwargs["timeout"] <= 3 and kwargs["retry"] is None
+            assert 0 < kwargs["timeout"] <= 10 and kwargs["retry"] is None
             return Snapshot(key, self.client.values.get(self.name, {}).get(key))
         return SimpleNamespace(get=get, path=f"{self.name}/{key}")
 
     def stream(self, **kwargs):
         self.client.calls.append(("stream", self.name, kwargs))
-        assert 0 < kwargs["timeout"] <= 3 and kwargs["retry"] is None
+        assert 0 < kwargs["timeout"] <= 10 and kwargs["retry"] is None
         rows = []
         for key, row in self.client.values.get(self.name, {}).items():
             good = True
@@ -468,7 +468,7 @@ class Client:
 
     def get_all(self, references, **kwargs):
         self.calls.append(("get_all", tuple(ref.path for ref in references), kwargs))
-        assert 0 < kwargs["timeout"] <= 3 and kwargs["retry"] is None
+        assert 0 < kwargs["timeout"] <= 10 and kwargs["retry"] is None
         result = []
         for ref in references:
             collection, key = ref.path.split("/", 1)
@@ -527,7 +527,7 @@ class Blob:
         self.calls.append(("download", kwargs))
         assert kwargs["if_generation_match"] == 7
         assert kwargs["raw_download"] is True
-        assert kwargs["retry"] is None and 0 < kwargs["timeout"] <= 4
+        assert kwargs["retry"] is None and 0 < kwargs["timeout"] <= 10
         return self.raw
 
 

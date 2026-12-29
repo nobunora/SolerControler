@@ -479,7 +479,11 @@ def validate_forecast_window_evidence(
     return summary
 
 
-def _timeout(deadline: float, maximum: float = 3.0) -> float:
+# 1回の読取りの上限。PCが混んでいても、1回の遅れだけで全日を未確認にしない。
+_READ_TIMEOUT_SECONDS = 10.0
+
+
+def _timeout(deadline: float, maximum: float = _READ_TIMEOUT_SECONDS) -> float:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("collector:deadline")
@@ -694,14 +698,14 @@ def _read_original_with_retry(read: Callable[[float], _T], *, stage: str, deadli
     """Run one idempotent read, retrying transient failures inside the coordinator budget."""
     for retry, delay in enumerate(_ORIGINAL_READ_BACKOFF_SECONDS, start=1):
         try:
-            return read(_timeout(deadline, 4))
+            return read(_timeout(deadline))
         except (ReadTimeout, RequestsConnectionError) as exc:
             if deadline - time.monotonic() <= delay:
                 raise
             print(f"[forecast-original-read] retry={retry} cause={type(exc).__name__} "
                   f"stage={stage} wait_seconds={delay:g}", flush=True)
             time.sleep(delay)
-    return read(_timeout(deadline, 4))
+    return read(_timeout(deadline))
 
 
 def _reload_original_metadata(blob: Any, *, deadline: float) -> None:
