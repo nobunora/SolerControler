@@ -390,11 +390,11 @@ async function midnightFollowsLoadedDataTests() {
   const input = h.elements.get("dailyReviewDate");
   const next = h.elements.get("dailyReviewNextBtn");
   assert.deepEqual([input.max, next.disabled], ["2026-07-19", true]);
-  assert.match(h.elements.get("pvModelName").textContent, /未確認/);
+  assert.match(h.elements.get("pvModelName").textContent, /NEW100.*【明日の計画を表示中】/);
   h.setNow("2026-07-20T15:00:00Z");
   assert.deepEqual([input.max, next.disabled], ["2026-07-20", false], "yesterday becomes selectable right after midnight");
   assert.equal(input.value, "2026-07-19", "the displayed review itself does not jump");
-  assert.match(h.elements.get("pvModelName").textContent, /NEW100/, "the bottom table follows the plan already loaded for the new day");
+  assert.match(h.elements.get("pvModelName").textContent, /NEW100(?!.*明日の計画)/, "the bottom table follows the plan already loaded for the new day");
   assert.equal(h.requests.length, 0);
 }
 async function calendarBoundaryTests() {

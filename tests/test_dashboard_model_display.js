@@ -172,6 +172,22 @@ async function tests() {
     }
     assert.equal(h.table().some((row) => row[0] === "NEW100係数"), false);
   }
+  // 日中に作り直した翌日の計画は「未確認」にせず、翌日の予測と照合して表示する。
+  const tomorrow = fixture();
+  tomorrow.pv_forecast_diagnostics.pv_model.plan_date = "2026-07-21";
+  tomorrow.pv_forecast_diagnostics.pv_model.forecast_run_id = "run-2";
+  const nextDay = fixture().forecast_hourly.map((row) => ({ ...row, date: "2026-07-21", forecast_run_id: "run-2" }));
+  await h.replace(tomorrow);
+  assert.match(h.elements.get("pvModelName").textContent, /未確認（対象日の24区間が揃っていません）/);
+  await h.replace({ ...tomorrow, forecast_hourly: tomorrow.forecast_hourly.concat(nextDay) });
+  assert.match(h.elements.get("pvModelName").textContent, /NEW100.*【明日の計画を表示中】/);
+  assert.match(h.elements.get("pvModelProvenance").textContent, /対象計画日: 2026-07-21/);
+  for (const stale of ["2026-07-19", "2026-07-22"]) {
+    const other = fixture();
+    other.pv_forecast_diagnostics.pv_model.plan_date = stale;
+    await h.replace(other);
+    assert.match(h.elements.get("pvModelName").textContent, /未確認（対象計画日が一致しません）$/);
+  }
   const missing = fixture();
   missing.forecast_hourly[7].forecast_run_id = null;
   await h.replace(missing);
