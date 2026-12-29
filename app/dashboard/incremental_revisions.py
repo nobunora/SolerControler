@@ -79,6 +79,8 @@ class IncrementalRevisionClient:
         self.generation = 0
         self.identity = ""
         self.checkpoint_attempted = False
+        # 修復ツールの依頼で全件を照合したか。取込みが画面用データを作り直してよいかの判断に使う。
+        self.full_check_honored = False
         self.billed_reads_total = 0
         self.counted_at = (0, 0)
 
@@ -195,12 +197,15 @@ class IncrementalRevisionClient:
         reason = "verification_expired"
         error_type = None
         if age_seconds(state.verified_at) < FULL_VERIFICATION_SECONDS:
-            if age_seconds(state.read_time) < RESUME_SECONDS:
+            if window.full_check_requested(state):
+                reason, self.full_check_honored = "full verification was requested", True
+            elif age_seconds(state.read_time) < RESUME_SECONDS:
                 return state, "delta"
-            try:
-                return window.start(state), "recent_window"
-            except Exception as error:
-                reason, error_type = str(error)[:300] if isinstance(error, RevisionResetRequired) else "window_failed", type(error).__name__
+            else:
+                try:
+                    return window.start(state), "recent_window"
+                except Exception as error:
+                    reason, error_type = str(error)[:300] if isinstance(error, RevisionResetRequired) else "window_failed", type(error).__name__
         print(json.dumps({"event": "dashboard_revision_full_verification", "reason": reason, "error_type": error_type,
                           "full_verified_at": state.verified_at}), flush=True)
         return None, "bootstrap"

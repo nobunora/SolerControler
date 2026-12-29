@@ -201,17 +201,35 @@ def silent_rewrite(server):
     server.put("cost_daily", OLD_DAY, {"date": OLD_DAY, "savings_yen": 999, "updated_at": "2026-01-01T00:00:00Z"})
 
 
-def test_repair_request_forces_one_full_verification(world, capsys):
+@pytest.mark.parametrize("minutes", [5, 45])
+def test_repair_request_forces_one_full_verification(world, capsys, minutes):
+    # 前回の照合から25分以内の再開でも、依頼を見落とさない。
     server, _ = world
     with rewriting_old_sources(server, "test_repair"):
         silent_rewrite(server)
-    server.advance(minutes=45)
+    server.advance(minutes=minutes)
     client, event, events = import_and_compare(server, capsys)
-    assert event["mode"] == "bootstrap"
+    assert event["mode"] == "bootstrap" and client.full_check_honored
     assert [row["reason"] for row in events if row["event"] == "dashboard_revision_full_verification"] == ["full verification was requested"]
     client.save_checkpoint()
-    server.advance(minutes=45)
-    assert import_and_compare(server, capsys)[1]["mode"] == "recent_window"
+    server.advance(minutes=minutes)
+    again, event, _ = import_and_compare(server, capsys)
+    assert event["mode"] == ("delta" if minutes == 5 else "recent_window") and not again.full_check_honored
+
+
+def test_unreadable_repair_request_keeps_the_usual_verification(world, monkeypatch, capsys):
+    from app.dashboard import revision_window
+
+    server, _ = world
+    server.advance(minutes=5)
+
+    def unavailable(*_):
+        raise TimeoutError
+
+    monkeypatch.setattr(revision_window, "full_check_requested_after", unavailable)
+    _, event, events = import_and_compare(server, capsys)
+    assert event["mode"] == "delta"
+    assert any(row["event"] == "dashboard_revision_full_check_unavailable" for row in events)
 
 
 def test_silent_old_rewrite_is_found_by_the_periodic_full_verification(world, capsys):

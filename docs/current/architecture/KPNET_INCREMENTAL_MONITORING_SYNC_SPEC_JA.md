@@ -430,7 +430,7 @@ JSTの現在日まで、またはDBに存在する最新監視日までのうち
 - bootstrap snapshot を更新する。
 - history snapshot は更新しない。
 
-現行の「23時のみhistory full rebuild」という契約を変更しない。
+「23時のみhistory full rebuild」の契約は2026-12-29に廃止した。分離構成の23時のJobは履歴を作らず、履歴は実績取込みが更新する。
 
 ## 15. 既存データの重複監査・整理
 

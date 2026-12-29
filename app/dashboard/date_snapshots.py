@@ -25,6 +25,7 @@ from app.dashboard.snapshots import (
     BOOTSTRAP_KIND, HISTORY_KIND, _DAILY_SERIES, _battery_health, _parse_gs_uri,
     _payload_from_slice, _read_dashboard_source_epoch, _upload_artifact,
     _validate_publication_payload, _verified_slice_source, artifact_from_payload, snapshot_gcs_uri, write_dashboard_history_snapshot,
+    write_dashboard_snapshots,
 )
 from app.separated_runtime.plan import PublishedPlan
 
@@ -72,7 +73,8 @@ def _assert_refresh_plans(client: Any, target_date: str, captured: dict[str, Any
         raise ValueError("target-day plan changed during import; no mixed plan publication")
 
 
-def capture_date_refresh(client: Any, target_date: str, *, history_rebuilt: bool = False) -> dict[str, Any]:
+def capture_date_refresh(client: Any, target_date: str, *, history_rebuilt: bool = False,
+                         bootstrap_rebuilt: bool = False) -> dict[str, Any]:
     remote = storage.Client()
     payloads = {}
     epochs = {}
@@ -108,7 +110,17 @@ def capture_date_refresh(client: Any, target_date: str, *, history_rebuilt: bool
     if ((observed != baseline or old != current) and isinstance(client, IncrementalRevisionClient)
             and client.require_full_verification("published_baseline_differs")):
         # 公開側だけが古い日付の書換えを先に見た場合がある。全件照合の結果で判断し直す。
-        return capture_date_refresh(client, target_date, history_rebuilt=history_rebuilt)
+        return capture_date_refresh(client, target_date, history_rebuilt=history_rebuilt, bootstrap_rebuilt=bootstrap_rebuilt)
+    if observed != baseline and isinstance(client, IncrementalRevisionClient) and client.full_check_honored and not bootstrap_rebuilt:
+        # 修復ツールの依頼を取込みが先に受けた場合。止めると次の計画の公開まで失敗が続くため、
+        # 採用中の計画のまま初期表示を1回だけ作り直す。依頼のない食い違いは従来どおり止める。
+        print(json.dumps({"event": "dashboard_bootstrap_rebuild_required", "stage": "actual_import_baseline",
+                          "reason_code": "repair_requested",
+                          "changed_sources": sorted(key for key in observed.keys() | baseline.keys() if observed.get(key) != baseline.get(key))}),
+              flush=True)
+        write_dashboard_snapshots(_DB_PATH, published_plan=_assert_current_plan(client, identity),
+                                  storage_client=remote, source_client=client)
+        return capture_date_refresh(client, target_date, history_rebuilt=history_rebuilt, bootstrap_rebuilt=True)
     if observed != baseline:
         raise ValueError("existing bootstrap is stale; reconcile dates explicitly before import")
     if old != current:
@@ -125,7 +137,7 @@ def capture_date_refresh(client: Any, target_date: str, *, history_rebuilt: bool
             source_client=client, deadline=time.monotonic() + _HISTORY_REBUILD_SECONDS)
         print(json.dumps({"event": "dashboard_history_rebuilt", "stage": "actual_import_baseline",
                           "status": result["status"], "gzip_bytes": result["gzip_bytes"]}), flush=True)
-        return capture_date_refresh(client, target_date, history_rebuilt=True)
+        return capture_date_refresh(client, target_date, history_rebuilt=True, bootstrap_rebuilt=bootstrap_rebuilt)
     # Recent history may legitimately lag the bootstrap (the client keeps the
     # bootstrap copy). Retained older source revisions above must still match.
     # Never rebuild those unselected recent rows as a side effect of this import.
