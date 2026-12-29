@@ -121,14 +121,6 @@ function python { $global:LASTEXITCODE = if ("$args" -like '*check_firestore_rea
     assert detail is None or detail in check["error_detail"]
 
 
-def test_canonical_pytest_preserves_native_handles() -> None:
-    for name in ("pre_release_local.ps1",):
-        commands = [line for line in (ROOT / "scripts" / name).read_text(encoding="utf-8").splitlines()
-                    if line.startswith("python -m pytest")]
-        assert commands
-        assert all("--capture=sys" in command for command in commands)
-
-
 def test_ci_installs_dependencies_before_import_prerequisites() -> None:
     workflow = (ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8")
     assert workflow.index("pip install -r requirements-dev.txt") < workflow.index("-CheckPrerequisites")

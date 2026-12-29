@@ -82,33 +82,22 @@ if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[0-9a-f]{64}$') {
 }
 $immutableImage = "$($imageTag -replace ':git-[0-9a-f]{40}$','')@$digest"
 
-function Get-ControlJobImage {
+# 1つのJobの設定は1回の問い合わせで読む。gcloudの起動は1回数秒、混んだ端末では1分近くかかる。
+function Get-ControlJobContainer {
     param([string]$JobName)
-    $formats = @(
-        'value(spec.template.spec.template.spec.containers[0].image)',
-        'value(template.template.containers[0].image)'
-    )
-    foreach ($format in $formats) {
-        $value = ((& $gcloud run jobs describe $JobName --region $region --project $projectId --format $format) -join '').Trim()
-        if ($LASTEXITCODE -eq 0 -and $value) {
-            return $value
-        }
-    }
-    throw "Could not resolve current image for production control Job: $JobName"
+    $json = (& $gcloud run jobs describe $JobName --region $region --project $projectId --format json) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "Production control Job could not be read: $JobName" }
+    $container = ($json | ConvertFrom-Json -AsHashtable).spec.template.spec.template.spec.containers[0]
+    if (-not $container.image) { throw "Could not resolve current image for production control Job: $JobName" }
+    return $container
 }
 
 $jobs = @($Job23Name, $Job03Name, $Job07Name)
 $previousImages = @{}
 $previousEntrypoints = @{}
 foreach ($jobName in $jobs) {
-    & $gcloud run jobs describe $jobName --region $region --project $projectId | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Production control Job does not already exist: $jobName"
-    }
-    $previousImages[$jobName] = Get-ControlJobImage -JobName $jobName
-    $jobJson = ((& $gcloud run jobs describe $jobName --region $region --project $projectId --format json) -join "`n") | ConvertFrom-Json -AsHashtable
-    if ($LASTEXITCODE -ne 0) { throw 'Could not preserve the previous control entrypoint.' }
-    $previousEntrypoints[$jobName] = $jobJson.spec.template.spec.template.spec.containers[0]
+    $previousEntrypoints[$jobName] = Get-ControlJobContainer -JobName $jobName
+    $previousImages[$jobName] = [string]$previousEntrypoints[$jobName].image
 }
 
 # Prove the exact candidate image on the dedicated live-probe Job BEFORE any
@@ -163,13 +152,11 @@ try {
         $updatedJobs += $jobName
     }
     foreach ($jobName in $jobs) {
-        $observedImage = Get-ControlJobImage -JobName $jobName
-        if ($observedImage -ne $immutableImage) {
-            throw "Production control Job image verification failed for ${jobName}: observed=$observedImage expected=$immutableImage"
+        $container = Get-ControlJobContainer -JobName $jobName
+        if ($container.image -ne $immutableImage) {
+            throw "Production control Job image verification failed for ${jobName}: observed=$($container.image) expected=$immutableImage"
         }
-        $observedJob = ((& $gcloud run jobs describe $jobName --region $region --project $projectId --format json) -join "`n") | ConvertFrom-Json -AsHashtable
-        $container = $observedJob.spec.template.spec.template.spec.containers[0]
-        if ($LASTEXITCODE -ne 0 -or ($container.command -join ',') -ne 'python' -or
+        if (($container.command -join ',') -ne 'python' -or
             ($container.args -join ',') -ne 'control_job_main.py') { throw 'Control role entrypoint verification failed.' }
     }
 } catch {

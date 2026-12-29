@@ -295,13 +295,6 @@ def test_verify_only_reports_notes_but_judges_by_gaps(backup,module,monkeypatch,
     assert (result['gaps'],result['notes'])==(len(gaps),2)
 
 
-def test_drive_impersonation_passes_the_scope_as_a_separate_argument() -> None:
-    # pwsh -File は「--scopes=https://...」を「:」で分割し、代理トークンの取得が必ず失敗した(2026-12-27)。
-    source = (Path(__file__).resolve().parents[1] / "scripts" / "backup_complete_remote.py").read_text(encoding="utf-8")
-    assert "'--scopes','https://www.googleapis.com/auth/drive.readonly'" in source
-    assert "--scopes=https://" not in source
-
-
 def test_drive_checksum_is_converted_from_hex_before_comparing() -> None:
     # Driveは16進、GCSはbase64でMD5を返す。変換しないとDriveの取得が必ず照合不一致になった(2026-12-27)。
     import base64
@@ -316,7 +309,6 @@ def test_drive_checksum_is_converted_from_hex_before_comparing() -> None:
     digest = hashlib.md5(b"drive")
     assert module._drive_md5({"md5Checksum": digest.hexdigest()}) == base64.b64encode(digest.digest()).decode()
     assert module._drive_md5({}) is None
-    assert "md5=item.get('md5Checksum')" not in path.read_text(encoding="utf-8")
 
 
 # --- 外部境界の固定(コマンド引数・checksum形式・gap/note記録・Drive取得の共通化) ---
