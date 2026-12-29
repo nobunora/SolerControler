@@ -355,7 +355,7 @@ python dashboard_server.py
 - 2つのスナップショットはDB/予報更新後にgzip済みでGCSへ保存し、HTTPでは `Content-Encoding: gzip` とETagを付与
 - 再表示時は `If-None-Match` / `304 Not Modified` により未変更データの本文転送を省略
 - スナップショット保存先は既定で `NIGHT_PLAN_ARCHIVE_GCS_PREFIX/dashboard_snapshots/`。未生成時は従来のDB読込APIへフォールバック
-- 履歴は23時スロットで1日1回全再構築し、03/07・予報更新ではbootstrapだけ更新する。後からhistoryを読み込んでも最新bootstrapと重なる日付は上書きしない。31日より古い履歴を訂正・バックフィルした直後は `DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD=true` で即時全再構築できる
+- 予報更新ではbootstrapだけ更新し、履歴は実績取込みが対象日を差し替える。30日より前の元データの変更に気付いたときだけ、取込みが全期間を1回作り直す。後からhistoryを読み込んでも最新bootstrapと重なる日付は上書きしない。古い履歴を訂正・バックフィルするツールは `rewriting_old_sources` で囲み、次の公開か取込みに全件の読み直しを依頼する
 - ローカルJS/CSSは内容ハッシュ付きURL・事前gzip・ETag・immutable cacheで配信する
 
 認証URL（毎回の入力を省略）:

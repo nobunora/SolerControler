@@ -11,6 +11,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import partial
+import json
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -59,12 +60,20 @@ class RecentRevisionWindow:
         self.billed_reads = 0
         self.counted_at: tuple[int, int] = (0, 0)
 
+    def full_check_requested(self, state: RevisionState) -> bool:
+        """修復ツールの依頼が前回の全件照合より新しければTrue。確かめられないときは普段の照合を続ける。"""
+        self.billed_reads += 2  # 読取時刻を決める1件と、依頼の1件。
+        try:
+            return full_check_requested_after(self.client, RevisionReader(self.client, self.timeout), state.verified_at)
+        except Exception as error:
+            print(json.dumps({"event": "dashboard_revision_full_check_unavailable", "severity": "WARNING",
+                              "error_type": type(error).__name__}), flush=True)
+            return False
+
     def start(self, state: RevisionState) -> RevisionState:
         """前回の照合結果を1つの時点へ進める。証明できなければRevisionResetRequiredを出す。"""
         reader = RevisionReader(self.client, self.timeout)
-        self.billed_reads += 2  # 読取時刻を決める1件と、全件照合の依頼の1件。
-        if full_check_requested_after(self.client, reader, state.verified_at):
-            raise RevisionResetRequired("full verification was requested")
+        self.billed_reads += 1  # 読取時刻を決める1件。
         first_day = (reader.read_time.astimezone(ZoneInfo("Asia/Tokyo")).date() - timedelta(days=RECENT_DAYS - 1)).isoformat()
         stamp_floor = (parse_timestamp(state.read_time).astimezone(timezone.utc) - STAMP_OVERLAP).strftime("%Y-%m-%dT%H:%M:%S")
         read_window = (reader.read_time - parse_timestamp(state.window_verified_at)).total_seconds() >= WINDOW_REREAD_SECONDS

@@ -109,18 +109,12 @@ def _refresh_dashboard_snapshots(cfg: sqlite_ops.PipelineConfig) -> None:
     if not dashboard_snapshot_prefix():
         print("[db_pipeline] dashboard snapshot: skipped (no GCS prefix)")
         return
-    result = write_dashboard_snapshots(
-        cfg.db_path,
-        update_history=cfg.slot == "23",
-        full_history_rebuild=cfg.slot == "23",
-    )
+    result = write_dashboard_snapshots(cfg.db_path)
     for kind, info in result.items():
-        rebuild_mode = info.get("rebuild_mode")
-        mode_suffix = f" rebuild_mode={rebuild_mode}" if rebuild_mode else ""
         print(
             "[db_pipeline] dashboard snapshot "
             f"kind={kind} raw_bytes={info['raw_bytes']} gzip_bytes={info['gzip_bytes']} "
-            f"location={info['location']}{mode_suffix}"
+            f"location={info['location']}"
         )
 
 

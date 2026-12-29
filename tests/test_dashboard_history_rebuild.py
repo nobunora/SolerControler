@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.dashboard import date_snapshots, snapshots
+from app.dashboard.incremental_revisions import IncrementalRevisionClient
 from test_dashboard_publication_generation import PublicationBlob, RevisionClient, RevisionDocument, adopted_payload
 
 STAMP = datetime(2026, 10, 11, 3, tzinfo=timezone.utc)
@@ -38,8 +39,8 @@ def published(monkeypatch):
     monkeypatch.setattr(date_snapshots.storage, "Client", lambda: storage)
     builds = []
 
-    def build(_db_path, *, existing_history):
-        builds.append(existing_history)
+    def build(db_path):
+        builds.append(db_path)
         weather = {row.id: row.value["weather"] for row in client.rows["sunshine_daily"]}
         return {"bootstrap": copy.deepcopy(bootstrap), "history": {"meta": {"snapshot_kind": "history"}, "pv_daily": [
             {"date": day, "weather": weather[day]} for day in sorted(weather)]}}
@@ -47,7 +48,7 @@ def published(monkeypatch):
     monkeypatch.setattr(snapshots, "build_dashboard_snapshot_payloads", build)
     identity = {"target_date": plan.target_date, "generated_at": json.loads(plan.raw_json)["generated_at"],
                 "control_version_id": plan.version_id, "raw_plan_sha256": plan.sha256}
-    for kind, payload in build(None, existing_history=None).items():
+    for kind, payload in build(None).items():
         snapshots._upload_artifact(
             snapshots.artifact_from_payload(kind, payload), storage_client=storage, publication_identity=identity,
             source_epoch=snapshots._read_dashboard_source_epoch(client, history_scope=kind == "history"),
@@ -70,7 +71,7 @@ def test_old_weather_backfill_rebuilds_history_once_and_continues(published, cap
     assert captured["payloads"]["history"]["pv_daily"] == [
         {"date": "2026-08-01", "weather": "晴れ"}, {"date": "2026-08-02", "weather": "くもり"},
         {"date": "2026-10-10", "weather": "晴れ"}]
-    assert builds == [None] and len(blobs["history"].uploads) == 2
+    assert len(builds) == 1 and len(blobs["history"].uploads) == 2
     assert len(blobs["bootstrap"].uploads) == 1, "初期表示のデータは作り直さない"
     epoch = json.loads(gzip.decompress(base64.b64decode(blobs["history"].metadata["source_epoch"])))
     assert epoch["retained/sunshine_daily"].split("|")[1] == "2"
@@ -80,7 +81,7 @@ def test_old_weather_backfill_rebuilds_history_once_and_continues(published, cap
 
     # 次の取り込みでは差がないので、作り直しは起きない。
     date_snapshots.capture_date_refresh(client, "2026-10-11")
-    assert builds == [None] and len(blobs["history"].uploads) == 2
+    assert len(builds) == 1 and len(blobs["history"].uploads) == 2
 
 
 def test_unchanged_history_is_never_rebuilt(published):
@@ -104,3 +105,44 @@ def test_recent_unpublished_change_still_stops_before_any_rebuild(published):
     with pytest.raises(ValueError, match="bootstrap is stale"):
         date_snapshots.capture_date_refresh(client, "2026-10-11")
     assert builds == [] and len(blobs["history"].uploads) == 1
+
+
+class _RequestedCheck(IncrementalRevisionClient):
+    """修復ツールの依頼で全件を照合し終えた取込みの状態。"""
+
+    def __init__(self, native):
+        super().__init__(native)
+        self.full_check_honored = True
+
+    def read_epoch(self, **scope):
+        return snapshots._read_dashboard_source_epoch(self.native, **scope)
+
+    def verified_reads(self, purpose, *, seconds=60.0):
+        return self.native
+
+
+@pytest.mark.parametrize("still_changing", [False, True])
+def test_requested_repair_rebuilds_both_views_once_instead_of_failing(published, monkeypatch, capsys, still_changing):
+    client, blobs, builds = published
+    _backfill_old_weather(client)
+    client.rows["sunshine_daily"][1].update_time += timedelta(seconds=1)
+    _, bootstrap = adopted_payload()
+    monkeypatch.setattr(snapshots, "load_dashboard_slice", lambda *_, **__: object())
+    monkeypatch.setattr(snapshots, "build_bootstrap_payload", lambda _: copy.deepcopy(bootstrap))
+    if still_changing:
+        original = date_snapshots.write_dashboard_snapshots
+
+        def publish_then_change(*args, **kwargs):
+            original(*args, **kwargs)
+            client.rows["sunshine_daily"][1].update_time += timedelta(seconds=1)
+
+        monkeypatch.setattr(date_snapshots, "write_dashboard_snapshots", publish_then_change)
+        with pytest.raises(ValueError, match="bootstrap is stale"):
+            date_snapshots.capture_date_refresh(_RequestedCheck(client), "2026-10-11")
+        assert len(blobs["bootstrap"].uploads) == 2 and builds == []
+        return
+    captured = date_snapshots.capture_date_refresh(_RequestedCheck(client), "2026-10-11")
+    assert len(blobs["bootstrap"].uploads) == 2 and len(blobs["history"].uploads) == 2 and len(builds) == 1
+    assert [row["date"] for row in captured["payloads"]["history"]["pv_daily"]] == ["2026-08-01", "2026-08-02", "2026-10-10"]
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["changed_sources"] for event in events if event["event"] == "dashboard_bootstrap_rebuild_required"] == [["bounds_sunshine_daily", "sunshine_daily"]]

@@ -1,6 +1,7 @@
 // カード11: 計画の決め方と使用中の値。発電予測モデルの説明文と、計画に使った値の表。
 (function (Dashboard) {
   const { displayFinite } = Dashboard.format;
+  const { isoDateAdd } = Dashboard.dates;
   const { isIdealMaxModel, bindPvModelToForecast, pvModelTexts } = Dashboard.pvModel;
 
   // 最下部の表に出す保存係数。計画が実際に使うものだけを並べる。
@@ -192,8 +193,13 @@
 
     compute(store, { today }) {
       const summary = store.pvForecastDiagnostics.pv_model || null;
-      const binding = bindPvModelToForecast(summary, store.hourly.get(today) || [], today);
-      return { texts: pvModelTexts(summary, binding), rows: variableRows(store, summary, binding) };
+      // 06:45より後に作る計画は翌日分。明日の計画なら、明日の予測と照合してその内容を表示する。
+      const tomorrow = isoDateAdd(today, 1);
+      const planDate = summary && summary.plan_date === tomorrow ? tomorrow : today;
+      const binding = bindPvModelToForecast(summary, store.hourly.get(planDate) || [], planDate);
+      const texts = pvModelTexts(summary, binding);
+      if (planDate === tomorrow) texts.name += "【明日の計画を表示中】";
+      return { texts, rows: variableRows(store, summary, binding) };
     },
 
     draw({ texts, rows }, parts) {

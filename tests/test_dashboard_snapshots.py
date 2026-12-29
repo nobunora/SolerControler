@@ -14,7 +14,6 @@ from app.dashboard.snapshots import (
     artifact_from_payload,
     build_bootstrap_payload,
     clear_snapshot_cache,
-    _full_history_rebuild_requested,
     load_precomputed_snapshot,
 )
 
@@ -110,32 +109,13 @@ def test_local_precomputed_snapshot_roundtrip(monkeypatch, tmp_path) -> None:
     assert loaded.gzip_bytes == artifact.gzip_bytes
 
 
-def test_full_history_rebuild_flag_is_explicit(monkeypatch) -> None:
-    monkeypatch.delenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", raising=False)
-    assert _full_history_rebuild_requested() is False
-
-    monkeypatch.setenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", "true")
-    assert _full_history_rebuild_requested() is True
-
-    monkeypatch.setenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", "0")
-    assert _full_history_rebuild_requested() is False
-
-
-def test_slot_23_is_the_only_automatic_full_history_rebuild_path() -> None:
-    source = (Path(__file__).parents[1] / "app" / "operations" / "workflow.py").read_text(encoding="utf-8")
-
-    assert 'update_history=cfg.slot == "23"' in source
-    assert 'full_history_rebuild=cfg.slot == "23"' in source
-
-
-def test_first_run_outside_slot_23_builds_bootstrap_only(
+def test_publication_never_builds_the_full_history(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("DATA_BACKEND", "sqlite")
     monkeypatch.delenv("DASHBOARD_SNAPSHOT_GCS_PREFIX", raising=False)
     monkeypatch.delenv("NIGHT_PLAN_ARCHIVE_GCS_PREFIX", raising=False)
-    monkeypatch.delenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", raising=False)
     monkeypatch.setenv("DASHBOARD_SNAPSHOT_LOCAL_DIR", str(tmp_path))
     clear_snapshot_cache()
 
@@ -147,7 +127,7 @@ def test_first_run_outside_slot_23_builds_bootstrap_only(
     monkeypatch.setattr("app.dashboard.firestore_repository._open_dashboard_firestore_client", _unexpected_firestore_client)
 
     def _unexpected_full_history(*_args, **_kwargs):
-        raise AssertionError("non-23 first run attempted a full history rebuild")
+        raise AssertionError("a publication attempted a full history rebuild")
 
     monkeypatch.setattr(
         dashboard_snapshots,
@@ -155,10 +135,7 @@ def test_first_run_outside_slot_23_builds_bootstrap_only(
         _unexpected_full_history,
     )
 
-    result = dashboard_snapshots.write_dashboard_snapshots(
-        tmp_path / "unused.db",
-        full_history_rebuild=False,
-    )
+    result = dashboard_snapshots.write_dashboard_snapshots(tmp_path / "unused.db")
 
     assert set(result) == {BOOTSTRAP_KIND}
     assert (tmp_path / "bootstrap.json.gz").exists()

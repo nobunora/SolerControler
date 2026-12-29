@@ -56,7 +56,7 @@ def prepare(client: Any, remote: Any, path: Path) -> dict[str, Any]:
         raise ValueError("repair original mismatch")
     clear_dashboard_cache()
     epoch = snapshots._read_dashboard_source_epoch(client, history_scope=True)
-    payloads = snapshots.build_dashboard_snapshot_payloads(Path("artifacts/solar_monitor.db"), existing_history=None)
+    payloads = snapshots.build_dashboard_snapshot_payloads(Path("artifacts/solar_monitor.db"))
     snapshots._validate_publication_payload(payloads[snapshots.BOOTSTRAP_KIND], plan)
     # Each artifact retains its native query scope. A full-history epoch cannot
     # replace the recent bootstrap epoch without appearing to rewrite revisions.

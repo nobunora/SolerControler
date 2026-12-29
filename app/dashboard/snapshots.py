@@ -174,15 +174,6 @@ def _empty_history_series() -> dict[str, dict[str, dict[str, Any]]]:
     return {name: {} for name in _DAILY_SERIES}
 
 
-def _series_from_existing_history(payload: dict[str, Any] | None) -> dict[str, dict[str, dict[str, Any]]]:
-    series = _empty_history_series()
-    if not payload:
-        return series
-    for name in _DAILY_SERIES:
-        _merge_rows(series[name], list(payload.get(name) or []))
-    return series
-
-
 def _history_payload(
     *,
     series: dict[str, dict[str, dict[str, Any]]],
@@ -268,27 +259,6 @@ def _read_existing_history_payload(*, storage_client: Any | None = None) -> dict
     return parsed
 
 
-def _read_history_publication(*, storage_client: Any) -> tuple[dict[str, Any] | None, dict[str, str]]:
-    """Read producer history bytes and revision metadata from one generation."""
-    bucket, name = _parse_gs_uri(snapshot_gcs_uri(HISTORY_KIND))
-    blob = storage_client.bucket(bucket).blob(name)
-    try:
-        blob.reload(timeout=4, retry=None)
-        raw = blob.download_as_bytes(if_generation_match=int(blob.generation), timeout=4, retry=None)
-    except NotFound:
-        return None, {}
-    parsed = json.loads(gzip.decompress(raw))
-    if (not isinstance(parsed, dict) or not isinstance(parsed.get("meta"), dict)
-            or parsed["meta"].get("snapshot_kind") != HISTORY_KIND
-            or parsed["meta"].get("snapshot_schema_version") != SNAPSHOT_SCHEMA_VERSION):
-        raise ValueError("dashboard history publication schema mismatch")
-    encoded = (blob.metadata or {}).get("source_epoch")
-    epoch = json.loads(gzip.decompress(base64.b64decode(encoded))) if encoded else {}
-    if not isinstance(epoch, dict):
-        raise ValueError("dashboard history publication revisions are invalid")
-    return parsed, epoch
-
-
 def _published_history_for_health(storage_client: Any | None) -> dict[str, Any] | None:
     """蓄電池の累計に使う公開済みの履歴。読めなくても公開は続け、画面では「未確認」になる。"""
     try:
@@ -299,11 +269,8 @@ def _published_history_for_health(storage_client: Any | None) -> dict[str, Any] 
         return None
 
 
-def build_dashboard_snapshot_payloads(
-    db_path: Path,
-    *,
-    existing_history: dict[str, Any] | None = None,
-) -> dict[str, dict[str, Any]]:
+def build_dashboard_snapshot_payloads(db_path: Path) -> dict[str, dict[str, Any]]:
+    """初期表示と全履歴を、保存先から作り直す。"""
     bootstrap_slice = load_dashboard_slice(
         db_path,
         end_date=None,
@@ -312,13 +279,13 @@ def build_dashboard_snapshot_payloads(
     )
     bootstrap = build_bootstrap_payload(bootstrap_slice)
     bootstrap_meta = bootstrap.get("meta") or {}
-    series = _series_from_existing_history(existing_history)
+    series = _empty_history_series()
     for name in _DAILY_SERIES:
         _merge_rows(series[name], list(bootstrap.get(name) or []))
 
     global_oldest = str(bootstrap_meta.get("global_oldest_date") or "")
-    existing_oldest, _ = _history_bounds(series)
-    cursor_oldest = existing_oldest or str(bootstrap_meta.get("oldest_loaded_date") or "")
+    bootstrap_oldest, _ = _history_bounds(series)
+    cursor_oldest = bootstrap_oldest or str(bootstrap_meta.get("oldest_loaded_date") or "")
     has_more = bool(global_oldest and cursor_oldest and cursor_oldest > global_oldest)
 
     while has_more:
@@ -433,8 +400,6 @@ def _write_dashboard_snapshots_once(
     db_path: Path,
     *,
     storage_client: Any | None = None,
-    update_history: bool = False,
-    full_history_rebuild: bool = False,
     published_plan: PublishedPlan | None = None,
     source_epoch: dict[str, str] | None = None,
     source_client: Any | None = None,
@@ -466,126 +431,66 @@ def _write_dashboard_snapshots_once(
 
         storage_client = Client()
 
-    full_history_rebuild = bool(
-        full_history_rebuild
-        or _full_history_rebuild_requested()
-    )
-    history_requested = bool(update_history or full_history_rebuild)
-    previous_history_epoch: dict[str, str] = {}
-    if history_requested and published_plan is not None and prefix:
-        existing_history_candidate, previous_history_epoch = _read_history_publication(storage_client=storage_client)
-    else:
-        existing_history_candidate = _read_existing_history_payload(storage_client=storage_client) if history_requested else None
-    history_scope = bool(history_requested and (existing_history_candidate is not None or full_history_rebuild))
-    history_compare_before = previous_history_epoch.get("history_retained_before")
     if published_plan is not None:
         if os.getenv("DATA_BACKEND", "sqlite").lower() != "firestore":
             raise ValueError("dashboard publication source revisions require Firestore")
         if source_client is None:
             from app.dashboard.firestore_repository import _open_dashboard_firestore_client
             source_client = _open_dashboard_firestore_client()
-        observed = _read_dashboard_source_epoch(source_client, history_scope=history_scope,
-                                                history_compare_before=history_compare_before)
+        observed = _read_dashboard_source_epoch(source_client, history_scope=False)
         if source_epoch is not None and source_epoch != observed:
             raise ValueError("dashboard supplied source revisions do not match storage")
         source_epoch = observed
-        if history_scope and existing_history_candidate is not None and not full_history_rebuild:
-            previous_retained = {key.removeprefix("retained/"): value for key, value in previous_history_epoch.items() if key.startswith("retained/")}
-            observed_retained = {key.removeprefix("compare_retained/"): value for key, value in observed.items() if key.startswith("compare_retained/")}
-            # Legacy history has no retained-source evidence. Migrate once
-            # through the existing bounded rebuild instead of stamping it.
-            full_history_rebuild = not history_compare_before or previous_retained != observed_retained
-            if full_history_rebuild:
-                print(json.dumps({"event": "dashboard_history_rebuild_required", "stage": "snapshot_producer",
-                                  "reason_code": "retained_source_changed" if history_compare_before else "legacy_history_revision_missing"}), flush=True)
-            else:
-                refresh_end = date.fromisoformat(observed["history_retained_before"]) - timedelta(days=1)
-                refresh_start = date.fromisoformat(str(history_compare_before))
-                if refresh_end >= refresh_start:
-                    gap = load_dashboard_slice(db_path, end_date=refresh_end.isoformat(),
-                                               window_days=(refresh_end - refresh_start).days + 1, include_static=False)
-                    gap_payload = _payload_from_slice(gap)
-                    existing_history_candidate = dict(existing_history_candidate)
-                    for name in _DAILY_SERIES:
-                        rows = {str(row["date"]): row for row in existing_history_candidate.get(name, [])}
-                        _merge_rows(rows, list(gap_payload.get(name) or []))
-                        existing_history_candidate[name] = list(rows.values())
-    if not history_requested or (
-        existing_history_candidate is None and not full_history_rebuild
-    ):
-        bootstrap_slice = load_dashboard_slice(
-            db_path,
-            end_date=None,
-            window_days=31,
-            include_static=True,
-            **_verified_slice_source(source_client),
-        )
-        bootstrap = build_bootstrap_payload(bootstrap_slice)
-        bootstrap["battery_health"] = _battery_health(_published_history_for_health(storage_client), bootstrap)
-        payloads = {BOOTSTRAP_KIND: bootstrap}
-    else:
-        existing_history = None if full_history_rebuild else existing_history_candidate
-        payloads = build_dashboard_snapshot_payloads(db_path, existing_history=existing_history)
-        history_meta = payloads[HISTORY_KIND].get("meta")
-        if isinstance(history_meta, dict):
-            if full_history_rebuild:
-                history_meta["snapshot_full_history_rebuild_date"] = _today_jst_iso()
-            elif isinstance(existing_history_candidate, dict):
-                previous_meta = existing_history_candidate.get("meta")
-                if isinstance(previous_meta, dict):
-                    history_meta["snapshot_full_history_rebuild_date"] = previous_meta.get(
-                        "snapshot_full_history_rebuild_date"
-                    )
-    results: dict[str, dict[str, Any]] = {}
-    if published_plan is not None and _read_dashboard_source_epoch(source_client, history_scope=history_scope,
-                                                                  history_compare_before=history_compare_before) != source_epoch:
+    bootstrap_slice = load_dashboard_slice(
+        db_path,
+        end_date=None,
+        window_days=31,
+        include_static=True,
+        **_verified_slice_source(source_client),
+    )
+    payload = build_bootstrap_payload(bootstrap_slice)
+    payload["battery_health"] = _battery_health(_published_history_for_health(storage_client), payload)
+    if published_plan is not None and _read_dashboard_source_epoch(source_client, history_scope=False) != source_epoch:
         raise ValueError("dashboard source revisions changed during materialization")
 
-    for kind, payload in payloads.items():
-        if published_plan is not None and kind == BOOTSTRAP_KIND:
-            _validate_publication_payload(payload, published_plan)
-            forecast_run_id = next(row["forecast_run_id"] for row in payload["forecast_hourly"] if row["date"] == published_plan.target_date)
-            diagnostics = extract_pv_forecast_diagnostics(original, producer_identity=publication_identity, forecast_run_id=forecast_run_id)
-            payload["pv_forecast_diagnostics"] = diagnostics
-            summary = diagnostics["pv_model"]
-            if summary["status"] in {"invalid", "unsupported"}:
-                print(json.dumps({"event": "dashboard_pv_model_summary_unavailable", "stage": "bootstrap_summary",
-                                  "target_date": summary["plan_date"], "model_id": summary["model_id"], "reason_code": summary["reason_code"]}), flush=True)
-        artifact = artifact_from_payload(kind, payload)
-        if prefix:
-            uri = _upload_artifact(artifact, storage_client=storage_client,
-                                   publication_identity=publication_identity, source_epoch=source_epoch,
-                                   source_client=source_client, history_scope=history_scope)
-            location = uri
-        else:
-            directory = dashboard_snapshot_local_dir()
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / _SNAPSHOT_FILENAMES[kind]
-            with tempfile.NamedTemporaryFile(dir=directory, prefix=f"{kind}-", suffix=".part", delete=False) as temporary:
-                temporary.write(artifact.gzip_bytes)
-                temporary_path = Path(temporary.name)
-            temporary_path.replace(path)
-            location = str(path)
-        results[kind] = {
-            "location": location,
-            "raw_bytes": len(artifact.raw),
-            "gzip_bytes": len(artifact.gzip_bytes),
-            "etag": artifact.etag,
-        }
-        if kind == HISTORY_KIND:
-            results[kind]["rebuild_mode"] = "full" if full_history_rebuild else "incremental"
-
+    if published_plan is not None:
+        _validate_publication_payload(payload, published_plan)
+        forecast_run_id = next(row["forecast_run_id"] for row in payload["forecast_hourly"] if row["date"] == published_plan.target_date)
+        diagnostics = extract_pv_forecast_diagnostics(original, producer_identity=publication_identity, forecast_run_id=forecast_run_id)
+        payload["pv_forecast_diagnostics"] = diagnostics
+        summary = diagnostics["pv_model"]
+        if summary["status"] in {"invalid", "unsupported"}:
+            print(json.dumps({"event": "dashboard_pv_model_summary_unavailable", "stage": "bootstrap_summary",
+                              "target_date": summary["plan_date"], "model_id": summary["model_id"], "reason_code": summary["reason_code"]}), flush=True)
+    artifact = artifact_from_payload(BOOTSTRAP_KIND, payload)
+    if prefix:
+        location = _upload_artifact(artifact, storage_client=storage_client,
+                                    publication_identity=publication_identity, source_epoch=source_epoch,
+                                    source_client=source_client)
+    else:
+        directory = dashboard_snapshot_local_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / _SNAPSHOT_FILENAMES[BOOTSTRAP_KIND]
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=f"{BOOTSTRAP_KIND}-", suffix=".part", delete=False) as temporary:
+            temporary.write(artifact.gzip_bytes)
+            temporary_path = Path(temporary.name)
+        temporary_path.replace(path)
+        location = str(path)
     clear_snapshot_cache()
-    return results
+    return {BOOTSTRAP_KIND: {
+        "location": location,
+        "raw_bytes": len(artifact.raw),
+        "gzip_bytes": len(artifact.gzip_bytes),
+        "etag": artifact.etag,
+    }}
 
 
 def write_dashboard_snapshots(
     db_path: Path, *, storage_client: Any | None = None,
-    update_history: bool = False, full_history_rebuild: bool = False,
     published_plan: PublishedPlan | None = None, source_epoch: dict[str, str] | None = None,
     source_client: Any | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Publish, with one rematerialization on detected post-upload source drift."""
+    """初期表示を公開する。公開中に元データが変わったら1回だけ作り直す。履歴は実績取込みが更新する。"""
     from app.dashboard.incremental_revisions import IncrementalRevisionClient
 
     incremental: IncrementalRevisionClient | None = None
@@ -598,8 +503,7 @@ def write_dashboard_snapshots(
     while attempt < 2:
         try:
             results = _write_dashboard_snapshots_once(
-                db_path, storage_client=storage_client, update_history=update_history,
-                full_history_rebuild=full_history_rebuild, published_plan=published_plan,
+                db_path, storage_client=storage_client, published_plan=published_plan,
                 source_epoch=source_epoch, source_client=source_client,
             )
             if incremental is not None:
@@ -644,7 +548,7 @@ def write_dashboard_history_snapshot(
     for attempt in range(2):
         clear_dashboard_cache()
         epoch = _read_dashboard_source_epoch(source_client, history_scope=True, deadline=deadline)
-        payloads = build_dashboard_snapshot_payloads(db_path, existing_history=None)
+        payloads = build_dashboard_snapshot_payloads(db_path)
         _validate_publication_payload(payloads[BOOTSTRAP_KIND], published_plan)
         if _read_dashboard_source_epoch(source_client, history_scope=True, deadline=deadline) != epoch:
             raise ValueError("dashboard source revisions changed during materialization")
@@ -1069,11 +973,6 @@ def _validate_publication_payload(payload: dict[str, Any], plan: PublishedPlan) 
     for hour, soc in expected_soc.items():
         if values.get(hour, {}).get("forecast_soc_percent") != soc:
             raise ValueError("dashboard SOC series generation mismatch")
-
-
-def _full_history_rebuild_requested() -> bool:
-    raw = os.getenv("DASHBOARD_SNAPSHOT_FULL_HISTORY_REBUILD", "false").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
 
 
 def _today_jst_iso() -> str:
