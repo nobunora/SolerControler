@@ -19,14 +19,35 @@ from app.separated_runtime.plan import PublishedPlan
 from app.separated_runtime.plan_store import FirestorePlanStore
 
 
-def _validate_current_plan(plan: PublishedPlan, now: datetime, *, require_evidence: bool) -> PublishedPlan:
-    plan = PublishedPlan.from_document(plan.to_document(), target_date=now.date().isoformat())
+def _validate_current_plan(plan: PublishedPlan, now: datetime, *, require_evidence: bool,
+                           target_date: str | None = None) -> PublishedPlan:
+    plan = PublishedPlan.from_document(plan.to_document(), target_date=target_date or now.date().isoformat())
     issued = datetime.fromisoformat(json.loads(plan.raw_json)["generated_at"].replace("Z", "+00:00"))
     if issued > now + timedelta(minutes=2) or now - issued > timedelta(hours=24):
         raise ValueError("control plan generation time is stale or in the future")
     if require_evidence and (not plan.inputs_verified or not plan.producer_source_revision):
         raise ValueError("control plan has no successful calculation evidence")
     return plan
+
+
+def _release_probe_plan(now: datetime) -> tuple[str, PublishedPlan]:
+    """Read the plan this release will control next, without touching the device.
+
+    夜の充電を打ち切った後は、予測ジョブは翌日の計画を作る。日中の配備では、
+    終わった夜の計画ではなく、次の夜に使う計画を確かめる。翌日の計画が読めなければ
+    当日の計画を返し、作った版が違えば呼び出し元の配備スクリプトが止める。
+    """
+    store = FirestorePlanStore()
+    today = now.date().isoformat()
+    if now.time() >= timing.FORCED_MONITOR_CUTOFF:
+        upcoming = (now.date() + timedelta(days=1)).isoformat()
+        try:
+            plan = store.fetch(upcoming)
+        except RuntimeError:
+            pass
+        else:
+            return upcoming, _validate_current_plan(plan, now, require_evidence=True, target_date=upcoming)
+    return today, _validate_current_plan(store.fetch(today), now, require_evidence=True)
 
 
 def run_slot(slot: str, *, store: Any = None, clock: Any = None, device_port: Any = None) -> None:
@@ -113,8 +134,7 @@ def main() -> int:
     try:
         if slot == "settings-roundtrip":
             now = cloud_job._tokyo_now()
-            plan = _validate_current_plan(FirestorePlanStore().fetch(now.date().isoformat()), now,
-                                          require_evidence=True)
+            plan_target_date, plan = _release_probe_plan(now)
             # Verify the production SOC path before any device mutation, and again
             # after the mandatory round-trip has restored the original settings.
             from scripts.kpnet_soc_api_probe import run_probe
@@ -127,6 +147,7 @@ def main() -> int:
                        "calculation_evidence": "published_canonical_workflow",
                        "soc_api": "passed", "soc_api_before": soc_before, "soc_api_after": soc_after,
                        "producer_source_revision": plan.producer_source_revision,
+                       "plan_target_date": plan_target_date,
                        "settings_roundtrip": "passed" if passed else "failed", "settings_roundtrip_evidence": evidence,
                        "roundtrip_forced_proof": evidence.get("forced_proof"),
                        "roundtrip_green_proof": evidence.get("green_proof"),

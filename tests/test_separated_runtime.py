@@ -236,6 +236,28 @@ def test_probe_requires_both_physical_proofs_and_restoration(monkeypatch, forced
     assert control.main() == expected
 
 
+@pytest.mark.parametrize("hour,upcoming_exists,expected_day", [
+    (6, True, "2099-01-01"), (10, True, "2099-01-02"), (10, False, "2099-01-01")])
+def test_release_probe_checks_the_plan_the_new_control_will_use_next(monkeypatch, hour, upcoming_exists, expected_day):
+    """日中の配備では、予測が作る翌日の計画を確かめる。なければ当日の計画に戻る。"""
+    now = datetime(2099, 1, 1, hour, tzinfo=JST)
+    def fetch(day):
+        if day == "2099-01-02" and not upcoming_exists:
+            raise RuntimeError("published control plan could not be read")
+        return PublishedPlan.from_bytes(raw_plan(day=day), target_date=day, charge_rate_info=RATE,
+                                        producer_source_revision="a" * 40, inputs_verified=True)
+    monkeypatch.setattr(control, "FirestorePlanStore", lambda: SimpleNamespace(fetch=fetch))
+    day, plan = control._release_probe_plan(now)
+    assert (day, plan.target_date) == (expected_day, expected_day)
+
+
+def test_release_probe_rejects_an_upcoming_plan_without_calculation_evidence(monkeypatch):
+    plan = PublishedPlan.from_bytes(raw_plan(day="2099-01-02"), target_date="2099-01-02", charge_rate_info=RATE)
+    monkeypatch.setattr(control, "FirestorePlanStore", lambda: SimpleNamespace(fetch=lambda day: plan))
+    with pytest.raises(ValueError, match="calculation evidence"):
+        control._release_probe_plan(datetime(2099, 1, 1, 10, tzinfo=JST))
+
+
 def test_soc_api_failure_prevents_live_probe_device_mutation(monkeypatch):
     plan = PublishedPlan.from_bytes(raw_plan(), target_date="2099-01-01", charge_rate_info=RATE,
                                    producer_source_revision="a" * 40, inputs_verified=True)
