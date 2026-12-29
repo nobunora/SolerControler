@@ -31,6 +31,9 @@ DATASETS = (
     "energy_daily",
     "forecast_hourly",
 )
+# 照合全体の期限。無限に待たないための上限で、合否の基準ではない。
+# 通常は約40秒。ほかの計算でPCが混んでいると約80秒かかるため、余裕を持たせる。
+EVIDENCE_DEADLINE_SECONDS = 180.0
 IGNORED_FIELDS = {
     "battery_daily": {"updated_at", "plan_display_source"},
     # SQLite is a flattened validation read model. Reconstruction metadata is
@@ -210,7 +213,7 @@ def main() -> int:
         start_date = (end - timedelta(days=args.window_days - 1)).isoformat()
         result.update(start_date=start_date, end_date=end.isoformat())
         db_path = Path(args.sqlite)
-        deadline = time.monotonic() + 60.0
+        deadline = time.monotonic() + EVIDENCE_DEADLINE_SECONDS
         client, storage = _evidence_clients()
         failures: list[str] = []
         total_reads, total_bytes = 0, 0

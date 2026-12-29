@@ -25,7 +25,7 @@ def test_one_read_timeout_recovers_without_sdk_retry_or_changed_request(capsys):
                 raise ReadTimeout()
     _reload_original_metadata(Blob(), deadline=time.monotonic() + 60)
     assert len(calls) == 2
-    assert all(call == {"timeout": 4, "retry": None} for call in calls)
+    assert all(call == {"timeout": 10, "retry": None} for call in calls)
     assert "retry=1 cause=ReadTimeout" in capsys.readouterr().out
 
 
@@ -59,7 +59,7 @@ def test_two_failures_recover_with_backoff_and_one_log_line_each(waits, capsys):
         return b"original"
 
     assert _read_original_with_retry(read, stage="download", deadline=time.monotonic() + 60) == b"original"
-    assert timeouts == [4, 4, 4]
+    assert timeouts == [10, 10, 10]
     assert waits == [1.0, 2.0]
     lines = capsys.readouterr().out.splitlines()
     assert [line.split()[1] for line in lines] == ["retry=1", "retry=2"]
