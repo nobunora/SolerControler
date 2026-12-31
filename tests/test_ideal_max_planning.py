@@ -152,6 +152,7 @@ def test_ready_ledger_uses_same_route_for_live_and_frozen_as_of(monkeypatch, as_
     selected, expected = object(), object()
     monkeypatch.setattr(workflow, "_load_execution_context", lambda *_args, **_kw: object())
     monkeypatch.setattr(workflow, "_build_consumption_forecasts", lambda *_args: object())
+    monkeypatch.setattr(workflow, "_select_away_load", lambda _context, _consumption, pv: pv)
     monkeypatch.setattr(workflow, "build_ideal_max_forecast_bundle", lambda *_args, **_kw: selected)
     monkeypatch.setattr(workflow, "load_calibration_for_context", lambda *_args: pytest.fail("weather PV calibration must not gate the ready ledger"))
     for name in ("_prepare_night_charge_from_hourly", "_build_soc_constraints", "_run_legacy_soc_optimization"):
