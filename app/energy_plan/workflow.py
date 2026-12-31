@@ -6,7 +6,7 @@ import json
 import math
 import os
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone as utc_timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -65,8 +65,10 @@ from app.energy_plan.weather_history import (
     weather_class,
 )
 from app.energy_plan.forecast_inputs import (
+    build_hourly_load_forecast,
     load_rows_for_consumption_forecast,
 )
+from app.forecasting.away_load import away_hourly_minimum
 from app.energy_plan.soc_constraints import (
     SocConstraintSet,
     morning_pv_headroom_guard,
@@ -252,6 +254,29 @@ class PvForecastBundle:
     hourly_pv_bias_days: tuple[Any, ...] = ()
     hourly_pv_training_days: tuple[Any, ...] | None = None
     pv_coefficient_history: list[tuple[datetime, float]] = field(default_factory=list)
+
+
+def _select_away_load(context: EnergyModelContext, consumption: ConsumptionForecastBundle,
+                      pv: PvForecastBundle) -> PvForecastBundle:
+    adjustment = consumption.occupancy_adjustment
+    hourly, selection = away_hourly_minimum(context.consumption_rows, target_date=context.target_date,
+                                           event=adjustment.event if adjustment else None)
+    if selection.get("reason") == "not_away":
+        return pv
+    if hourly is None:
+        # Keep the schedule adjustment when the historical minimum is unavailable.
+        hourly = build_hourly_load_forecast(context.rows, daytime_load_kwh=consumption.daily.daytime_load_kwh,
+                                            morning_load_kwh=consumption.daily.morning_load_kwh)
+    correction = dict(pv.correction)
+    previous_rationale = correction.get("rationale")
+    rationale = dict(previous_rationale) if isinstance(previous_rationale, dict) else {}
+    rationale["away_load_selection"] = selection
+    rationale["final_load_source"] = "away_hourly_minimum" if selection.get("selected") else "away_schedule_fallback"
+    rationale["corrected_hourly_load_forecast_kwh"] = {str(h): round(v, 4) for h, v in hourly.items()}
+    correction.update(hourly_load_kwh=hourly, rationale=rationale,
+                      load_scenarios=[{"label": "away_base", "probability": 1.0, "multiplier": 1.0}])
+    correction.pop("paired_scenarios", None)
+    return replace(pv, hourly_load_kwh=hourly, correction=correction)
 
 
 def _latest_kpnet_csv_paths(artifacts_dir: Path) -> list[Path]:
@@ -1053,6 +1078,7 @@ def build_energy_plan(
         print(json.dumps({"event": "energy_plan_failed", "stage": "pv_forecast_bundle", "target_date": context.target_date,
                           "reason_code": "invalid_forecast_or_calibration"}), flush=True)
         raise
+    pv_bundle = _select_away_load(context, consumption_bundle, pv_bundle)
     night_charge = _prepare_night_charge_from_hourly(context, consumption_bundle, pv_bundle)
     from app.energy_plan.empirical_planning import prepare_empirical_planning
 
