@@ -292,6 +292,11 @@ async function tests() {
   const rowOf = (name) => d.table().find((row) => row[1] === name);
   assert.deepEqual(rowOf("目標SOC").slice(0, 3), ["夜間充電の計画", "目標SOC", "100.0 %"]);
   assert.deepEqual(rowOf("充電速度").slice(2, 4), ["36.9 %/時", "12 回（過去14日）"]);
+  assert.match(rowOf("充電速度")[4], /直近の充電実績/);
+  const matched = JSON.parse(JSON.stringify(decided).replace('"charge_rate_lookback_days":14', '"charge_rate_lookback_days":90,"charge_rate_source":"temperature-matched-night-charge-rate"'));
+  const matchedRow = (await harness(matched)).table().find((row) => row[1] === "充電速度");
+  assert.equal(matchedRow[3], "12 回（過去90日）");
+  assert.match(matchedRow[4], /気温の近い夜/);
   assert.equal(rowOf("充電時間帯")[2], "02:00 開始 / 遅くとも 06:45 停止");
   assert.equal(rowOf("目標SOCへの到達見込み")[2], "04:42 ごろ");
   assert.equal(rowOf("昼間の買電単価")[2], "31.85 / 39.15 / 43.62 円/kWh");

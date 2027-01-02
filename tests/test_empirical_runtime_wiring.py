@@ -101,6 +101,27 @@ def test_real_stage_uses_measured_response_neutral_temperature_and_immutable_cap
         max(0., prepared.result.target_soc_7_percent - original.latest_soc_percent) / 8.)
 
 
+def test_plan_uses_temperature_matched_rate_while_control_rate_stays_separate(runtime_inputs):
+    """計画の見込みは寒い夜の実績を使い、plannerが充電の監視へ渡す速さは変えない。"""
+    from app.energy_plan.night_charge_rate import SOURCE
+    from app.runtime.forced_charge_monitor import estimate_forced_charge_rate_percent_per_hour
+
+    context, consumption, pv, night = runtime_inputs
+    before = estimate_forced_charge_rate_percent_per_hour(context.csv_paths)
+    rows, weather = [], [{"date": "2026-10-27", "temp": 13.8}]
+    for day in range(6):
+        start = datetime(2026, 10, 28, 2) + timedelta(days=day)
+        weather.append({"date": start.date().isoformat(), "temp": 13.8})
+        rows += [{"dt": start + timedelta(minutes=30 * i), "soc": 11.0 * i, "charge": 1.04 if i else 0.0,
+                  "discharge": 0.0} for i in range(7)]
+    context = replace(context, battery_training_rows=rows)
+    consumption = replace(consumption, weather_rows=weather)
+    _, _, prepared = prepare_empirical_planning(context, consumption, pv, night, as_of=AS_OF)
+    assert prepared.charge_rate_info["source"] == SOURCE
+    assert prepared.charge_rate_info["percent_per_hour"] == pytest.approx(22.0)
+    assert estimate_forced_charge_rate_percent_per_hour(context.csv_paths) == before
+
+
 def test_real_stage_response_survives_plan_document_and_hourly_snapshot(runtime_inputs, monkeypatch):
     import app.energy_plan.result_builder as builder
 

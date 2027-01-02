@@ -222,6 +222,8 @@ class ConsumptionForecastBundle:
     base_daily: ConsumptionForecast
     training_diagnostics: dict[str, object]
     occupancy_adjustment: OccupancyAdjustment | None
+    # 観測した日ごとの天気。計画書には保存せず、同じ計算の中だけで使う。
+    weather_rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -934,6 +936,7 @@ def _build_consumption_forecasts(
         base_daily=base_forecast,
         training_diagnostics=diagnostics,
         occupancy_adjustment=occupancy_adjustment,
+        weather_rows=weather_history.rows,
     )
 
 

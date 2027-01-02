@@ -12,6 +12,7 @@ from app.energy_plan.battery_planning import build_planning_battery_response
 from app.energy_plan.battery_response import BatterySocResponse
 from app.energy_plan.energy_model import compute_night_charge_target, to_dict
 from app.energy_plan.hourly_pv_bias import PvBiasDay, ReplayErrors, forecast_weather_by_hour, select_hourly_pv_bias
+from app.energy_plan.night_charge_rate import estimate_night_charge_rate
 from app.energy_plan.plan_quality import _soc_cost_model_from_env, _to_optional_float
 from app.energy_plan.soc_cost import SocCostModel
 from app.runtime.forced_charge_monitor import estimate_forced_charge_rate_percent_per_hour
@@ -116,7 +117,11 @@ def prepare_empirical_planning(
         pv = replace(pv, hourly_pv_kwh=corrected, sunset_hour=estimate_sunset_hour(corrected),
                      ideal_max_provenance=trace)
         night = _prepare_night_charge_from_hourly(context, consumption, pv)
-    rate = estimate_forced_charge_rate_percent_per_hour(context.csv_paths)
+    # 計画の見込みだけに使う。充電の監視へ渡す速さはplannerが別に求めるため、機器の制御は変わらない。
+    rate = estimate_night_charge_rate(
+        rows=context.battery_training_rows if context.battery_training_rows is not None else context.rows,
+        weather_rows=consumption.weather_rows, forecast=context.forecast, target_date=context.target_date,
+    ) or estimate_forced_charge_rate_percent_per_hour(context.csv_paths)
     raw_rate = rate.get("percent_per_hour")
     percent_per_hour = float(raw_rate) if isinstance(raw_rate, (int, float)) else None
     night.result = compute_night_charge_target(context.coefficients, night.inputs,

@@ -40,7 +40,9 @@
       ] : []),
       [planGroup, "充電速度", fixed(decision.charge_rate_percent_per_hour, 1, " %/時"),
         displayFinite(decision.charge_rate_sample_count) === null ? "-" : `${decision.charge_rate_sample_count} 回（過去${decision.charge_rate_lookback_days ?? "-"}日）`,
-        "直近の充電実績から学習。目標SOCへの到達時刻の試算に使用"],
+        decision.charge_rate_source === "temperature-matched-night-charge-rate"
+          ? "気温の近い夜の充電実績から推定。寒い夜は遅くなる。目標SOCへの到達時刻の試算に使用"
+          : "直近の充電実績から学習。目標SOCへの到達時刻の試算に使用"],
       ...reachedAtRows(planGroup, decision),
       [planGroup, "翌朝7時のSOC見込み", fixed(decision.expected_morning_soc_percent, 1, " %"), "計画値", "充電終了後、07:00時点の見込み"],
       [planGroup, "系統からの充電上限", fixed(decision.grid_limit_kw, 1, " kW"), "固定", "夜間充電量の試算に使う上限"],
